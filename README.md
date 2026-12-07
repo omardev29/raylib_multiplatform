@@ -9,7 +9,7 @@ publishing, and the reference. Every C and C++ block there is compiled against t
 
 > [!WARNING]
 > **This is experimental only, and it is not for production.** The pipeline is green and the render gates
-> are real, but the features are very experimental and not intended to production
+> are real, but the features are very experimental and not intended to production yet
 
 A **C++20** framework for shipping [raylib](https://www.raylib.com/) games to 17 targets from one
 codebase — Windows, Linux, macOS, Web, Android, iOS and the three BSDs — with a CI pipeline that
