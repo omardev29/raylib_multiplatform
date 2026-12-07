@@ -1,4 +1,4 @@
-# raylib_multiplatform
+# RMP
 
 [![CI](https://github.com/omardev29/raylib_multiplatform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omardev29/raylib_multiplatform/actions/workflows/ci.yml?query=branch%3Amain)
 [![Docs](https://github.com/omardev29/rmp-docs/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/omardev29/rmp-docs/actions/workflows/pages.yml?query=branch%3Amain)
