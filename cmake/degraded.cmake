@@ -20,7 +20,16 @@ set(RMP_DEGRADED_FILE "${CMAKE_BINARY_DIR}/rmp-degraded.txt")
 file(WRITE "${RMP_DEGRADED_FILE}" "")
 
 function(rmp_degraded what)
-  string(JOIN "" _text ${ARGN})
+  # Each piece by its ARGV<n>, never through ARGN: ARGN is a list, so a ; in
+  # the text -- sanitize.cmake's sentences have several, a probe's output may
+  # -- split it, and joining the pieces lost every one.
+  set(_text "")
+  if(ARGC GREATER 1)
+    math(EXPR _last "${ARGC} - 1")
+    foreach(_i RANGE 1 ${_last})
+      string(APPEND _text "${ARGV${_i}}")
+    endforeach()
+  endif()
   message(WARNING "${_text}")
   get_filename_component(_tree "${CMAKE_BINARY_DIR}" NAME)
   string(REGEX REPLACE "[ \t\r\n]+" " " _line "${_text}")
