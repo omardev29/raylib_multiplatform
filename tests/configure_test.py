@@ -448,6 +448,54 @@ class DeploySshConfigTest(unittest.TestCase):
         self.rejects("path is set and host is empty", path="releases")
 
 
+    def deploy(self, **values):
+        cfg = base_config()
+        cfg["deploy"].update(values)
+        return cfg
+
+    def refuses_deploy(self, words, **values):
+        with self.assertRaises(cfgmod.ConfigError) as caught, quiet():
+            cfgmod.validate(self.deploy(**values), False)
+        self.assertIn(words, str(caught.exception))
+        self.assertIsNotNone(cfgmod.locate_from(caught.exception))
+
+    def test_destinations_by_default_and_together(self):
+        self.assertEqual(cfgmod.DEFAULTS["deploy"]["destinations"], ["github"])
+        ssh = {**cfgmod.DEFAULTS["deploy"]["ssh"], "host": "h.example", "path": "r"}
+        for value in (["github"], ["local"], ["local", "github"], ["github", "local", "ssh"]):
+            with self.subTest(value=value), quiet():
+                cfgmod.validate(self.deploy(destinations=value, ssh=ssh), False)
+
+    def test_destinations_refused(self):
+        for value, words in ((["gitlab"], "'gitlab' is not available yet"),
+                             (["githb"], "Did you mean 'github'"), (["ftp"], "unknown 'ftp'"),
+                             ([], "names nothing"), (["local", "local"], "names one twice"),
+                             ("github", "brackets"), ([1], "[deploy] destinations")):
+            with self.subTest(value=value):
+                self.refuses_deploy(words, destinations=value)
+
+    def test_ssh_as_a_destination_needs_its_server(self):
+        self.refuses_deploy("destinations names ssh, and [deploy.ssh] host is empty",
+                            destinations=["ssh"])
+
+    def test_local_targets(self):
+        self.assertEqual(cfgmod.DEFAULTS["deploy"]["local_targets"],
+                         ["machine", "windows", "web", "android"])
+        for value in (["machine"], ["web", "android"], ["windows"]):
+            with self.subTest(value=value), quiet():
+                cfgmod.validate(self.deploy(local_targets=value), False)
+        for value, words in ((["linux"], "unknown 'linux'"), ([], "names nothing"),
+                             (["web", "web"], "names one twice"), ("web", "brackets"),
+                             (["Machine"], "Did you mean 'machine'")):
+            with self.subTest(value=value):
+                self.refuses_deploy(words, local_targets=value)
+
+    def test_the_schema_offers_them(self):
+        self.assertEqual(cfgmod.ALLOWED_ITEMS["deploy.destinations"](), ["github", "local", "ssh"])
+        self.assertEqual(cfgmod.ALLOWED_ITEMS["deploy.local_targets"](),
+                         ["machine", "windows", "web", "android"])
+
+
 class ConfigureUpxTest(unittest.TestCase):
     """expand_upx(): the same group algebra as targets, and a shorter world.
 
@@ -4679,7 +4727,7 @@ class LinuxProtocolsTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("built=[wayland] x11=OFF wayland=ON", out)
         self.assertIn("CMake Warning", out)
-        self.assertIn("built WITHOUT x11", out)
+        self.assertIn("built WITHOUT X11", out)
         self.assertIn("will not open a window on an X11 session", out)
         self.assertIn("libx11-dev", out)
 
@@ -4688,7 +4736,7 @@ class LinuxProtocolsTest(unittest.TestCase):
         code, out = self.configure(["x11", "wayland"], disable=["PkgConfig"])
         self.assertEqual(code, 0, out)
         self.assertIn("built=[x11] x11=ON wayland=OFF", out)
-        self.assertIn("built WITHOUT wayland", out)
+        self.assertIn("built WITHOUT Wayland", out)
         self.assertIn("XWayland", out)
 
     def test_ci_refuses_a_missing_one(self):
@@ -4699,6 +4747,8 @@ class LinuxProtocolsTest(unittest.TestCase):
                 code, out = self.configure(protocols, disable=disable, require=True)
                 self.assertNotEqual(code, 0, out)
                 self.assertIn("RMP_REQUIRE_PROTOCOLS=1", out)
+                # Named as people write it: the console test looks for "X11".
+                self.assertIn("X11" if "X11" in disable else "Wayland", out)
 
     def test_none_left_stops_the_build_and_names_the_packages(self):
         self.need_both()
@@ -9257,6 +9307,10 @@ class ConfigTablesTest(unittest.TestCase):
             items = allowed()
             if key == "targets.disabled":
                 items = [i for i in items if i != "all"]   # disabling everything is its own refusal
+            if key == "deploy.destinations":
+                # ssh alone needs [deploy.ssh] host: DeploySshConfigTest takes it
+                # with a server and sees it refused without one.
+                items = [i for i in items if i != "ssh"]
             for value in items:
                 with self.subTest(key=key, value=value):
                     self.assertTrue(self.validates(key, [value]), f"{key} = [{value!r}] is refused")

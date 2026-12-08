@@ -1749,22 +1749,9 @@ def deploy_preflight(ctx, tag: str) -> None:
                       f"  git tag -d {tag}     # if it was never pushed")
 
 
-def cmd_deploy(ctx, args):
-    words = [a for a in args if not a.startswith("--")]
-    flags = [a for a in args if a.startswith("--")]
-    for flag in flags:
-        if flag not in DEPLOY_WHERE:
-            raise Usage(f"rmp deploy knows --local and --ssh, not {flag}")
-    if len(set(flags)) > 1:
-        raise Usage("rmp deploy takes --local or --ssh, not both: --ssh makes what --local "
-                    "makes, then copies it to the server")
-    if len(words) != 1:
-        raise Usage("rmp deploy VERSION [--local|--ssh], for example: rmp deploy 1.2.0")
-    tag = words[0] if words[0].startswith("v") else "v" + words[0]
-    if flags:
-        return deploy_here(ctx, tag, ssh=flags[0] == "--ssh")
-
-    deploy_preflight(ctx, tag)
+def github_preflight(ctx, tag: str) -> None:
+    """What pushing the tag to origin needs: a tag the remote has not got, and
+    the commit already there, since CI checks the tag out from it."""
     remote = git_out(ctx, "ls-remote", "--exit-code", "--tags", "origin", tag)
     if remote.returncode == 0:
         raise Refused(f"{tag} is already on the remote. Releases are not re-cut; bump the version.")
@@ -1784,25 +1771,72 @@ def cmd_deploy(ctx, args):
         raise Refused(f"HEAD is not what origin/{branch} points at (as of your last fetch).\n"
                       "  rmp push     # then try again")
 
+
+def deploy_destinations(resolved: dict, flags: list[str]) -> list[str]:
+    """[deploy] destinations, or the one a flag names for this run."""
+    if flags:
+        return ["local" if flags[0] == "--local" else "ssh"]
+    return list(resolved["config"]["deploy"].get("destinations") or ["github"])
+
+
+def cmd_deploy(ctx, args):
+    words = [a for a in args if not a.startswith("--")]
+    flags = [a for a in args if a.startswith("--")]
+    for flag in flags:
+        if flag not in DEPLOY_WHERE:
+            raise Usage(f"rmp deploy knows --local and --ssh, not {flag}")
+    if len(set(flags)) > 1:
+        raise Usage("rmp deploy takes --local or --ssh, not both: --ssh makes what --local "
+                    "makes, then copies it to the server")
+    if len(words) != 1:
+        raise Usage("rmp deploy VERSION [--local|--ssh], for example: rmp deploy 1.2.0")
+    tag = words[0] if words[0].startswith("v") else "v" + words[0]
+
+    deploy_preflight(ctx, tag)
     # The gate CI runs on a tag: an invalid .toml, a tag that is not
     # vMAJOR.MINOR.PATCH and, in a game, a placeholder id (a Play id is
     # permanent) all fail here instead of twenty minutes and one dead tag
     # later. The framework's demo keeps its com.example id on purpose: no
     # store ever gets it, and every game starts from it.
     print(f"== checking {tag} the way CI will ==")
-    strict = ["--strict-release"] if ctx.mode == "game" else []
-    ctx.run([ctx.python, "tools/configure.py", "--print-config", *strict],
-            env={"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": tag}, capture=True)
-    print(f"  ok    {tag} is release-ready")
-    deploy_riscv64_note(ctx)
-    ctx.run(["git", "tag", "-a", tag, "-m", f"Release {tag}"])
-    ctx.run(["git", "push", "origin", tag])
+    resolved = print_config(ctx, tag)
+    destinations = deploy_destinations(resolved, flags)
+    settings = None
+    if "ssh" in destinations:
+        settings = ssh_settings(resolved)
+        ssh_tools(settings)
+    if "github" in destinations:
+        github_preflight(ctx, tag)
+    print(f"  ok    {tag} is release-ready, for {', '.join(destinations)}")
+
+    here = None
+    if "local" in destinations or "ssh" in destinations:
+        here = make_release_here(ctx, tag, resolved, settings)
+    if "github" in destinations:
+        deploy_riscv64_note(ctx)
+    message = f"Release {tag}"
+    if here is not None:
+        message += ", made here by rmp deploy (" + ", ".join(destinations) + ")"
+    ctx.run(["git", "tag", "-a", tag, "-m", message])
+    if "github" in destinations:
+        ctx.run(["git", "push", "origin", tag])
+
     print()
-    print(f"pushed {tag}. CI builds every target and attaches them to the release.")
-    print("  gh run watch")
-    print()
-    print("to undo, if you were quick enough:")
-    print(f"  git push --delete origin {tag} && git tag -d {tag}")
+    if here is not None:
+        out, signed = here
+        print(f"tagged {tag}. The release made here is in {out.relative_to(ctx.root)}/.")
+        print(f"  sha256sum -c {SUMS}            # in that folder: every file is what was made")
+        if signed:
+            print(f"  ssh-keygen -Y verify -f allowed_signers -I <you> -n {SIGNATURE_NAMESPACE} "
+                  f"-s {SUMS}.sig < {SUMS}")
+    if "github" in destinations:
+        print(f"pushed {tag}. CI builds every target and attaches them to the release.")
+        print("  gh run watch")
+        print()
+        print("to undo, if you were quick enough:")
+        print(f"  git push --delete origin {tag} && git tag -d {tag}")
+    else:
+        print(f"nothing was pushed; `git push origin {tag}` when CI should build the rest too.")
     return OK
 
 
@@ -1873,23 +1907,46 @@ def android_missing() -> str:
     return ""
 
 
-def local_plan(ctx, targets: list[str]) -> tuple[list[PlanItem], list[str]]:
-    """What this machine can make of the enabled targets, and what it cannot."""
+LOCAL_TARGETS = ("machine", "windows", "web", "android")
+
+
+def local_plan(ctx, targets: list[str], wanted=LOCAL_TARGETS) -> tuple[list[PlanItem], list[str]]:
+    """What this machine can make of the enabled targets that [deploy]
+    local_targets asks for, and what it cannot."""
     items: list[PlanItem] = []
+
+    def unasked(target: str, kind: str) -> PlanItem:
+        return PlanItem(target, None, f'not asked: [deploy] local_targets has no "{kind}"')
+
     here = host_target(ctx)
     if here in targets:
-        items.append(PlanItem(here, ["desktop"]))
+        asked = "machine" in wanted or (on_windows() and "windows" in wanted)
+        items.append(PlanItem(here, ["desktop"]) if asked else unasked(here, "machine"))
     if not on_windows() and "windows-x64" in targets:
-        items.append(PlanItem("windows-x64", ["windows"]) if mingw_compiler() else PlanItem(
-            "windows-x64", None, "no MinGW-w64 cross compiler, x86_64-w64-mingw32-g++ "
-            "(Debian and Ubuntu: sudo apt install mingw-w64)"))
+        if "windows" not in wanted:
+            items.append(unasked("windows-x64", "windows"))
+        elif mingw_compiler():
+            items.append(PlanItem("windows-x64", ["windows"]))
+        else:
+            items.append(PlanItem(
+                "windows-x64", None, "no MinGW-w64 cross compiler, x86_64-w64-mingw32-g++ "
+                "(Debian and Ubuntu: sudo apt install mingw-w64)"))
     if "web" in targets:
         emsdk = os.environ.get("EMSDK", "")
-        items.append(PlanItem("web", ["web"]) if emsdk and Path(emsdk).is_dir() else PlanItem(
-            "web", None, "no emsdk: activate it first (source emsdk_env.sh), so EMSDK is set"))
+        if "web" not in wanted:
+            items.append(unasked("web", "web"))
+        elif emsdk and Path(emsdk).is_dir():
+            items.append(PlanItem("web", ["web"]))
+        else:
+            items.append(PlanItem("web", None, "no emsdk: activate it first (source "
+                                               "emsdk_env.sh), so EMSDK is set"))
     if "android" in targets:
         why = android_missing()
-        items.append(PlanItem("android", None, why) if why else PlanItem("android", ["android"]))
+        if "android" not in wanted:
+            items.append(unasked("android", "android"))
+        else:
+            items.append(PlanItem("android", None, why) if why else PlanItem("android",
+                                                                             ["android"]))
     made = {item.target for item in items}
     return items, [t for t in targets if t not in made]
 
@@ -2130,16 +2187,13 @@ def glibc_note(target: str, resolved: dict) -> str:
             f"is {have} or newer; CI's build asks only {floor} ([linux] glibc)")
 
 
-def deploy_here(ctx, tag: str, ssh: bool) -> int:
-    deploy_preflight(ctx, tag)
-    print(f"== checking {tag} the way CI will ==")
-    resolved = print_config(ctx, tag)
-    settings = None
-    if ssh:
-        settings = ssh_settings(resolved)
-        ssh_tools(settings)
-    print(f"  ok    {tag} is release-ready")
-    items, elsewhere = local_plan(ctx, list(resolved["targets"]))
+def make_release_here(ctx, tag: str, resolved: dict, ssh: dict | None) -> tuple[Path, bool]:
+    """Every package [deploy] local_targets asks for and this machine can make,
+    into build/deploy/<tag>/ with its SHA256SUMS (signed when a key is set),
+    copied to [deploy.ssh] when `ssh` is given. Refused, before anything is
+    tagged, when a package fails or none could be made."""
+    wanted = list(resolved["config"]["deploy"].get("local_targets") or LOCAL_TARGETS)
+    items, elsewhere = local_plan(ctx, list(resolved["targets"]), wanted)
     out = ctx.root / "build/deploy" / tag
     remove_tree(out)
     out.mkdir(parents=True)
@@ -2169,21 +2223,11 @@ def deploy_here(ctx, tag: str, ssh: bool) -> int:
         signed = sign_sums(ctx, sums, folder)
         if signed:
             print(f"  ok    {sums.relative_to(ctx.root)}.sig")
-        if ssh:
-            print(f"== copying {tag} to {settings['host']} ==")
-            sent = ssh_upload(ctx, out, tag, settings, folder)
+        if ssh is not None:
+            print(f"== copying {tag} to {ssh['host']} ==")
+            sent = ssh_upload(ctx, out, tag, ssh, folder)
             print(f"  ok    {sent}")
-    ctx.run(["git", "tag", "-a", tag, "-m", f"Release {tag}, made by rmp deploy "
-             + ("--ssh" if ssh else "--local")])
-    print()
-    print(f"tagged {tag} here; nothing was pushed. The release is in "
-          f"{out.relative_to(ctx.root)}/.")
-    print(f"  sha256sum -c {SUMS}            # in that folder: every file is what was made")
-    if signed:
-        print(f"  ssh-keygen -Y verify -f allowed_signers -I <you> -n {SIGNATURE_NAMESPACE} "
-              f"-s {SUMS}.sig < {SUMS}")
-    print(f"  git push origin {tag}             # if CI should build the rest too")
-    return OK
+    return out, signed
 
 
 # ---------------------------------------------------------------------------
@@ -3135,15 +3179,16 @@ COMMANDS = {
          ("rmp push force", "push anyway, and cancel the run")],
         cmd_push),
     "deploy": Command(
-        "deploy VERSION [--local|--ssh]", "tag a release and push it; CI builds and publishes it",
-        "Release a version: check it the way CI will, tag it, push the tag. CI "
-        "builds every target and attaches them to the release. --local makes every "
-        "package this machine can instead, into build/deploy/<tag>/ with a SHA256SUMS, "
-        "says what it could not make and why, and tags here without pushing; --ssh "
-        "does that and copies the folder to [deploy.ssh] first. The key is "
-        "RMP_DEPLOY_SSH_KEY, RMP_DEPLOY_SSH_KEY_FILE or ssh-agent; "
-        "RMP_DEPLOY_SIGNING_KEY signs the sums.",
-        [("rmp deploy 1.2.0", "tags v1.2.0 (the v is added) and pushes it"),
+        "deploy VERSION [--local|--ssh]", "release a version: CI, here, your server",
+        "Release a version: check it the way CI will, then send it where [deploy] "
+        "destinations says, every one in one run. github (the default) pushes the "
+        "tag, and CI builds every target and publishes them; local makes here every "
+        "package [deploy] local_targets asks for and this machine can make, into "
+        "build/deploy/<tag>/ with a SHA256SUMS, and says what it skipped and why; ssh "
+        "makes them and copies them to [deploy.ssh]. --local or --ssh is that one "
+        "alone, for this run. The key is RMP_DEPLOY_SSH_KEY, RMP_DEPLOY_SSH_KEY_FILE "
+        "or ssh-agent; RMP_DEPLOY_SIGNING_KEY signs the sums.",
+        [("rmp deploy 1.2.0", "tags v1.2.0 and sends it where [deploy] says"),
          ("rmp deploy 1.2.0 --local", "makes it here, tags here, pushes nothing"),
          ("rmp deploy 1.2.0 --ssh", "makes it here and copies it to your server"),
          ("rmp push", "first, if your last commit is not on GitHub yet")],

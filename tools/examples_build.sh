@@ -157,7 +157,9 @@ play_one() {
 play_e2e() {
   echo "== examples: e2e, played from tests/e2e/ =="
   local scripts nscripts e2e_targets nmade played e2e_failed t status out ok
-  local slots logs order s seconds
+  local slots logs order s seconds nl
+  nl='
+'
   # A script's own ceiling (above), for every launch in here.
   local LIMIT="$E2E_LIMIT"
   scripts=$(find tests/e2e -name '*.e2e' | sort)
@@ -201,10 +203,14 @@ play_e2e() {
           done | sort -rn | cut -d' ' -f2)
   for s in $order; do
     t=$(printf '%s\n' "$s" | sed 's|^tests/e2e/||; s|\.e2e$||; s|/|_|g; s|^|e2e_|')
-    if ! printf '%s\n' "$e2e_targets" | grep -qx "$t"; then
-      echo "FAIL: $s has no target $t among the configured ones."
-      exit 1
-    fi
+    # Matched in the shell, not with `printf | grep -q`: under pipefail that
+    # pipeline answered "no" for the 19th of 24 scripts on a loaded runner,
+    # with the target in the list and the 18 before it found the same way.
+    case "$nl$e2e_targets$nl" in
+      *"$nl$t$nl"*) ;;
+      *) echo "FAIL: $s has no target $t among the configured ones."
+         exit 1 ;;
+    esac
     # bash 3.2 (macOS) has no `wait -n`: a slot is free when a job has ended.
     while [ "$(jobs -rp | wc -l)" -ge "$slots" ]; do sleep 1; done
     play_one "$t" "$logs" &

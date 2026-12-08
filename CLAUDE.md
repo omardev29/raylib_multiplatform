@@ -386,10 +386,18 @@ here so that nobody "fixes" one back.
   machine cannot build; with none left it stops and names the packages. RGFW
   takes `["x11"]` only. `wayland =` in an old `.toml` is refused with the
   sentence that says what to write instead (`RETIRED_KEYS`).
-- **A release does not need GitHub** (Omar, 2026-12-08). `rmp deploy VERSION
-  --local` makes every package this machine can make -- `rmp package`'s
-  desktop, Windows (MinGW from elsewhere), web and Android, each only when its
-  target is enabled -- into `build/deploy/<tag>/` with a `SHA256SUMS` (signed
+- **A release does not need GitHub** (Omar, 2026-12-08). `[deploy]
+  destinations` says where one `rmp deploy VERSION` sends it, all of them in
+  one run: `"github"` (the default) pushes the tag and CI builds every target,
+  `"local"` makes it here, `"ssh"` makes it here and copies it to the game's
+  server; `--local` or `--ssh` is that one alone, for one run; `"gitlab"` is
+  refused until it exists. Every destination is checked before anything is
+  built, and the tag is made once, after the copy and before the push.
+  `[deploy] local_targets` says what is made here: `"machine"` (this
+  machine's desktop target), `"windows"` (MinGW from elsewhere), `"web"`,
+  `"android"`. The local half makes, of those, every package this machine
+  can make -- `rmp package`'s desktop, Windows, web and Android, each only when
+  its target is enabled -- into `build/deploy/<tag>/` with a `SHA256SUMS` (signed
   with `ssh-keygen -Y sign` when `RMP_DEPLOY_SIGNING_KEY` is set), says per
   target what it made, what it skipped and why, and tags here without
   pushing; a package that fails tags nothing. `--ssh` does the same and first

@@ -701,6 +701,27 @@ riscv64 = "rise"
 licenses     = true
 credits_note = ""    # e.g. "the Credits scene, from the main menu"
 
+# Where `rmp deploy VERSION` sends the release -- every one named, in one run:
+#   "github"  push the tag; CI builds every target and publishes the release
+#   "local"   make here every package this machine can, into
+#             build/deploy/<tag>/ with a SHA256SUMS, and tag here
+#   "ssh"     make them here and copy them to [deploy.ssh] before tagging
+# ["local", "ssh"] makes the release here and puts it on your server, with no
+# CI at all; ["github", "ssh"] does that and lets CI build the rest too.
+# `rmp deploy VERSION --local` or `--ssh` is that one alone, for one run.
+# ("gitlab" is planned, and refused until it exists.)
+destinations = ["github"]
+
+# What "local" and "ssh" make here, each only when its target is in [targets]
+# and this machine has what it needs (it says what it skipped, and why):
+#   "machine"  this machine's own desktop target (linux-x64-glibc, macos,
+#              windows-x64, a BSD's...)
+#   "windows"  windows-x64 cross-built with MinGW-w64, from Linux, macOS or
+#              a BSD
+#   "web"      the web build, with an active emsdk
+#   "android"  the signed .aab and .apk, with the SDK and the upload key
+local_targets = ["machine", "windows", "web", "android"]
+
 [deploy.itch]
 # Leave empty to skip publishing. The API key is a GitHub secret
 # (BUTLER_API_KEY), never here.

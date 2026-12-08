@@ -546,6 +546,8 @@ DEFAULTS: dict = {
             "sanitize": []},
     "resources": {"rres_password": "raylib-template"},
     "deploy": {"licenses": True, "credits_note": "",
+               "destinations": ["github"],
+               "local_targets": ["machine", "windows", "web", "android"],
                "itch": {"user": "", "game": ""},
                "firebase": {"project_id": "",
                             "device": "model=MediumPhone.arm,version=33,"
@@ -1550,9 +1552,48 @@ def validate_deploy(cfg: dict) -> None:
             f"Set {missing}, or clear both to turn itch.io deployment off.",
             ("deploy.itch", missing))
     validate_deploy_ssh(cfg)
+    deploy_list(cfg["deploy"]["destinations"], "[deploy] destinations", DEPLOY_DESTINATIONS,
+                '["github"], or ["local", "ssh"]', DEPLOY_PLANNED)
+    deploy_list(cfg["deploy"]["local_targets"], "[deploy] local_targets", DEPLOY_LOCAL_TARGETS,
+                '["machine", "web"]')
+    if "ssh" in cfg["deploy"]["destinations"] and not cfg["deploy"]["ssh"]["host"]:
+        raise ConfigError(
+            "[deploy] destinations names ssh, and [deploy.ssh] host is empty: say which server "
+            "the release is copied to, with its user, path and host_key.",
+            ("deploy", "destinations"))
 
 
 DEPLOY_SSH_METHODS = {"rsync", "sftp"}
+# Where one `rmp deploy VERSION` sends a release, all of them in one run:
+# github pushes the tag and CI builds and publishes every target; local makes
+# here what this machine can, into build/deploy/<tag>/; ssh makes it here and
+# copies it to [deploy.ssh]. gitlab is planned and refused until it exists.
+DEPLOY_DESTINATIONS = ("github", "local", "ssh")
+DEPLOY_PLANNED = {"gitlab": "a GitLab pipeline and release are planned, not there yet"}
+# What a deploy that makes a release here makes: this machine's own desktop
+# target, Windows cross-built with MinGW-w64 (from Linux, macOS or a BSD),
+# the web build, and Android. Each still has to be in [targets].
+DEPLOY_LOCAL_TARGETS = ("machine", "windows", "web", "android")
+
+
+def deploy_list(value, where: str, allowed: tuple, example: str, planned=None) -> None:
+    """A [deploy] list: strings, known, each once, and not empty."""
+    list_of_strings(value, where, f"For example {example}.")
+    if not value:
+        raise ConfigError(f"{where} = [] names nothing. Name at least one, for example "
+                          f"{example}.")
+    for name in value:
+        if planned and name in planned:
+            raise ConfigError(f"{where}: {name!r} is not available yet: {planned[name]}.\n"
+                              "The ones there are: " + ", ".join(allowed) + ".")
+        if name not in allowed:
+            import difflib
+            near = difflib.get_close_matches(str(name).lower(), allowed, n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ConfigError(f"{where}: unknown {name!r}.{hint}\n"
+                              "The ones there are: " + ", ".join(allowed) + ".")
+    if len(set(value)) != len(value):
+        raise ConfigError(f"{where} = {value!r} names one twice.")
 
 
 def validate_deploy_ssh(cfg: dict) -> None:
@@ -3440,6 +3481,8 @@ ALLOWED_ITEMS = {
     "raylib.disabled_modules": lambda: sorted(OPTIONAL_MODULES),
     "dev.sanitize": lambda: sorted(SANITIZERS),
     "linux.protocol": lambda: list(LINUX_PROTOCOLS),
+    "deploy.destinations": lambda: list(DEPLOY_DESTINATIONS),
+    "deploy.local_targets": lambda: list(DEPLOY_LOCAL_TARGETS),
 }
 
 

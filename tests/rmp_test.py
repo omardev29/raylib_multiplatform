@@ -1567,6 +1567,10 @@ class GitRepo:
             "'ref': os.environ.get('GITHUB_REF_NAME'), "
             "'type': os.environ.get('GITHUB_REF_TYPE')}) + '\\n')\n"
             "if '--print-name' in sys.argv: print('demo')\n"
+            "if '--print-config' in sys.argv: print(json.dumps({'config': {'deploy': "
+            "{'destinations': json.loads(os.environ.get('FAKE_DESTINATIONS', '[\"github\"]')), "
+            "'local_targets': ['machine'], 'ssh': {'host': ''}}, 'linux': {}}, "
+            "'targets': []}))\n"
             "if '--print-ci' in sys.argv: "
             "print('on_push=' + os.environ.get('FAKE_ON_PUSH', 'true'))\n"
             "if '--print-ci' in sys.argv and os.environ.get('FAKE_RISCV64'): "
@@ -1609,6 +1613,9 @@ class DeployHereTest(unittest.TestCase):
         self.ssh = {"host": "", "user": "deploy", "port": 22, "path": "", "host_key": "",
                     "method": "rsync"}
         self.tag_exists = False
+        self.destinations = ["github"]
+        self.local_targets = ["machine", "windows", "web", "android"]
+        self.remote_tag = False     # ls-remote finds the tag on origin
         self.fail_run = ""          # a substring of the argv that fails
         self.packaged = []
         self.failing_package = ""
@@ -1636,9 +1643,19 @@ class DeployHereTest(unittest.TestCase):
         line = " ".join(argv)
         code, out = 0, ""
         if "rev-parse" in argv and "-q" in argv:
-            code = 0 if self.tag_exists else 1
+            code = 0 if self.tag_exists or "--verify" in argv and argv[-1].startswith("origin/") \
+                else 1
+        elif "ls-remote" in argv:
+            code = 0 if self.remote_tag else 2
+        elif argv[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+            out = "main"
+        elif argv[:2] == ["git", "rev-parse"]:
+            out = "abc123"
         elif "--print-config" in argv:
-            out = json.dumps({"config": {"deploy": {"ssh": self.ssh}, "linux": {"glibc": "2.28"}},
+            out = json.dumps({"config": {"deploy": {"ssh": self.ssh,
+                                                    "destinations": self.destinations,
+                                                    "local_targets": self.local_targets},
+                                         "linux": {"glibc": "2.28"}},
                               "targets": self.targets})
         elif "--print-name" in argv:
             out = "demo"
@@ -1719,7 +1736,7 @@ class DeployHereTest(unittest.TestCase):
         self.assertIn("is not signed", out)
         # Tagged here, annotated, and nothing pushed.
         self.assertEqual(self.tagged(), [["git", "tag", "-a", "v1.0.0", "-m",
-                                          "Release v1.0.0, made by rmp deploy --local"]])
+                                          "Release v1.0.0, made here by rmp deploy (local)"]])
         self.assertFalse([c for c in self.calls if c[:2] == ["git", "push"]])
         # Checked the way CI checks a tag, strictly, as a game.
         self.assertTrue([c for c in self.calls if "--print-config" in c and "--strict-release" in c])
@@ -1778,6 +1795,83 @@ class DeployHereTest(unittest.TestCase):
         self.assertEqual(self.seen_files[key], (0o600, self.KEY))
         self.assertFalse(Path(key).exists(), "the key outlived the run")
         self.assertNotIn("c2VjcmV0", self.everything_said(code, out, err))
+
+    # --- [deploy] destinations and local_targets -----------------------------
+    def pushed(self):
+        return [c for c in self.calls if c[:2] == ["git", "push"]]
+
+    def test_github_alone_makes_nothing_here_and_pushes(self):
+        code, out, err = self.deploy("1.0.0")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.packaged, [])
+        self.assertTrue([c for c in self.calls if "ls-remote" in c])
+        self.assertEqual(self.pushed(), [["git", "push", "origin", "v1.0.0"]])
+        self.assertEqual(self.tagged()[0][-1], "Release v1.0.0")
+
+    def test_github_and_local_in_one_run(self):
+        self.destinations = ["github", "local"]
+        code, out, err = self.deploy("1.0.0")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.packaged, ["desktop", "windows"])
+        self.assertEqual(self.tagged()[0][-1],
+                         "Release v1.0.0, made here by rmp deploy (github, local)")
+        self.assertGreater(self.calls.index(self.pushed()[0]), self.calls.index(self.tagged()[0]))
+        self.assertIn("for github, local", out)
+        self.assertIn("CI builds every target", out)
+
+    def test_local_and_ssh_from_the_toml_with_no_ci(self):
+        self.destinations = ["local", "ssh"]
+        self.ssh.update({"host": "h.example", "path": "/srv/releases"})
+        code, out, err = self.deploy("1.0.0")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len([c for c in self.calls if c[0] == "rsync"]), 2)
+        self.assertFalse([c for c in self.calls if "ls-remote" in c])
+        self.assertEqual(self.pushed(), [])
+        self.assertIn("nothing was pushed", out)
+
+    def test_a_flag_is_the_one_destination_of_this_run(self):
+        self.destinations = ["github", "ssh"]
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.pushed(), [])
+        self.assertFalse([c for c in self.calls if c[0] in ("rsync", "sftp", "ssh-keyscan")])
+        self.assertIn("for local", out)
+
+    def test_github_is_checked_before_anything_is_built(self):
+        self.destinations = ["github", "local"]
+        self.remote_tag = True
+        code, out, err = self.deploy("1.0.0")
+        self.assertEqual(code, 1)
+        self.assertIn("already on the remote", out + err)
+        self.assertEqual(self.packaged, [])
+        self.assertEqual(self.tagged(), [])
+
+    def test_local_targets_say_what_is_made_here(self):
+        self.local_targets = ["machine"]
+        sdk = Path(self._tmp.name) / "sdk"
+        sdk.mkdir()
+        with unittest.mock.patch.dict(os.environ, {"EMSDK": str(sdk)}):
+            code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.packaged, ["desktop"])
+        for target, kind in (("windows-x64", "windows"), ("web", "web"), ("android", "android")):
+            with self.subTest(target=target):
+                self.assertRegex(out, rf'skipped {target} +not asked: \[deploy\] local_targets '
+                                      rf'has no "{kind}"')
+
+    def test_without_machine_only_the_others_are_made(self):
+        self.local_targets = ["windows"]
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.packaged, ["windows"])
+        self.assertRegex(out, r'skipped linux-x64-glibc +not asked')
+
+    def test_on_windows_windows_is_the_machine(self):
+        self.local_targets = ["windows"]
+        with unittest.mock.patch.object(rmp, "on_windows", lambda: True), \
+                unittest.mock.patch.object(rmp, "host_target", lambda ctx: "windows-x64"):
+            items, _ = rmp.local_plan(rmp.Ctx(self.game), ["windows-x64"], ["windows"])
+        self.assertEqual([(i.target, i.args) for i in items], [("windows-x64", ["desktop"])])
 
     # --- --ssh -----------------------------------------------------------------
     def setUp_ssh(self, **values):
