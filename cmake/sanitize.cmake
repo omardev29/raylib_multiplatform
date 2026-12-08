@@ -70,6 +70,7 @@ set(RMP_SANITIZE_IGNORELIST "${CMAKE_CURRENT_LIST_DIR}/sanitize_ignore.txt")
 
 set(RMP_SANITIZE_WANTED "")
 set(RMP_SANITIZE_APPLIED "")
+set(RMP_SANITIZE_RUNTIME_DLL "")
 set(RMP_SANITIZE_COMPILE_FLAGS "")
 set(RMP_SANITIZE_LINK_FLAGS "")
 if(DEFINED RMP_DEV_SANITIZE AND RMP_SANITIZE AND NOT (EMSCRIPTEN OR ANDROID OR IOS))
@@ -79,13 +80,115 @@ if(DEFINED RMP_DEV_SANITIZE AND RMP_DEV_SANITIZE AND NOT RMP_SANITIZE)
   message(STATUS "=== SANITIZERS: off for this build directory (RMP_SANITIZE=OFF) ===")
 endif()
 
+# --- clang for Microsoft's ABI ------------------------------------------------
+# LLVM's sanitizers against Microsoft's runtime, by either driver: clang-cl, or
+# clang++ for x86_64-pc-windows-msvc ([dev] compiler = "clang-cl" or "clang" on
+# Windows). Three things they need that cl's /fsanitize does not, each found by
+# the canary's Windows jobs, where both went without ASan in silence:
+#   - the release C runtime. clang-cl refuses /MTd with -fsanitize=address
+#     ("invalid argument '/MTd' not allowed with '-fsanitize=address'"), and
+#     LLVM's ASan has no library for the debug runtime, so a Debug build that
+#     is sanitized links libcmt (/MT) -- set before the probe, which runs with
+#     it, and put back when no sanitizer could be had;
+#   - with clang-cl, its runtime libraries named to the linker. CMake links
+#     clang-cl's objects with lld-link or link.exe itself, and only the driver,
+#     when it links, adds them -- which ones and how (-wholearchive:,
+#     -include:) changes between LLVM releases (18 links ASan statically under
+#     /MT, 20 and later its DLL), so the driver is asked: the link line it
+#     would run for a sanitized program (-###), kept to what is the runtime's;
+#   - ASan's DLL, which LLVM keeps in lib/clang/<N>/lib/windows, on nobody's
+#     PATH -- where Visual Studio's own DLL of the same name often is, built
+#     for another ASan (0xc0000135 without it, 0xc0000139 with the wrong one).
+#     It is copied next to every sanitized executable, and next to the probe.
+set(RMP_SANITIZE_WINDOWS_CLANG OFF)
+set(RMP_SANITIZE_CLANG_CL OFF)
+if(RMP_MSVC_ABI AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  set(RMP_SANITIZE_WINDOWS_CLANG ON)
+  if(MSVC)
+    set(RMP_SANITIZE_CLANG_CL ON)
+  endif()
+endif()
+
+# What a link line of clang's (one line of -### output) says about its
+# sanitizer runtime: OUT_LINK, the options that name it (the clang_rt
+# libraries, -wholearchive: and -include: of them), and OUT_DLL, ASan's DLL
+# beside its import library when that is linked and the file is there.
+function(_rmp_runtime_of_link_line line out_link out_dll)
+  separate_arguments(_args UNIX_COMMAND "${line}")
+  set(_link "")
+  set(_dll "")
+  foreach(_arg IN LISTS _args)
+    if(_arg MATCHES "clang_rt[.]" OR _arg MATCHES "^[-/][iI][nN][cC][lL][uU][dD][eE]:")
+      list(APPEND _link "${_arg}")
+    endif()
+    # The import library itself, not an option that names it (-wholearchive:).
+    if(_arg MATCHES "clang_rt[.]asan_dynamic-[^/\\]*[.]lib$"
+       AND NOT _arg MATCHES "^[-/][A-Za-z_]+:")
+      string(REGEX REPLACE "[.]lib$" ".dll" _candidate "${_arg}")
+      file(TO_CMAKE_PATH "${_candidate}" _candidate)
+      if(EXISTS "${_candidate}")
+        set(_dll "${_candidate}")
+      endif()
+    endif()
+  endforeach()
+  set(${out_link} "${_link}" PARENT_SCOPE)
+  set(${out_dll} "${_dll}" PARENT_SCOPE)
+endfunction()
+
+# The driver's own answer for NAMES: what it would link (OUT_LINK) and the DLL
+# a sanitized executable loads (RMP_SANITIZE_RUNTIME_DLL, in the caller's
+# scope). -### runs nothing, so the object it is handed need not be one.
+function(_rmp_windows_clang_link names out_link)
+  set(_ask "${CMAKE_BINARY_DIR}/CMakeFiles/rmp_sanitize_probe/ask.obj")
+  file(WRITE "${_ask}" "")
+  list(JOIN names "," _joined)
+  set(_cmd "${CMAKE_CXX_COMPILER}")
+  if(CMAKE_CXX_COMPILER_TARGET)
+    list(APPEND _cmd "--target=${CMAKE_CXX_COMPILER_TARGET}")
+  endif()
+  if(RMP_SANITIZE_CLANG_CL)
+    list(APPEND _cmd /MT)
+  endif()
+  execute_process(COMMAND ${_cmd} -fuse-ld=lld -fsanitize=${_joined} "${_ask}" -###
+                  OUTPUT_VARIABLE _said ERROR_VARIABLE _said RESULT_VARIABLE _code)
+  set(_line "")
+  string(REPLACE "\n" ";" _lines "${_said}")
+  foreach(_one IN LISTS _lines)
+    if(_one MATCHES "lld-link|link[.]exe")
+      set(_line "${_one}")
+    endif()
+  endforeach()
+  _rmp_runtime_of_link_line("${_line}" _link _dll)
+  set(${out_link} "${_link}" PARENT_SCOPE)
+  set(RMP_SANITIZE_RUNTIME_DLL "${_dll}" PARENT_SCOPE)
+endfunction()
+
+# ASan's DLL beside TARGET's executable, the one it was linked for.
+function(_rmp_runtime_dll_beside target)
+  add_custom_command(TARGET ${target} POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RMP_SANITIZE_RUNTIME_DLL}"
+            "$<TARGET_FILE_DIR:${target}>"
+    COMMENT "Windows: LLVM's ASan runtime beside ${target}, the one it was linked for"
+    VERBATIM)
+endfunction()
+
 # BEGIN flags documented on rmp-docs framework/security.html
 # The flags for one list of sanitizers, by compiler. OUT_COMPILE and OUT_LINK
 # are set in the caller's scope; both empty means "this compiler has none".
 function(_rmp_sanitize_flags names out_compile out_link)
   set(_compile "")
   set(_link "")
-  if(MSVC)
+  set(RMP_SANITIZE_RUNTIME_DLL "")
+  if(RMP_SANITIZE_CLANG_CL)
+    # clang-cl: LLVM's sanitizers through cl's command line. What only the
+    # clang driver reads goes through /clang:, and the runtime libraries are
+    # handed to the linker, which CMake runs itself (_rmp_windows_clang_link).
+    list(JOIN names "," _joined)
+    set(_compile -fsanitize=${_joined} /clang:-fno-sanitize-recover=all /Oy-
+                 "/clang:-fsanitize-ignorelist=${RMP_SANITIZE_IGNORELIST}")
+    _rmp_windows_clang_link("${names}" _runtime)
+    set(_link /INCREMENTAL:NO ${_runtime})
+  elseif(MSVC)
     # MSVC's /fsanitize takes address and nothing else (configure.py refuses
     # undefined with msvc). /INCREMENTAL is incompatible with it.
     if("address" IN_LIST names)
@@ -108,6 +211,11 @@ function(_rmp_sanitize_flags names out_compile out_link)
     set(_compile -fsanitize=${_joined} -fno-sanitize-recover=all -fno-omit-frame-pointer
                  "-fsanitize-ignorelist=${RMP_SANITIZE_IGNORELIST}")
     set(_link -fsanitize=${_joined})
+    if(RMP_SANITIZE_WINDOWS_CLANG)
+      # clang++ for Microsoft's ABI links through its driver, which names the
+      # runtime itself: only the DLL is asked for.
+      _rmp_windows_clang_link("${names}" _unused)
+    endif()
   endif()
   # A UBSan runtime without its C++ half: see RMP_SANITIZE_NO_VPTR below.
   if(RMP_SANITIZE_NO_VPTR AND "undefined" IN_LIST names AND NOT MSVC)
@@ -116,6 +224,7 @@ function(_rmp_sanitize_flags names out_compile out_link)
   endif()
   set(${out_compile} "${_compile}" PARENT_SCOPE)
   set(${out_link} "${_link}" PARENT_SCOPE)
+  set(RMP_SANITIZE_RUNTIME_DLL "${RMP_SANITIZE_RUNTIME_DLL}" PARENT_SCOPE)
 endfunction()
 
 # Every Debug target: the hardening, then the sanitizers that ran -- which the
@@ -170,6 +279,9 @@ function(rmp_apply_debug_checks target)
         COMMENT "NetBSD: ASLR off for ${target}, or its ASan will not start (paxctl +a)"
         VERBATIM)
     endif()
+    if(RMP_SANITIZE_RUNTIME_DLL)
+      _rmp_runtime_dll_beside(${target})
+    endif()
   endif()
 endfunction()
 # END flags documented on rmp-docs framework/security.html
@@ -179,6 +291,7 @@ endfunction()
 # TRUE or FALSE in the caller's scope, WHY the reason when it is FALSE.
 function(_rmp_sanitize_probe names result why)
   _rmp_sanitize_flags("${names}" _compile _link)
+  set(_dll "${RMP_SANITIZE_RUNTIME_DLL}")
   if(NOT _compile)
     set(${result} FALSE PARENT_SCOPE)
     set(${why} "${CMAKE_CXX_COMPILER_ID} has no ${names} sanitizer this build knows how to ask for"
@@ -195,7 +308,8 @@ function(_rmp_sanitize_probe names result why)
   file(SHA256 "${RMP_SANITIZER_HOOKS}" _hooks_hash)
   string(CONCAT _key "${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|"
          "${CMAKE_CXX_COMPILER_VERSION}|${_flags}|${_link}|${_hooks_hash}|${CMAKE_C_FLAGS}|"
-         "${CMAKE_CXX_FLAGS}|${CMAKE_EXE_LINKER_FLAGS}|${CMAKE_CROSSCOMPILING}|${RMP_PAXCTL}")
+         "${CMAKE_CXX_FLAGS}|${CMAKE_EXE_LINKER_FLAGS}|${CMAKE_CROSSCOMPILING}|${RMP_PAXCTL}|"
+         "${CMAKE_MSVC_RUNTIME_LIBRARY}|${_dll}")
   string(SHA256 _key "${_key}")
   string(MAKE_C_IDENTIFIER "RMP_SANITIZE_RAN_${names}" _remembered)
   if("${${_remembered}}" STREQUAL "${_key}")
@@ -262,11 +376,12 @@ int main(void) {
                   LINK_OPTIONS ${_link}
                   OUTPUT_VARIABLE _out)
       set(_ran 0)
-    elseif(RMP_PAXCTL AND "address" IN_LIST names)
-      # NetBSD: the probe is given the same `paxctl +a` every sanitized
-      # executable gets after its link (below), and only then run -- so it runs
-      # what the game will, and a NetBSD whose ASan cannot start even so says no.
-      set(_exe "${_dir}/probe_${_lang}")
+    elseif((RMP_PAXCTL OR _dll) AND "address" IN_LIST names)
+      # Prepared as every sanitized executable is after its link (below), and
+      # only then run -- so it runs what the game will, and says no when even
+      # that cannot start. NetBSD: `paxctl +a`. Windows with clang: LLVM's
+      # ASan DLL beside it.
+      set(_exe "${_dir}/probe_${_lang}${CMAKE_EXECUTABLE_SUFFIX}")
       file(REMOVE "${_exe}")
       try_compile(_built SOURCES "${_src}" "${RMP_SANITIZER_HOOKS}"
                   COMPILE_DEFINITIONS ${_compile}
@@ -276,8 +391,14 @@ int main(void) {
       set(_ran 1)
       set(_run_out "")
       if(_built)
-        execute_process(COMMAND "${RMP_PAXCTL}" +a "${_exe}"
-                        RESULT_VARIABLE _ran OUTPUT_VARIABLE _run_out ERROR_VARIABLE _run_out)
+        set(_ran 0)
+        if(RMP_PAXCTL)
+          execute_process(COMMAND "${RMP_PAXCTL}" +a "${_exe}"
+                          RESULT_VARIABLE _ran OUTPUT_VARIABLE _run_out ERROR_VARIABLE _run_out)
+        endif()
+        if(_dll)
+          file(COPY "${_dll}" DESTINATION "${_dir}")
+        endif()
         if(_ran EQUAL 0)
           execute_process(COMMAND "${_exe}" RESULT_VARIABLE _ran
                           OUTPUT_VARIABLE _run_out ERROR_VARIABLE _run_out)
@@ -333,6 +454,11 @@ if(RMP_SANITIZE_WANTED)
       string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_${_lang}_FLAGS_DEBUG "${CMAKE_${_lang}_FLAGS_DEBUG}")
     endforeach()
   endif()
+  # LLVM's sanitizers want the release C runtime (above): the probe runs with
+  # it, and the build keeps it only if one of them could be had.
+  if(RMP_SANITIZE_WINDOWS_CLANG)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+  endif()
   _rmp_sanitize_probe("${RMP_SANITIZE_WANTED}" _ok _why)
   # UBSan whose runtime has no C++ half (NetBSD 10's GCC 10.5): every check
   # but vptr still runs, so it is kept without vptr rather than dropped whole.
@@ -381,15 +507,19 @@ if(RMP_SANITIZE_WANTED)
       "compiler-rt (libclang-rt-<N>-dev on Debian and Ubuntu, compiler-rt on Arch and "
       "Fedora), or use [dev] compiler = \"gcc\", whose libasan and libubsan most "
       "distributions ship; on Windows with clang, a program that builds and does not "
-      "run (0xc0000135) did not find ASan's DLL, which LLVM keeps in "
-      "lib/clang/<N>/lib/windows and not on PATH; or set [dev] sanitize = [] to stop "
-      "being told.")
+      "run (0xc0000135, or 0xc0000139 for another ASan's DLL) found no ASan DLL of its "
+      "own in its lib/clang/<N>/lib/windows, which is where it is copied from -- LLVM's "
+      "installer has it, and Visual Studio's \"C++ Clang tools\"; or set "
+      "[dev] sanitize = [] to stop being told.")
     if("$ENV{RMP_REQUIRE_SANITIZERS}" STREQUAL "1")
       message(FATAL_ERROR "${_message}\n  RMP_REQUIRE_SANITIZERS=1 is set, so a build "
         "without them is refused: CI sets it where the build is a gate.")
     else()
       rmp_degraded("sanitizer" "${_message}")
     endif()
+  endif()
+  if(RMP_SANITIZE_WINDOWS_CLANG AND NOT RMP_SANITIZE_APPLIED)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   endif()
   if(RMP_SANITIZE_APPLIED)
     _rmp_sanitize_flags("${RMP_SANITIZE_APPLIED}" RMP_SANITIZE_COMPILE_FLAGS RMP_SANITIZE_LINK_FLAGS)

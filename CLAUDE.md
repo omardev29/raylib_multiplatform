@@ -885,7 +885,15 @@ here so that nobody "fixes" one back.
   fastest of each size's passes, with the sizes measured in turn: on the wall
   clock, a load that came between the two measurements set the ratio, and
   `tests/behavior_test.cpp` failed 4 runs of 16 with busy neighbours on its core. All of this is the desktop: Android
-  and iOS build through their own projects, and get none of it.
+  and iOS build through their own projects, and get none of it. On Windows,
+  clang and clang-cl give LLVM's sanitizers only with the release C runtime
+  and their own ASan DLL, so a sanitized Debug build there links `/MT`, hands
+  clang-cl's runtime to the linker as the driver itself would
+  (`_rmp_windows_clang_link`, `-###`), and gets the DLL copied beside every
+  executable; both went unsanitized in silence until the canary's Windows
+  jobs showed it (Omar, 2026-12-08: `WindowsClangRuntimeTest`, `ClangClTest`).
+  The builds for Microsoft's ABI define `_CRT_SECURE_NO_WARNINGS` (Omar,
+  2026-12-08): `fopen` and `getenv` are what every other runtime has.
   LSan suppressions (`cmake/sanitizer_hooks.c`) name only system `lib*.so`
   files seen leaking in a real run -- never our code -- and today there are
   none. Every target built from our sources gets `rmp_apply_warnings`
@@ -1225,7 +1233,11 @@ Each of these was a real bug, found by reproducing rather than by reading.
   without the other — a clean configure and then a link error about `ld` that
   names neither lld nor the setting that asked for it. The choice is verified
   with `check_linker_flag`, which is why `cmake/generated/dev_linker.cmake` is a
-  separate file included **after** `project()`: checking means compiling.
+  separate file included **after** `project()`: checking means compiling. And a
+  linker that links the check's program can still fail the game: Homebrew's
+  ld64.lld linked it and then could not link GLFW's Cocoa code, on the
+  `objc_msgSendClass$` stubs clang 23 emits -- so `auto` keeps Apple's ld on
+  macOS, as the `.toml` always said it did (`MacosAutoLinkerTest`).
 - **A vendored header goes on FOUR include lists, not one.** The `rmp` library
   target in `CMakeLists.txt` carries the one list every CMake target (the game,
   the tests, every example) inherits; Android builds through

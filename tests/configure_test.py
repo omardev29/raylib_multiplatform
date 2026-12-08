@@ -5682,6 +5682,234 @@ class NetbsdAsanRunsWithoutAslrTest(unittest.TestCase):
         self.assertLess(paxctl, run)
 
 
+class WindowsClangRuntimeTest(unittest.TestCase):
+    """cmake/sanitize.cmake's _rmp_runtime_of_link_line(): what a link line of
+    clang's (-### output) says about the sanitizer runtime -- the options that
+    name it, which clang-cl's objects need handed to the linker CMake runs, and
+    ASan's DLL, which every sanitized .exe gets beside it. The lines are what
+    clang-cl 18 prints (the build image's), and one written as clang prints a
+    path on Windows. Run by CMake itself."""
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("cmake") is None:
+            raise unittest.SkipTest("cmake")
+        text = (REPO / "cmake" / "sanitize.cmake").read_text()
+        found = re.search(r"^function\(_rmp_runtime_of_link_line .*?^endfunction\(\)$", text,
+                          re.M | re.S)
+        assert found, "no _rmp_runtime_of_link_line in cmake/sanitize.cmake"
+        cls.function = found.group(0)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def read(self, line: str) -> tuple[list[str], str]:
+        (self.root / "line.txt").write_text(line)
+        script = self.root / "read.cmake"
+        script.write_text(self.function + "\n" +
+                          'file(READ "${CMAKE_CURRENT_LIST_DIR}/line.txt" _line)\n'
+                          '_rmp_runtime_of_link_line("${_line}" _link _dll)\n'
+                          'foreach(_one IN LISTS _link)\n'
+                          '  message(STATUS "link=[${_one}]")\n'
+                          'endforeach()\n'
+                          'message(STATUS "dll=[${_dll}]")\n')
+        got = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        link = re.findall(r"^-- link=\[(.*)\]$", got.stdout, re.M)
+        dll = re.search(r"^-- dll=\[(.*)\]$", got.stdout, re.M).group(1)
+        return link, dll
+
+    def runtime(self, *names: str) -> Path:
+        windows = self.root / "llvm dir" / "lib" / "clang" / "18" / "lib" / "windows"
+        windows.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (windows / name).write_text("")
+        return windows
+
+    def test_static_asan_under_mt_names_its_archives_and_no_dll(self):
+        lib = self.runtime("clang_rt.asan-x86_64.lib", "clang_rt.asan_cxx-x86_64.lib")
+        line = (f'"/usr/lib/llvm-18/bin/lld-link" "-out:a.exe" "-defaultlib:libcmt" '
+                f'"-libpath:lib/amd64" "-nologo" "-incremental:no" '
+                f'"{lib}/clang_rt.asan-x86_64.lib" "-wholearchive:{lib}/clang_rt.asan-x86_64.lib" '
+                f'"{lib}/clang_rt.asan_cxx-x86_64.lib" '
+                f'"-wholearchive:{lib}/clang_rt.asan_cxx-x86_64.lib" "ask.obj"')
+        link, dll = self.read(line)
+        self.assertEqual(link, [f"{lib}/clang_rt.asan-x86_64.lib",
+                                f"-wholearchive:{lib}/clang_rt.asan-x86_64.lib",
+                                f"{lib}/clang_rt.asan_cxx-x86_64.lib",
+                                f"-wholearchive:{lib}/clang_rt.asan_cxx-x86_64.lib"])
+        self.assertEqual(dll, "")
+
+    def test_dynamic_asan_names_its_thunk_its_interceptor_and_its_dll(self):
+        lib = self.runtime("clang_rt.asan_dynamic-x86_64.lib", "clang_rt.asan_dynamic-x86_64.dll",
+                           "clang_rt.asan_dynamic_runtime_thunk-x86_64.lib")
+        line = (f'"/usr/lib/llvm-18/bin/lld-link" "-out:a.exe" "-incremental:no" '
+                f'"{lib}/clang_rt.asan_dynamic-x86_64.lib" '
+                f'"{lib}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib" '
+                f'"-include:__asan_seh_interceptor" '
+                f'"-wholearchive:{lib}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib" "ask.obj"')
+        link, dll = self.read(line)
+        self.assertEqual(len(link), 4, link)
+        self.assertIn("-include:__asan_seh_interceptor", link)
+        self.assertNotIn("-incremental:no", link)
+        self.assertNotIn("ask.obj", link)
+        self.assertEqual(dll, f"{lib}/clang_rt.asan_dynamic-x86_64.dll")
+
+    def test_a_dll_that_is_not_there_is_not_copied(self):
+        lib = self.runtime("clang_rt.asan_dynamic-x86_64.lib")
+        _, dll = self.read(f'"lld-link" "{lib}/clang_rt.asan_dynamic-x86_64.lib"')
+        self.assertEqual(dll, "")
+
+    def test_a_windows_path_comes_back_whole(self):
+        # clang quotes a path with spaces and doubles each backslash.
+        line = (r'"C:\\Program Files\\LLVM\\bin\\lld-link.exe" "-out:a.exe" '
+                r'"C:\\Program Files\\LLVM\\lib\\clang\\23\\lib\\windows\\clang_rt.asan_dynamic-x86_64.lib" '
+                r'"-libpath:C:\\Program Files\\LLVM\\lib" "a.obj"')
+        link, dll = self.read(line)
+        self.assertEqual(link, [r"C:\Program Files\LLVM\lib\clang\23\lib\windows"
+                                r"\clang_rt.asan_dynamic-x86_64.lib"])
+        self.assertEqual(dll, "")
+
+    def test_no_link_line_names_nothing(self):
+        self.assertEqual(self.read(""), ([], ""))
+
+
+class ClangClTest(unittest.TestCase):
+    """[dev] compiler = "clang-cl" configured for real, on Linux: clang-cl
+    cross-compiles for x86_64-pc-windows-msvc and lld-link links what asks for
+    no library, which is all a configure needs (ClangForMsvcAbiTest, the other
+    driver, does the same). Its sanitizer probe cannot build here -- there are
+    no Windows headers -- and that is what the canary's clang-cl job showed
+    before the fix: clang-cl itself refused the build, "invalid argument '/MTd'
+    not allowed with '-fsanitize=address'", because the probe asked for the
+    debug C runtime LLVM's ASan does not have."""
+
+    TOOLCHAIN = """\
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(CMAKE_C_COMPILER {clang_cl})
+set(CMAKE_CXX_COMPILER {clang_cl})
+set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)
+set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)
+set(CMAKE_LINKER lld-link)
+set(CMAKE_RC_COMPILER llvm-rc)
+set(CMAKE_MT llvm-mt)
+# No Microsoft SDK on this machine: what a check links asks for no library.
+set(CMAKE_C_FLAGS_INIT "/Zl /GS-")
+set(CMAKE_CXX_FLAGS_INIT "/Zl /GS-")
+set(CMAKE_C_STANDARD_LIBRARIES "" CACHE STRING "" FORCE)
+set(CMAKE_CXX_STANDARD_LIBRARIES "" CACHE STRING "" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS_INIT "/entry:main /nodefaultlib")
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        found = shutil.which("clang-cl") or next(
+            (str(p) for p in sorted(Path("/usr/lib").glob("llvm-*/bin/clang-cl"))), None)
+        needs = [n for n in ("lld-link", "llvm-rc", "llvm-mt", "cmake", "ninja")
+                 if shutil.which(n) is None]
+        if found is None or needs:
+            if IN_BUILD_IMAGE:
+                raise AssertionError(f"the build image has clang-cl and {needs}: this cannot skip there")
+            raise unittest.SkipTest("needs clang-cl, lld-link, llvm-rc, llvm-mt, cmake and ninja")
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls._tmp.name)
+        toolchain = tmp / "toolchain.cmake"
+        toolchain.write_text(cls.TOOLCHAIN.format(clang_cl=found))
+        got = subprocess.run(
+            ["cmake", "-S", str(REPO), "-B", str(tmp / "debug"), "-G", "Ninja",
+             f"-DCMAKE_TOOLCHAIN_FILE={toolchain}", "-DCMAKE_BUILD_TYPE=Debug",
+             "-DPRODUCTION_BUILD=OFF", "-DRMP_DEV_TOOLCHAIN=OFF"],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            env={k: v for k, v in os.environ.items() if k != "RMP_REQUIRE_SANITIZERS"})
+        cls.said = got.stdout + got.stderr
+        if got.returncode != 0:
+            raise AssertionError("clang-cl did not configure:\n" + cls.said[-3000:])
+        cls.ninja = (tmp / "debug" / "build.ninja").read_text()
+        cls.degraded = (tmp / "debug" / "rmp-degraded.txt").read_text()
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "_tmp", None) is not None:
+            cls._tmp.cleanup()
+
+    def test_the_probe_asks_with_clang_cls_own_flags(self):
+        self.assertIn("-fsanitize=address,undefined /clang:-fno-sanitize-recover=all /Oy- "
+                      "/clang:-fsanitize-ignorelist=", self.said)
+
+    def test_the_probe_is_not_refused_by_clang_cl_for_the_debug_runtime(self):
+        self.assertNotIn("not allowed with", self.said)
+        self.assertNotIn("/MTd", self.said)
+        # What stops it here is the machine, said once, for the warnings zip.
+        self.assertIn("'cstdio' file not found", self.said)
+        self.assertRegex(self.degraded, r"^debug: sanitizer: ")
+
+    def test_with_no_sanitizer_the_debug_runtime_comes_back(self):
+        # The C and C++ compiles: their flags carry the toolchain's /Zl; the
+        # resource compiler's do not, and name no runtime.
+        compiled = [line for line in self.ninja.splitlines()
+                    if line.startswith("  FLAGS = ") and "/Zl" in line]
+        self.assertGreater(len(compiled), 10)
+        for line in compiled:
+            self.assertRegex(line, r"[-/]MTd\b")
+
+    def test_the_c_library_is_not_called_deprecated(self):
+        defines = [line for line in self.ninja.splitlines() if line.startswith("  DEFINES = ")]
+        self.assertTrue(defines)
+        for line in defines:
+            self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line)
+
+
+class MacosAutoLinkerTest(unittest.TestCase):
+    """[dev] linker = "auto" keeps Apple's ld on macOS, as the .toml says it
+    does: Homebrew's ld64.lld linked check_linker_flag()'s program and then
+    failed the game, on the objc_msgSendClass$ stubs clang 23 emits for
+    GLFW's Cocoa code (the canary's future-macos job, 2026-12-08). Asked for
+    by name, lld is still tried. Run by CMake on Linux with APPLE set by hand
+    and lld installed, so the skip is the only thing that keeps lld out."""
+
+    def generated(self, linker: str) -> str:
+        captured = {}
+        original = cfgmod.write
+        cfgmod.write = lambda path, content: captured.__setitem__(Path(path).name, content)
+        try:
+            with quiet():
+                cfgmod.gen_dev_linker(base_config(dev={"linker": linker}))
+        finally:
+            cfgmod.write = original
+        return captured["dev_linker.cmake"]
+
+    def test_auto_skips_lld_on_macos_and_lld_by_name_does_not(self):
+        self.assertIn('if(_ld STREQUAL "lld" AND APPLE)', self.generated("auto"))
+        self.assertNotIn('if(_ld STREQUAL "lld" AND APPLE)', self.generated("lld"))
+
+    def configure(self, linker: str, apple: bool) -> str:
+        if shutil.which("cmake") is None or shutil.which("ld.lld") is None:
+            if IN_BUILD_IMAGE:
+                self.fail("the build image has cmake and lld")
+            self.skipTest("needs cmake and lld")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dev_linker.cmake").write_text(self.generated(linker))
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\nproject(probe C CXX)\n"
+                + ("set(APPLE TRUE)\n" if apple else "")
+                + "include(dev_linker.cmake)\n")
+            got = subprocess.run(["cmake", "-S", str(root), "-B", str(root / "b")],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return got.stdout
+
+    def test_cmake_keeps_the_platform_linker_under_auto_on_macos(self):
+        self.assertIn("[dev] linker: the platform default", self.configure("auto", apple=True))
+
+    def test_and_lld_elsewhere_or_when_named(self):
+        self.assertIn("[dev] linker: lld", self.configure("auto", apple=False))
+        self.assertIn("[dev] linker: lld", self.configure("lld", apple=True))
+
+
 class ClangForMsvcAbiTest(unittest.TestCase):
     """Windows' third toolchain: clang and clang++ -- LLVM's installer, Visual
     Studio's "C++ Clang tools", what [dev] compiler = "clang" finds there --
@@ -5812,6 +6040,16 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT
             for line in compiled:
                 self.assertIn(f"--dependent-lib={runtime} ", line + " ", kind)
                 self.assertNotIn("msvcrt", line, kind)
+
+    def test_the_c_library_is_not_called_deprecated(self):
+        # fopen and getenv are what every other runtime has: clang warned at
+        # each call against Microsoft's (Omar, 2026-12-08).
+        for kind in ("release", "debug"):
+            defines = [line for line in self.ninja[kind].splitlines()
+                       if line.startswith("  DEFINES = ")]
+            self.assertTrue(defines, kind)
+            for line in defines:
+                self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line, kind)
 
     def test_a_game_in_c_is_not_asked_for_libm(self):
         # Microsoft's runtime has the maths in it; `m.lib` is a link error.

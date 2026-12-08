@@ -197,6 +197,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/tcc.cmake")
 #   MSVC   /MT (/MTd in Debug): the CRT in the .exe, no VC++ Redistributable.
 #          Clang's GNU driver for MSVC's ABI takes the same variable (CMake
 #          turns it into --dependent-lib=libcmt): RMP_MSVC_ABI, not MSVC.
+#          A Debug build clang sanitizes keeps /MT: LLVM's ASan has no
+#          library for the debug runtime (cmake/sanitize.cmake).
 #   MinGW  -static: libstdc++, libgcc and winpthread in the .exe, not
 #          libstdc++-6.dll and libgcc_s_seh-1.dll next to a compiler the player
 #          does not have.
@@ -211,6 +213,12 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/tcc.cmake")
 # is no such thing on ARM64.
 if(RMP_MSVC_ABI)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  # fopen, getenv and their wide twins are the C library every other platform
+  # has; the *_s versions Microsoft's runtime asks for instead are Annex K,
+  # which no other runtime ships. clang -- either driver -- said so at every
+  # call, 20 warnings in a Debug build of the demo; cl says it at /W3, which
+  # this build does not ask of it. Omar, 2026-12-08.
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 elseif(MINGW)
   add_link_options(-static)
 endif()
