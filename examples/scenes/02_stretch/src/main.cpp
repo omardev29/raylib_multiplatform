@@ -3,7 +3,7 @@
 //
 // [window] stretch: what the world does in a window that is not the size it
 // was designed for -- a desktop window dragged wider, a phone held upright, a
-// 21:9 monitor. [window] width and height in raylib_multiplatform.toml are the
+// 21:9 monitor. [window] width and height in rmp.toml are the
 // DESIGN size, 800x450 here, and this court is exactly that big.
 //
 //   LETTERBOX  the design, scaled to fit and centred; the rest of the window is

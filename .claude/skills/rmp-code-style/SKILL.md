@@ -1,6 +1,6 @@
 ---
 name: rmp-code-style
-description: The house style for raylib_multiplatform — naming, formatting, what modern C++ is used for, when macros are fine, and how comments are written. Load before writing or editing any C++, CMake, Python or TOML in raylib_multiplatform/.
+description: The house style for rmp — naming, formatting, what modern C++ is used for, when macros are fine, and how comments are written. Load before writing or editing any C++, CMake, Python or TOML in rmp/.
 ---
 
 # House style

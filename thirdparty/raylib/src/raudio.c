@@ -491,7 +491,7 @@ void InitAudioDevice(void)
     result = ma_device_init(&AUDIO.System.context, &config, &AUDIO.System.device);
     if (result != MA_SUCCESS)
     {
-        // PATCHED (raylib_multiplatform): a backend whose library loads -- ALSA
+        // PATCHED (rmp): a backend whose library loads -- ALSA
         // on a machine that has libasound and no sound card -- wins the context
         // and then has no device, and miniaudio never reaches its null backend,
         // which it only tries when every other context fails. Try it here: a

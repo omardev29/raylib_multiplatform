@@ -81,7 +81,7 @@ class Scratch:
         root.mkdir(parents=True)
         self.git("init", "-q", "-b", "main")
         self.write({"include/rmp/game.h": HEADER, "tools/configure.py": CONFIGURE,
-                    "raylib_multiplatform.toml": TOML,
+                    "rmp.toml": TOML,
                     "src/game.cpp": "int score() { return 0; }\n", **(files or {})})
         self.commit("base")
 
@@ -140,12 +140,12 @@ class ChangesTest(Fixture):
         the .toml and a key of [ios.settings] -- the game's own table."""
         configure = self.repo.edit("tools/configure.py", "    return cfg\n",
                                    "    cfg = dict(cfg)\n    return cfg\n")
-        toml = self.repo.edit("raylib_multiplatform.toml", "fps = 0", "fps = 60")
+        toml = self.repo.edit("rmp.toml", "fps = 0", "fps = 60")
         toml = toml.replace('CODE_SIGN_STYLE = "Automatic"\n',
                             'CODE_SIGN_STYLE = "Automatic"\nDEVELOPMENT_TEAM = "X"\n')
         self.assertEqual(self.changes({"src/game.cpp": "int score() { return 1; }\n",
                                        "tools/configure.py": configure,
-                                       "raylib_multiplatform.toml": toml}), [])
+                                       "rmp.toml": toml}), [])
 
     def test_any_change_to_a_header_counts_a_comment_too(self):
         header = HEADER.replace("as a game reads it", "as the game reads it")
@@ -183,12 +183,12 @@ class ChangesTest(Fixture):
                 self.assertEqual(self.changes({"tools/configure.py": configure}), says)
 
     def test_a_key_of_the_toml_added_or_removed(self):
-        added = self.repo.edit("raylib_multiplatform.toml", "fps = 0\n", "fps = 0\nvsync = true\n")
-        self.assertEqual(self.changes({"raylib_multiplatform.toml": added}),
-                         ["[window.vsync]: a new key in raylib_multiplatform.toml"])
-        removed = self.repo.edit("raylib_multiplatform.toml", "fps = 0\n", "")
-        self.assertEqual(self.changes({"raylib_multiplatform.toml": removed}),
-                         ["[window.fps]: no longer in raylib_multiplatform.toml"])
+        added = self.repo.edit("rmp.toml", "fps = 0\n", "fps = 0\nvsync = true\n")
+        self.assertEqual(self.changes({"rmp.toml": added}),
+                         ["[window.vsync]: a new key in rmp.toml"])
+        removed = self.repo.edit("rmp.toml", "fps = 0\n", "")
+        self.assertEqual(self.changes({"rmp.toml": removed}),
+                         ["[window.fps]: no longer in rmp.toml"])
 
     def test_what_main_did_after_the_branch_began_is_not_this_change(self):
         """The base moved on -- a header changed there -- and the pull request
@@ -212,7 +212,7 @@ class ChangesTest(Fixture):
             "no DEFAULTS at all":
                 {"tools/configure.py": CONFIGURE.replace("DEFAULTS: dict =", "SETTINGS: dict =")},
             "a configure.py that does not parse": {"tools/configure.py": "DEFAULTS = {\n"},
-            "a .toml that does not parse": {"raylib_multiplatform.toml": "[window\n"},
+            "a .toml that does not parse": {"rmp.toml": "[window\n"},
         }
         for what, files in cases.items():
             with self.subTest(what), self.assertRaises(api.Unsure):
@@ -262,7 +262,7 @@ class Github:
                     "GH_CALLS": str(self.calls), "GH_POSTED": str(self.posted),
                     "GH_LABELS": str(self.labels_file), "GH_EVENTS": str(self.events_file),
                     "GH_FAIL": "", "GH_TOKEN": "t",
-                    "GITHUB_REPOSITORY": f"{OWNER}/raylib_multiplatform",
+                    "GITHUB_REPOSITORY": f"{OWNER}/rmp",
                     "GITHUB_REPOSITORY_OWNER": OWNER, "GITHUB_STEP_SUMMARY": str(self.summary)}
 
     def answer(self, labels: list[str], events: list | str = ()) -> None:
@@ -301,8 +301,8 @@ class PullRequestTest(Fixture):
         self.assertIn(f"adds the label api-approved -- only {OWNER} may", out)
         self.assertEqual(json.loads(self.gh.posted.read_text()), {"labels": ["api-change"]})
         self.assertEqual(self.gh.asked(), [
-            f"api repos/{OWNER}/raylib_multiplatform/issues/7/labels?per_page=100",
-            f"api --method POST repos/{OWNER}/raylib_multiplatform/issues/7/labels --input -"])
+            f"api repos/{OWNER}/rmp/issues/7/labels?per_page=100",
+            f"api --method POST repos/{OWNER}/rmp/issues/7/labels --input -"])
         self.assertIn("include/rmp/game.h: modified", self.gh.summary.read_text())
 
     def test_a_label_already_there_is_not_added_twice(self):
@@ -403,7 +403,7 @@ class PullRequestTest(Fixture):
         self.assertEqual(self.gh.asked(), [])
 
     def test_what_it_cannot_read_fails_the_job(self):
-        self.repo.pull_request({"raylib_multiplatform.toml": "[window\n"})
+        self.repo.pull_request({"rmp.toml": "[window\n"})
         self.gh.answer([])
         code, out = self.run_pr("--pr", "7")
         self.assertEqual(code, 2, out)
@@ -441,7 +441,7 @@ class RealTreeTest(unittest.TestCase):
     def test_the_frameworks_toml_has_no_key_defaults_lacks(self):
         configure = load_tool("configure")
         known = set(api.leaves(configure.DEFAULTS))
-        keys = api.toml_keys((REPO / "raylib_multiplatform.toml").read_text(), "the .toml")
+        keys = api.toml_keys((REPO / "rmp.toml").read_text(), "the .toml")
         self.assertIn("window.title", keys)
         self.assertEqual(sorted(keys - known), [])
 

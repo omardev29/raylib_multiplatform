@@ -72,7 +72,7 @@ void emit(const void *site, std::string_view key, const char *fmt, va_list args)
     if (reports.strict) {
         TraceLog(LOG_ERROR,
                  "[dev] strict = true: the diagnostic above is fatal in a debug build. "
-                 "Fix it, or set strict = false in raylib_multiplatform.toml.");
+                 "Fix it, or set strict = false in rmp.toml.");
         reports.on_strict();
     }
 }

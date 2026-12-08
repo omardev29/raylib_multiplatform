@@ -68,7 +68,7 @@ jobs:
   # There is no workflow-level `if`, so the guard lives here and every other
   # job needs this one: a skipped `needs` skips the lot.
   plan:
-    if: github.repository == 'omardev29/raylib_multiplatform'
+    if: github.repository == 'omardev29/rmp'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

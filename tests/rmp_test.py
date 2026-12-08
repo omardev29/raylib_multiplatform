@@ -2445,6 +2445,52 @@ def cfg_module():
     return load_script(REPO / "tools" / "configure.py")
 
 
+class FrameworkNameAgreesTest(unittest.TestCase):
+    """The framework's repository is named in a few places that must agree --
+    FRAMEWORK_URL, the installers' clone URL, the README's badge and every
+    workflow guard that keeps a job to this repository. When the repository
+    was renamed from raylib_multiplatform to rmp (Omar, 2026-12-08), a guard
+    left on the old name would have made the canary and the nightly campaign
+    skip, every week, in silence."""
+
+    def setUp(self):
+        found = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)", rmp.FRAMEWORK_URL)
+        self.assertIsNotNone(found, rmp.FRAMEWORK_URL)
+        self.repository = found.group(1)
+
+    def test_every_guard_names_this_repository(self):
+        guards = 0
+        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+            for named in re.findall(r"github\.repository == '([^']+)'", workflow.read_text()):
+                guards += 1
+                with self.subTest(workflow=workflow.name):
+                    self.assertEqual(named, self.repository)
+        # canary.yml twice and deep.yml once: a scan that finds none passes nothing.
+        self.assertGreaterEqual(guards, 3)
+
+    def test_the_installers_clone_this_repository(self):
+        for path in ("tools/install.sh", "tools/install.ps1"):
+            text = (REPO / path).read_text(encoding="utf-8")
+            named = set(re.findall(r"github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/'\")\s]|$)", text))
+            with self.subTest(path=path):
+                self.assertEqual(named, {self.repository})
+
+    def test_the_readmes_badge_is_this_repositorys_ci(self):
+        text = (REPO / "README.md").read_text(encoding="utf-8")
+        badges = re.findall(r"github\.com/([\w.-]+/[\w.-]+)/actions/workflows/ci\.yml", text)
+        self.assertTrue(badges)
+        self.assertEqual(set(badges), {self.repository})
+
+    def test_the_old_name_is_said_only_as_what_was_renamed(self):
+        listed = subprocess.run(["git", "grep", "-n", "-i", "raylib.multiplatform"],
+                                cwd=REPO, capture_output=True, text=True)
+        if listed.returncode == 128:
+            self.skipTest("not a git checkout")
+        named = [line for line in listed.stdout.splitlines()
+                 if not line.startswith("tests/rmp_test.py:") and "renamed from" not in line]
+        self.assertEqual(named, [])
+
+
 class FutureCanaryTest(unittest.TestCase):
     """canary.yml's future jobs (Omar, 2026-12-08): the framework built each
     week with the newest toolchains -- the newest distributions' compilers,
@@ -2471,7 +2517,7 @@ class FutureCanaryTest(unittest.TestCase):
 
     def test_they_run_behind_the_guard(self):
         self.assertEqual(self.canary["jobs"]["config"]["if"],
-                         "github.repository == 'omardev29/raylib_multiplatform'")
+                         "github.repository == 'omardev29/rmp'")
         for job in self.JOBS:
             with self.subTest(job=job):
                 self.assertEqual(self.canary["jobs"][job]["needs"], "config")
@@ -2561,8 +2607,8 @@ class FutureCanaryTest(unittest.TestCase):
             for entry in self.entries(job):
                 with self.subTest(job=job, entry=entry["name"]), \
                         tempfile.TemporaryDirectory() as tmp:
-                    toml = Path(tmp) / "raylib_multiplatform.toml"
-                    shutil.copy(REPO / "raylib_multiplatform.toml", toml)
+                    toml = Path(tmp) / "rmp.toml"
+                    shutil.copy(REPO / "rmp.toml", toml)
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(tool.main(["--toml", str(toml),
                                                     *str(entry["toml"]).split()]), 0)
@@ -3128,7 +3174,7 @@ class MachineReadableTest(unittest.TestCase):
         listed = out.split()
         self.assertEqual(listed, rmp.new_game_paths(rmp.tracked(REPO)))
         self.assertIn("README.md", listed)
-        self.assertIn("thirdparty/raylib_multiplatform/LICENSE", listed)
+        self.assertIn("thirdparty/rmp/LICENSE", listed)
         self.assertNotIn("LICENSE", listed)
         self.assertNotIn("tests/configure_test.py", listed)
 
@@ -3889,8 +3935,8 @@ class NewTest(unittest.TestCase):
         """doctest is the game's now -- tests/game/ is built with it -- so its
         row and its pin stay, and it is linked into nothing that ships."""
         lic = (self.game / "THIRD_PARTY_LICENSES.md").read_text()
-        self.assertRegex(lic, r"(?m)^raylib_multiplatform +thirdparty/raylib_multiplatform +MIT")
-        self.assertTrue((self.game / "thirdparty" / "raylib_multiplatform" / "LICENSE").is_file())
+        self.assertRegex(lic, r"(?m)^rmp +thirdparty/rmp +MIT")
+        self.assertTrue((self.game / "thirdparty" / "rmp" / "LICENSE").is_file())
         self.assertRegex(lic, r"(?m)^doctest +thirdparty/doctest +MIT +- +no +none +file$")
         self.assertIn("- **doctest**", lic)
         frozen = (self.game / "thirdparty" / "FROZEN_VERSIONS.md").read_text()
@@ -3986,7 +4032,7 @@ class CopyManifestTest(unittest.TestCase):
 
     def test_two_files_for_one_place_in_the_game_are_refused(self):
         """Found by tests/rmp_property_test.py: LICENSE goes to
-        thirdparty/raylib_multiplatform/LICENSE (RENAME), and a framework that
+        thirdparty/rmp/LICENSE (RENAME), and a framework that
         also tracked a file there gave the game whichever was copied last, in
         silence. Refused, naming both."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -4061,7 +4107,7 @@ class MakeGameInProcessTest(unittest.TestCase):
         for gone in ("tests/configure_test.py", "tools/fuzz.sh",
                      "thirdparty/rapidcheck/LICENSE.md", "examples/a/src/main.cpp"):
             self.assertFalse((self.game / gone).exists(), gone)
-        self.assertEqual((self.game / "thirdparty/raylib_multiplatform/LICENSE").read_bytes(),
+        self.assertEqual((self.game / "thirdparty/rmp/LICENSE").read_bytes(),
                          (REPO / "LICENSE").read_bytes())
 
     def test_the_toml_is_this_game(self):
@@ -4092,7 +4138,7 @@ class MakeGameInProcessTest(unittest.TestCase):
 
     def test_the_licence_records_credit_the_framework_and_forget_rapidcheck(self):
         licences = self.text("THIRD_PARTY_LICENSES.md")
-        self.assertRegex(licences, r"(?m)^raylib_multiplatform\s+thirdparty/raylib_multiplatform")
+        self.assertRegex(licences, r"(?m)^rmp\s+thirdparty/rmp")
         self.assertNotIn("thirdparty/rapidcheck", licences)
         # Its paragraph, every line of it: the bullet and the lines under it.
         framework = (REPO / "THIRD_PARTY_LICENSES.md").read_text(encoding="utf-8").splitlines()

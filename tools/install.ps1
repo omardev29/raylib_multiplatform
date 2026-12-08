@@ -1,4 +1,4 @@
-# install.ps1: install rmp, the one command of raylib_multiplatform, on Windows.
+# install.ps1: install rmp -- the framework and its one command -- on Windows.
 #
 #   irm https://omardev29.github.io/rmp-docs/install.ps1 | iex
 #
@@ -24,7 +24,7 @@
 # ANSI code page, and tests/rmp_test.py checks both.
 
 & {
-    $url = 'https://github.com/omardev29/raylib_multiplatform'
+    $url = 'https://github.com/omardev29/rmp'
     $source = if ($env:RMP_INSTALL_SOURCE) { $env:RMP_INSTALL_SOURCE } else { $url }
     $branch = if ($env:RMP_INSTALL_BRANCH) { $env:RMP_INSTALL_BRANCH } else { 'main' }
     if (-not $env:LOCALAPPDATA) { throw 'rmp: LOCALAPPDATA is not set, so there is no folder to install rmp into.' }

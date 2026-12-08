@@ -482,7 +482,7 @@ class ExamplesCheckTest(GateTest):
 
 # Everything configure.py reads to write include/rmp/generated/config.h,
 # which every public header includes.
-CONFIGURABLE = ("raylib_multiplatform.toml", "LICENSE", "tools/configure.py",
+CONFIGURABLE = ("rmp.toml", "LICENSE", "tools/configure.py",
                 "tools/license_db.py",
                 "CMakePresets.json", "raymob", "ios", "branding", ".github", "cmake",
                 "THIRD_PARTY_LICENSES.md", "CMakeLists.txt", "resources", "src", "include")
@@ -699,7 +699,7 @@ class GlibcCheckTest(GateTest):
     compiler: a dynamic one needs the glibc it was linked against."""
 
     SCRIPT = "glibc_check.sh"
-    PATHS = ("tools/configure.py", "raylib_multiplatform.toml")
+    PATHS = ("tools/configure.py", "rmp.toml")
 
     def setUp(self):
         if sys.platform != "linux" or shutil.which("gcc") is None \

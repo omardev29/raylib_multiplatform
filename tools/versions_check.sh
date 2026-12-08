@@ -75,7 +75,7 @@ echo "== Android (raymob/) =="
 APP=raymob/app/build.gradle
 check "compileSdk"        android_compile_sdk  "$(gradle_val $APP compileSdk)"
 check "targetSdk"         android_target_sdk   "$(gradle_val $APP targetSdk)"
-# minSdk now comes from raylib_multiplatform.toml, so it is read from the
+# minSdk now comes from rmp.toml, so it is read from the
 # generated properties rather than from build.gradle — where the line is now
 # `Integer.parseInt(project.properties[...])` and the old regex would happily
 # report the literal `project.properties[` as the version, forever.

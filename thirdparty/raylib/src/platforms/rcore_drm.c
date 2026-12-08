@@ -1173,7 +1173,7 @@ int InitPlatform(void)
     platform.fd = open("/dev/dri/by-path/platform-gpu-card", O_RDWR); // VideoCore VI (Raspberry Pi 4)
     if (platform.fd != -1) TRACELOG(LOG_INFO, "DISPLAY: platform-gpu-card opened successfully");
 
-    // PATCHED (raylib_multiplatform): each card below asks for its resources
+    // PATCHED (rmp): each card below asks for its resources
     // only while no card before it has given them (res == NULL). Upstream asks
     // again on every line, so a card that answered had its drmModeRes replaced
     // by the next line's and never freed: LeakSanitizer, 92 bytes, on vkms.
@@ -1202,7 +1202,7 @@ int InitPlatform(void)
         if (platform.fd != -1) TRACELOG(LOG_INFO, "DISPLAY: card2 opened successfully");
     }
 
-    // PATCHED (raylib_multiplatform): card2, the last one tried, is asked for
+    // PATCHED (rmp): card2, the last one tried, is asked for
     // its resources too. Upstream opens it and asks nothing, so a machine whose
     // display is card2 always failed below with "Failed get DRM resources".
     if ((platform.fd != -1) && (res == NULL)) res = drmModeGetResources(platform.fd);
@@ -1853,7 +1853,7 @@ static void ProcessKeyboard(void)
         if (keysBuffer[i] == 0x1b)
         {
             // Check if ESCAPE key has been pressed to stop program
-            // PATCHED (raylib_multiplatform): a lone ESC byte is the Escape key. It was
+            // PATCHED (rmp): a lone ESC byte is the Escape key. It was
             // written into the EXIT key's slot, so with SetExitKey(KEY_NULL) it pressed
             // slot 0, which the exit check then read as pressed.
             if (bufferByteCount == 1) CORE.Input.Keyboard.currentKeyState[KEY_ESCAPE] = 1;

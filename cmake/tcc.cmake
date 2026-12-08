@@ -1,5 +1,5 @@
 # tcc as the C compiler: [dev] c_compiler = "tcc" or "auto" in
-# raylib_multiplatform.toml, Debug builds only, x86-64 Linux only.
+# rmp.toml, Debug builds only, x86-64 Linux only.
 #
 # tcc, the Tiny C Compiler, compiles C many times faster than GCC — raylib and
 # GLFW in about a second — and optimizes nothing, which a debug build does not

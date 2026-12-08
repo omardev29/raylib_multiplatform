@@ -34,7 +34,7 @@ Notes for whoever maintains the framework: how the build, the resource pack, the
 
 ```
 .
-├── raylib_multiplatform.toml # THE config. Name, ids, targets, icon, modules. Yours.
+├── rmp.toml # THE config. Name, ids, targets, icon, modules. Yours.
 ├── CMakeLists.txt            # Root build: the `rmp` library, rmp_add_game(), presets, rres
 ├── CMakePresets.json         # debug / release / web / memory profiles
 ├── rmp, rmp.ps1, rmp.cmd     # the command, for sh/bash/zsh/ksh, PowerShell and cmd -> tools/rmp.py
@@ -226,7 +226,7 @@ Notes for whoever maintains the framework: how the build, the resource pack, the
 **Generated, and never committed** — `cmake/generated/`,
 `include/rmp/generated/config.h`,
 `raymob/generated.properties`, `raymob/app/generated/AndroidManifest.xml`, `ios/project.yml`,
-`ios/Assets.xcassets/` and the Android `mipmap-*` icons. They are rebuilt from `raylib_multiplatform.toml` on every configure, which is
+`ios/Assets.xcassets/` and the Android `mipmap-*` icons. They are rebuilt from `rmp.toml` on every configure, which is
 why they cannot drift out of sync with it. `cmake --preset debug` produces all of them; Gradle and
 XcodeGen never invoke CMake, so those two jobs run `python3 tools/configure.py` explicitly.
 
@@ -644,7 +644,7 @@ and `_bsd.yml` to copy it alongside the pack.
 
 ### Encryption
 
-Password: `[resources] rres_password` in `raylib_multiplatform.toml`, which reaches both sides from
+Password: `[resources] rres_password` in `rmp.toml`, which reaches both sides from
 one place — `RRES_PACK_PASSWORD` for the packer and `RMP_RRES_PASSWORD` in
 `include/rmp/generated/config.h` for the game. (They used to be two hardcoded literals in
 `CMakeLists.txt` and the asset layer; desynchronising them broke loading at runtime only.)
@@ -907,7 +907,7 @@ file that includes it, so a game that shows no ad never compiles the JNI bridge'
 `rmp/ads.h` includes nothing of raymob's. `<admob.h>` stays where it is: it is the real JNI boundary,
 and the pure-C entry point has no namespaces to call into.
 
-Configuration is in `raylib_multiplatform.toml`:
+Configuration is in `rmp.toml`:
 
 ```toml
 [android.admob]
@@ -1002,7 +1002,7 @@ off-Android, so you can `#include <raymob.h>` unconditionally:
 #endif
 ```
 
-App identity comes from `raylib_multiplatform.toml` (`[project] name`, `[window] title`,
+App identity comes from `rmp.toml` (`[project] name`, `[window] title`,
 `[android] application_id`). `tools/configure.py` writes it to `raymob/generated.properties`,
 `settings.gradle` loads that and injects it as Gradle `ext`, and the build renames the Java package
 and native library accordingly.
@@ -1062,7 +1062,7 @@ config, so **no secret ever lives in the repo**.
    used to do, only proves that *a* signature exists — not whose, and not that it verifies.)
 
 > **Never commit the keystore or its passwords.** And before publishing, replace the AdMob
-> test ids and set your real `application_id` in `raylib_multiplatform.toml`. CI refuses to build
+> test ids and set your real `application_id` in `rmp.toml`. CI refuses to build
 > a tag while the id is still `com.example.*`, because a Google Play application id can never be
 > changed once published.
 
@@ -1256,7 +1256,7 @@ verified, and a checklist.
 On a pull request the `api` job is the API-change gate. A change to a public header under
 `include/` -- any change, a comment too -- or to a key of the `.toml` -- a key or a default of
 `DEFAULTS` in `tools/configure.py`, read from its source and never run, or a key of
-`raylib_multiplatform.toml`, whose values are the demo game's own -- is what every game is
+`rmp.toml`, whose values are the demo game's own -- is what every game is
 written against, and changing it is Omar's decision. `tools/api_change.py` compares the pull
 request with its merge base, labels it `api-change` and fails until it also carries
 `api-approved`, added by the repository's owner: the pull request's events say who added it,
@@ -1303,7 +1303,7 @@ against Xcode 26.6 while everyone else is on 28.
 
 > This is **upstream infrastructure, not something a game built on this runs.** Every job in
 > `canary.yml` is guarded by
-> `if: github.repository == 'omardev29/raylib_multiplatform'`. A repository created from this
+> `if: github.repository == 'omardev29/rmp'`. A repository created from this
 > template is a real copy, not a fork, so its cron *would* fire — the guard makes every job skip
 > immediately. Nobody's private game repo ends up with a weekly build it did not ask for. If you
 > fork this to maintain your own, change that string; otherwise leave it alone.
@@ -1552,7 +1552,7 @@ Tag pushes publish automatically once these are set:
 
 | Key | Where |
 |---|---|
-| `user` | `[deploy.itch]` in `raylib_multiplatform.toml` — your itch.io username |
+| `user` | `[deploy.itch]` in `rmp.toml` — your itch.io username |
 | `game` | `[deploy.itch]` — the game's URL slug |
 | `BUTLER_API_KEY` | Repository **secret** — from <https://itch.io/user/settings/api-keys> |
 
@@ -1585,7 +1585,7 @@ a phone -- which is the one thing CI cannot otherwise check.
 
 | Key | Where |
 |---|---|
-| `project_id` | `[deploy.firebase]` in `raylib_multiplatform.toml` — the GCP project id |
+| `project_id` | `[deploy.firebase]` in `rmp.toml` — the GCP project id |
 | `device` | `[deploy.firebase]`, optional — Google retires device models every few years |
 | `GCP_SA_KEY` | Repository **secret** — the service-account JSON, whole file |
 | `FIREBASE_RESULTS_BUCKET` | Repository variable, optional — a GCS bucket to pull results back from |

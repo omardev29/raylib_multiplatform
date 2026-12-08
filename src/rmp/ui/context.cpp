@@ -423,7 +423,7 @@ void on_clay_error(Clay_ErrorData e) {
         RMP_REPORT_ONCE(
             "UI: more than max_elements (%d) elements in one frame. The interface "
             "will not lay out again until the game is restarted. Raise max_elements "
-            "in the [ui] section of raylib_multiplatform.toml, or draw less at once.",
+            "in the [ui] section of rmp.toml, or draw less at once.",
             RMP_UI_MAX_ELEMENTS);
         return;
     }

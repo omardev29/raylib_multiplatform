@@ -147,7 +147,7 @@ bool quit_requested();
 // scene.camera.raylib() to get it too.
 enum class Stretch { NONE, LETTERBOX, EXPAND };
 
-// The mode in use. It starts as [window] stretch in raylib_multiplatform.toml.
+// The mode in use. It starts as [window] stretch in rmp.toml.
 Stretch stretch();
 
 // Change it, from anywhere and at once: the next thing that asks -- the camera,
@@ -419,7 +419,7 @@ template <class T> T &global() {
 //
 //     RMP_GAME(MainMenuScene);
 //
-// It opens the window from [window] in raylib_multiplatform.toml, enters the
+// It opens the window from [window] in rmp.toml, enters the
 // scene you named, runs the stack every frame, and closes everything on the way
 // out. There is no on_ready, no on_frame, no on_exit and no InitWindow, because
 // none of those were ever yours: they were the same eight lines in every game.

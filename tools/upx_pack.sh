@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compress a binary with UPX, if [upx] in raylib_multiplatform.toml asked for
+# Compress a binary with UPX, if [upx] in rmp.toml asked for
 # this target. Called from the Package step of each CI job.
 #
 #   tools/upx_pack.sh <target> <path-to-binary>

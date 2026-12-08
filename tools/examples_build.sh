@@ -423,7 +423,7 @@ def define(name):
 
 design_w, design_h = define("RMP_WINDOW_WIDTH"), define("RMP_WINDOW_HEIGHT")
 if define("RMP_WINDOW_STRETCH") != 1:
-    fail("[window] stretch is not \"letterbox\" in raylib_multiplatform.toml, and this "
+    fail("[window] stretch is not \"letterbox\" in rmp.toml, and this "
          "is what a letterbox looks like")
 
 

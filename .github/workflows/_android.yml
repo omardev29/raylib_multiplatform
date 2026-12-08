@@ -41,7 +41,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # raylib_multiplatform.toml becomes gradle.properties, the XcodeGen spec,
+      # rmp.toml becomes gradle.properties, the XcodeGen spec,
       # the launcher icons and the CMake config. CMake runs this itself, but
       # Gradle and XcodeGen never invoke CMake, so they need it spelled out.
       - name: Generate configuration

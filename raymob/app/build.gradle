@@ -36,13 +36,13 @@ static def getGLVersionCode(String version) {
 }
 
 // AdMob can be removed from the build entirely — see [android.admob] enabled in
-// raylib_multiplatform.toml. configure.py also forces this to false when
+// rmp.toml. configure.py also forces this to false when
 // "android" is not in [targets], since ads in a build that does not exist cost
 // only the dependency, the AD_ID permission and a Data safety declaration.
 def admobEnabled = Boolean.parseBoolean(project.properties['admob.enabled'] ?: 'true')
 
 // Google's published TEST ids (developers.google.com/admob/android/test-ads),
-// the ones raylib_multiplatform.toml starts with. The fallback when the .toml
+// the ones rmp.toml starts with. The fallback when the .toml
 // gives none, and what every debug build uses whatever it gives: see buildTypes.
 def googleTestAds = [
     app_id: 'ca-app-pub-3940256099942544~3347511713',
@@ -79,7 +79,7 @@ android {
     }
 
     defaultConfig {
-        // From raylib_multiplatform.toml via generated.properties. Parsed
+        // From rmp.toml via generated.properties. Parsed
         // explicitly: properties arrive as Strings and minSdk wants an Integer.
         minSdk Integer.parseInt(project.properties['app.min_sdk'] as String)
         targetSdk 36

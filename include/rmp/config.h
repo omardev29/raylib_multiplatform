@@ -1,6 +1,6 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// rmp/config.h — the values that come from raylib_multiplatform.toml.
+// rmp/config.h — the values that come from rmp.toml.
 //
 //     InitWindow(RMP_WINDOW_WIDTH, RMP_WINDOW_HEIGHT, RMP_WINDOW_TITLE);
 //

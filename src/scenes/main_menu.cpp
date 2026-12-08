@@ -4,7 +4,7 @@
 #include <rmp/ui.h>
 
 // Once, when the scene enters the stack. The window is already open by then —
-// RMP_GAME opened it from [window] in raylib_multiplatform.toml — and the
+// RMP_GAME opened it from [window] in rmp.toml — and the
 // resource pack is already mounted, so this is simply where assets load.
 void MainMenuScene::_ready() {
     // Served from resources.rres when a release packed one, and from the loose

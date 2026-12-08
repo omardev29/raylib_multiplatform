@@ -6,7 +6,7 @@
 // "vscode". Every compiler, tool and library `rmp` uses is already in the
 // image, so `./rmp run`, `./rmp test` and `./rmp build windows` work at once.
 {
-  "name": "raylib_multiplatform",
+  "name": "rmp",
   "image": "ghcr.io/omardev29/raylib-build@sha256:6fb4255df4a9731744c42fddb9a10d5f123c234890c922ef213a228c22c61ce0",
   "features": {
     "ghcr.io/devcontainers/features/desktop-lite:1": {

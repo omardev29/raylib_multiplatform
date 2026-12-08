@@ -4,7 +4,7 @@ import android.app.Activity;
 
 /**
  * AdMob, switched off. Compiled instead of src/admob/java/AdmobBridge.java when
- * [android.admob] enabled = false in raylib_multiplatform.toml, or when
+ * [android.admob] enabled = false in rmp.toml, or when
  * "android" is not in [targets].
  *
  * Nothing here imports the Google Mobile Ads SDK, and with this version in the

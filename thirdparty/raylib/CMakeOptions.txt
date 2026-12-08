@@ -6,7 +6,7 @@ if(EMSCRIPTEN)
     # When configuring web builds with "emcmake cmake -B build -S .", set PLATFORM to Web by default
     SET(PLATFORM Web CACHE STRING "Platform to build for.")
 endif()
-# PATCHED (raylib_multiplatform): WebEmscripten added. raylib ships the
+# PATCHED (rmp): WebEmscripten added. raylib ships the
 # GLFW-free web backend, platforms/rcore_web_emscripten.c, but upstream left it
 # out of this list as well as out of LibraryConfigurations.cmake and rcore.c,
 # so there was no way to ASK for it. enum_option() FATAL_ERRORs on anything not

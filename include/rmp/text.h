@@ -11,7 +11,7 @@
 // Every text the framework is handed is an rmp::Text. A literal written in the
 // call becomes one by itself, and it is TRANSLATED: its own words are the key
 // looked up in the game's tables (resources/lang.tsv, resources/lang/<code>.tsv,
-// [lang] in raylib_multiplatform.toml), and what is not there is shown as
+// [lang] in rmp.toml), and what is not there is shown as
 // written. A string made at runtime -- a std::string, TextFormat()'s answer --
 // is shown as it is and never looked up: it has no stable key. A value that
 // changes goes into a placeholder instead, so the key stays the same:

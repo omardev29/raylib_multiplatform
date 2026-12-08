@@ -16,7 +16,7 @@ import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback;
 
 /**
  * AdMob, the real one. Compiled only when [android.admob] enabled = true in
- * raylib_multiplatform.toml AND "android" is in [targets]; otherwise Gradle
+ * rmp.toml AND "android" is in [targets]; otherwise Gradle
  * compiles the no-op twin in src/noadmob/java instead and the Google Mobile Ads
  * SDK is not a dependency of this app at all.
  *

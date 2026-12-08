@@ -2385,7 +2385,7 @@ static void sw_texture_sample_nearest(float *SW_RESTRICT color, const sw_texture
     else y = (int)(sw_saturate(v)*tex->height);
 #endif
 
-    // PATCHED (raylib_multiplatform): sw_saturate() returns 1.0 for the far
+    // PATCHED (rmp): sw_saturate() returns 1.0 for the far
     // edge, and 1.0*width is texel `width`, one past the row: the next row's
     // first texel, or past the end of the last row. Clamped to the edge texel,
     // as GL_CLAMP_TO_EDGE does. Not upstream (6.2 samples the same way).

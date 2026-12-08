@@ -18,7 +18,7 @@
 //   take_reward_earned() -> rewarded only: true once, then reward_amount()
 //
 // Configure your real ad-unit ids in [android.admob] in
-// raylib_multiplatform.toml before shipping (the framework defaults to Google's
+// rmp.toml before shipping (the framework defaults to Google's
 // official TEST ids). Banner ads are not supported by design.
 //
 // [android.admob] enabled = false removes AdMob from the Android build

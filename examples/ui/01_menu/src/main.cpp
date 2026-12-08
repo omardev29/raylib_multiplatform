@@ -30,7 +30,7 @@ RMP_GAME(MainMenuScene);
 //     rmp::ui::set_theme(t);
 //
 // SCALE. Every Theme metric is in design units, at the [window] resolution
-// from raylib_multiplatform.toml, and multiplied by rmp::ui::scale() before it
+// from rmp.toml, and multiplied by rmp::ui::scale() before it
 // is drawn. That is why this menu looks right on a phone and on a 4K monitor
 // without a single conditional. To pin it — an "interface Size" setting, say:
 //

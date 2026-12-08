@@ -1,6 +1,6 @@
 # RMP
 
-[![CI](https://github.com/omardev29/raylib_multiplatform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omardev29/raylib_multiplatform/actions/workflows/ci.yml?query=branch%3Amain)
+[![CI](https://github.com/omardev29/rmp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/omardev29/rmp/actions/workflows/ci.yml?query=branch%3Amain)
 [![Docs](https://github.com/omardev29/rmp-docs/actions/workflows/pages.yml/badge.svg?branch=main)](https://github.com/omardev29/rmp-docs/actions/workflows/pages.yml?query=branch%3Amain)
 
 **📖 Documentation: <https://omardev29.github.io/rmp-docs/>** — a tutorial that builds a game
@@ -184,7 +184,7 @@ rmp package android          # what a release ships, made here: desktop, windows
 rmp deploy 1.2.3             # tag a release; CI builds all 17 targets and publishes them
 ```
 
-- **One config file**, `raylib_multiplatform.toml`, generates the CMake, Gradle and Xcode inputs,
+- **One config file**, `rmp.toml`, generates the CMake, Gradle and Xcode inputs,
   so they cannot drift; an invalid one fails in a second, naming the line.
 - **Fast debug builds**: in a new game, the C of raylib and its libraries is compiled by tcc when
   it is installed, many times faster than GCC or Clang.
