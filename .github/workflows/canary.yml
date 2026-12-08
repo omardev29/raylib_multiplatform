@@ -208,6 +208,122 @@ jobs:
       project_name: ${{ needs.config.outputs.project_name }}
       matrix: ${{ needs.config.outputs.bsd_matrix }}
 
+  # The future (Omar, 2026-12-08): the framework built with what the newest
+  # distributions ship today -- their gcc and clang, the newest CMake, the
+  # newest Python with every DeprecationWarning an error -- so a compiler, a
+  # CMake or a Python that is about to break the build says so here, years
+  # before a player's machine does. The pinned image cannot tell: it is the
+  # toolchain of 2024 on purpose, and the jobs above float only its tag.
+  #
+  # This is the one job exempt from "a Linux job downloads nothing" and from
+  # images on ghcr.io only (CLAUDE.md): what it tests is what the
+  # distributions publish this week, so it has to fetch it. Nothing depends
+  # on it and triage does not read it; its log says what broke and where.
+  future:
+    needs: config
+    name: future / ${{ matrix.distro }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: fedora-rawhide
+            image: registry.fedoraproject.org/fedora:rawhide
+          - distro: arch
+            image: archlinux:latest
+          - distro: debian-sid
+            image: debian:sid
+    container:
+      image: ${{ matrix.image }}
+      options: --init
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Both protocols are installed below, and both have to build.
+      RMP_REQUIRE_PROTOCOLS: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: The newest toolchain the distribution has
+        env:
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          set -euo pipefail
+          case "$DISTRO" in
+            fedora-*)
+              dnf -y install gcc gcc-c++ clang lld llvm git python3 ninja-build \
+                pkgconf-pkg-config libX11-devel libXrandr-devel libXinerama-devel \
+                libXcursor-devel libXi-devel libXext-devel mesa-libGL-devel \
+                wayland-devel libxkbcommon-devel ;;
+            arch)
+              pacman -Syu --noconfirm --needed base-devel clang lld llvm git python ninja \
+                pkgconf libx11 libxrandr libxinerama libxcursor libxi libxext mesa \
+                wayland libxkbcommon ;;
+            debian-*)
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential clang lld llvm git ca-certificates python3 python3-venv \
+                ninja-build pkg-config libx11-dev libxrandr-dev libxinerama-dev \
+                libxcursor-dev libxi-dev libxext-dev libgl1-mesa-dev libwayland-dev \
+                libxkbcommon-dev ;;
+            *)
+              echo "FAIL: no package list for $DISTRO"
+              exit 1 ;;
+          esac
+          # The newest CMake there is, not the distribution's.
+          python3 -m venv /opt/newest-cmake
+          /opt/newest-cmake/bin/pip install --quiet cmake
+          echo /opt/newest-cmake/bin >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: What it is
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          echo "$PRETTY_NAME"
+          gcc --version | head -1
+          clang --version | head -1
+          cmake --version | head -1
+          python3 --version
+
+      - name: The tools, every deprecation an error
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          python3 -W error::DeprecationWarning tools/configure.py
+          python3 -W error::DeprecationWarning tools/rmp.py help > /dev/null
+
+      - name: Both protocols, X11 and Wayland
+        run: |
+          set -euo pipefail
+          sed -i 's/^protocol = \["x11"\]$/protocol = ["x11", "wayland"]/' raylib_multiplatform.toml
+          grep -qx 'protocol = \["x11", "wayland"\]' raylib_multiplatform.toml
+
+      - name: Debug, with clang, and the demo game's tests
+        env:
+          GAME: ${{ needs.config.outputs.project_name }}
+        run: |
+          set -euo pipefail
+          python3 tools/configure.py
+          cmake --preset debug -DRMP_SANITIZE=OFF -DBUILD_TESTS=ON
+          cmake --build --preset debug --target "$GAME" game_test
+          ./build/debug/game_test
+
+      - name: Release, with gcc
+        env:
+          CC: gcc
+          CXX: g++
+        run: python3 tools/rmp.py build release
+
+      - name: A game made by rmp new, built
+        run: |
+          set -euo pipefail
+          python3 tools/rmp.py new /tmp/future_game
+          cd /tmp/future_game
+          ./rmp build
+
   # Advisory only, never fails. Answers "what is out there?" so a human can
   # decide whether to bump a pin, without the canary deciding for them.
   upstream:

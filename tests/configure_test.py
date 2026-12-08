@@ -31,6 +31,7 @@ import contextlib
 import copy
 import re
 import shutil
+import subprocess
 import importlib.util
 import io
 import json
@@ -390,6 +391,63 @@ class ConfigureTargetsTest(unittest.TestCase):
             cfgmod.expand_targets([], [])
 
 
+class DeploySshConfigTest(unittest.TestCase):
+    """[deploy.ssh]: where `rmp deploy VERSION --ssh` copies a release. Every
+    value reaches an ssh, rsync or sftp command line, so none of them may be
+    read as an option, a second host or a remote shell's syntax; and nothing in
+    it is a secret."""
+
+    def ssh(self, **values):
+        cfg = base_config()
+        cfg["deploy"]["ssh"] = {**cfg["deploy"]["ssh"], **values}
+        return cfg
+
+    def rejects(self, words, **values):
+        with self.assertRaises(cfgmod.ConfigError) as caught, quiet():
+            cfgmod.validate(self.ssh(**values), False)
+        self.assertIn(words, str(caught.exception))
+        self.assertIsNotNone(cfgmod.locate_from(caught.exception))
+
+    def test_off_by_default(self):
+        self.assertEqual(cfgmod.DEFAULTS["deploy"]["ssh"]["host"], "")
+        with quiet():
+            cfgmod.validate(base_config(), False)
+
+    def test_a_whole_setting_is_fine(self):
+        for values in ({"host": "releases.example.com", "path": "/srv/releases/my_game"},
+                       {"host": "203.0.113.7", "path": ".", "port": 2222, "method": "sftp"},
+                       {"host": "[2001:db8::7]", "path": "games/my_game", "user": "ci-deploy",
+                        "host_key": "SHA256:" + "A" * 43}):
+            with self.subTest(values=values), quiet():
+                cfgmod.validate(self.ssh(**values), False)
+
+    def test_nothing_reads_as_an_option_or_a_second_host(self):
+        for key, value in (("host", "-oProxyCommand=sh"), ("host", "me@host"),
+                           ("host", "host:22"), ("host", "a b"), ("host", "h\nx"),
+                           ("user", "-l"), ("user", "Root"), ("user", "a b"), ("user", ""),
+                           ("path", "-e"), ("path", "a b"), ("path", "a;rm"), ("path", "$HOME"),
+                           ("path", "~/x"), ("host_key", "SHA256:short"),
+                           ("host_key", "MD5:aa:bb"), ("host", 5), ("path", ["x"])):
+            with self.subTest(key=key, value=value):
+                self.rejects(f"[deploy.ssh] {key} =", **{"host": "h.example", "path": "x",
+                                                          key: value})
+
+    def test_a_path_does_not_climb_out(self):
+        self.rejects("climbs out with '..'", host="h.example", path="releases/../etc")
+
+    def test_the_port(self):
+        for port in (0, 65536, "22", True, 22.0, -1):
+            with self.subTest(port=port):
+                self.rejects("must be a whole number from 1 to 65535", port=port)
+
+    def test_the_method(self):
+        self.rejects("[deploy.ssh] method", method="scp")
+
+    def test_host_and_path_go_together(self):
+        self.rejects("host is set and path is empty", host="h.example")
+        self.rejects("path is set and host is empty", path="releases")
+
+
 class ConfigureUpxTest(unittest.TestCase):
     """expand_upx(): the same group algebra as targets, and a shorter world.
 
@@ -649,26 +707,73 @@ class ConfigureValidateTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assert_rejects(base_config(web={"memory": value, "grow": False}))
 
-    def test_linux_backend_and_wayland(self):
-        self.assert_rejects(base_config(linux={"backend": "sdl", "wayland": False}))
-        cfg = base_config()
-        cfg["linux"]["wayland"] = "yes"
-        self.assert_rejects(cfg, "true or false")
+    def test_linux_backend_and_protocol(self):
+        self.assert_rejects(base_config(linux={"backend": "sdl"}))
+        for value, words in ((["X11"], "lowercase: 'x11'"), (["wayand"], "Did you mean 'wayland'"),
+                             (["mir"], "unknown protocol 'mir'"), ([], "no way to open a window"),
+                             (["x11", "x11"], "names a protocol twice"),
+                             ("x11", "brackets"), (["x11", 3], "[linux] protocol"),
+                             (True, "[linux] protocol"), ({"x11": 1}, "[linux] protocol")):
+            with self.subTest(value=value):
+                cfg = base_config()
+                cfg["linux"]["protocol"] = value
+                self.assert_rejects(cfg, words)
+
+    def test_every_protocol_list_glfw_can_build_is_fine(self):
+        for value in (["x11"], ["wayland"], ["x11", "wayland"], ["wayland", "x11"]):
+            with self.subTest(value=value), quiet():
+                cfgmod.validate(base_config(linux={"backend": "glfw", "protocol": value}), False)
 
     def test_rgfw_and_wayland_cannot_both_hold(self):
         """Individually valid, together a contradiction — and the build would
         silently pick X11 while the config said Wayland. Found by trying it:
         RGFW reports itself as "DESKTOP (RGFW - X11)"."""
-        self.assert_rejects(base_config(linux={"backend": "rgfw", "wayland": True}),
-                            "cannot both hold")
+        for value in (["wayland"], ["x11", "wayland"]):
+            with self.subTest(value=value):
+                self.assert_rejects(base_config(linux={"backend": "rgfw", "protocol": value}),
+                                    "cannot both hold")
 
-    def test_rgfw_without_wayland_is_fine(self):
+    def test_rgfw_with_x11_alone_is_fine(self):
         with quiet():
-            cfgmod.validate(base_config(linux={"backend": "rgfw", "wayland": False}), False)
+            cfgmod.validate(base_config(linux={"backend": "rgfw", "protocol": ["x11"]}), False)
 
-    def test_glfw_with_wayland_is_fine(self):
-        with quiet():
-            cfgmod.validate(base_config(linux={"backend": "glfw", "wayland": True}), False)
+    def test_the_protocols_reach_cmake_in_order(self):
+        captured = {}
+        original = cfgmod.write
+        cfgmod.write = lambda path, content: captured.__setitem__(Path(path).name, content)
+        self.addCleanup(setattr, cfgmod, "write", original)
+        for value, line in ((["x11"], 'set(TEMPLATE_LINUX_PROTOCOLS "x11")'),
+                            (["wayland"], 'set(TEMPLATE_LINUX_PROTOCOLS "wayland")'),
+                            (["wayland", "x11"], 'set(TEMPLATE_LINUX_PROTOCOLS "wayland;x11")')):
+            with self.subTest(value=value):
+                captured.clear()
+                with quiet():
+                    cfgmod.gen_cmake(base_config(linux={"protocol": value}))
+                self.assertIn(line, captured["project.cmake"])
+                self.assertNotIn("TEMPLATE_LINUX_WAYLAND", captured["project.cmake"])
+
+    def test_the_schema_offers_the_protocols(self):
+        self.assertEqual(cfgmod.ALLOWED_ITEMS["linux.protocol"](), ["x11", "wayland"])
+
+    def test_the_retired_wayland_key_says_what_to_write(self):
+        """[linux] wayland became [linux] protocol (Omar, 2026-12-08): a game
+        written before the change is told the new spelling of what it said,
+        on the line that says it, instead of "unknown key"."""
+        import tempfile
+        self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfgmod.TOML = Path(tmp) / "raylib_multiplatform.toml"
+            for value in ("true", "false"):
+                with self.subTest(wayland=value):
+                    cfgmod.TOML.write_text(f'[window]\nwidth = 800\n[linux]\nbackend = "glfw"\n'
+                                           f"wayland = {value}\n")
+                    with self.assertRaises(cfgmod.ConfigError) as caught:
+                        cfgmod.load_config()
+                    message = str(caught.exception)
+                    self.assertIn("replaced by [linux] protocol", message)
+                    self.assertIn('protocol = ["x11", "wayland"]', message)
+                    self.assertNotIn("unknown key", message)
+                    self.assertEqual(cfgmod.locate_from(caught.exception), (5, f"wayland = {value}"))
 
     def test_compiler_choices(self):
         # Pinned to Windows, because mingw and msvc are only meaningful there —
@@ -914,6 +1019,157 @@ class ReleaseHardeningTest(unittest.TestCase):
     def test_the_configure_says_what_it_applied(self):
         self.assertIn("=== RELEASE HARDENING:", self.configure)
 
+
+
+class UpxThatCannotBeHadTest(unittest.TestCase):
+    """Outside the build image, tools/upx_pack.sh fetches the pinned UPX when
+    the machine has none. When it cannot -- no curl, no network or the release
+    gone, a file that is not the pinned one -- the binary ships unpacked and the
+    script says so and exits 0 (Omar, 2026-12-08): packing is an optimisation,
+    and a package years from now must not die for it. Seen red before the
+    change: `set -e` ended the script at curl's failure, and the package with
+    it. Inside the image a missing pinned UPX still fails: that is drift."""
+
+    def setUp(self):
+        if shutil.which("bash") is None or shutil.which("sha256sum") is None:
+            self.skipTest("bash and sha256sum")
+        if Path("/etc/raylib-build-image.json").is_file():
+            self.skipTest("inside the image a missing UPX is drift, and fails by design")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        tree = self.root / "tree"
+        (tree / "tools").mkdir(parents=True)
+        (tree / "thirdparty").mkdir()
+        shutil.copy(REPO / "tools" / "upx_pack.sh", tree / "tools" / "upx_pack.sh")
+        shutil.copy(REPO / "thirdparty" / "FROZEN_VERSIONS.md", tree / "thirdparty")
+        # configure.py's two answers, as the game would give them.
+        (tree / "tools" / "configure.py").write_text(
+            "import sys\n"
+            "print('[\"linux-x64-glibc\"]' if '--print-upx' in sys.argv else 600 * 1048576)\n")
+        self.binary = tree / "game"
+        self.binary.write_bytes(b"\x7fELF" + b"x" * 4096)
+        self.tree = tree
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # Only what the script needs, and no upx: python3 and the coreutils.
+        for tool in ("python3", "awk", "grep", "wc", "uname", "mktemp", "rm", "cut", "dirname",
+                     "sha256sum", "tar", "head", "printf", "cat", "xz"):
+            # The system's own, not whatever a shell's PATH puts first.
+            found = shutil.which(tool, path="/usr/local/bin:/usr/bin:/bin")
+            if found:
+                (self.bin / tool).symlink_to(found)
+
+    def run_with(self, curl: str | None):
+        if curl is not None:
+            fake = self.bin / "curl"
+            fake.write_text("#!/bin/sh\n" + curl)
+            fake.chmod(0o755)
+        before = self.binary.read_bytes()
+        got = subprocess.run([shutil.which("bash"), str(self.tree / "tools" / "upx_pack.sh"),
+                              "linux-x64-glibc",
+                              str(self.binary)],
+                             capture_output=True, text=True, cwd=self.tree,
+                             env={"PATH": str(self.bin), "HOME": str(self.root)})
+        self.assertEqual(self.binary.read_bytes(), before, "the binary was touched")
+        return got.returncode, got.stdout + got.stderr
+
+    def test_no_curl(self):
+        code, out = self.run_with(None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no curl to fetch it", out)
+        self.assertIn("ships UNPACKED", out)
+
+    def test_no_network(self):
+        code, out = self.run_with("echo 'curl: (6) Could not resolve host' >&2; exit 6\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("could not be downloaded", out)
+        self.assertIn("ships UNPACKED", out)
+
+    def test_a_file_that_is_not_the_pinned_one_is_never_used(self):
+        # Writes the -o file with something else and succeeds, as a mirror
+        # serving the wrong bytes would.
+        code, out = self.run_with('while [ "$1" != "-o" ]; do shift; done; '
+                                  'printf "not upx" > "$2"; exit 0\n')
+        self.assertEqual(code, 0, out)
+        self.assertIn("is not the pinned one", out)
+        self.assertIn("it was not used", out)
+        self.assertIn("ships UNPACKED", out)
+
+
+class ReleaseDegradesTest(unittest.TestCase):
+    """A release on a toolchain that refuses a hardening flag, or cannot do
+    link-time optimisation, is still built: without the flag and without LTO,
+    and a WARNING says what each one takes away (Omar, 2026-12-08). Configured
+    here through a compiler wrapper that refuses -fstack-clash-protection and
+    every -flto, the way a compiler from before them -- or a gcc without its LTO
+    plugin -- does. Seen red before the change: CMP0069 stopped the configure
+    ("IPO is not supported") and the flag left in silence."""
+
+    REFUSED = ("-fstack-clash-protection",)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.skip = None
+        if not sys.platform.startswith("linux"):
+            cls.skip = "the release flags are read on Linux"
+            return
+        real_cc, real_cxx = shutil.which("gcc"), shutil.which("g++")
+        if None in (shutil.which("cmake"), shutil.which("ninja"), real_cc, real_cxx):
+            if IN_BUILD_IMAGE:
+                raise AssertionError("the build image has cmake, ninja and gcc")
+            cls.skip = "cmake, ninja or gcc is not installed"
+            return
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls._tmp.name)
+        wrappers = []
+        for name, real in (("old-cc", real_cc), ("old-c++", real_cxx)):
+            wrapper = tmp / name
+            wrapper.write_text(
+                "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n"
+                + "".join(f"    {flag}) echo \"cc: error: unrecognized command-line option '$a'\" >&2;"
+                          " exit 1 ;;\n" for flag in cls.REFUSED)
+                + "    -flto|-flto=*) echo \"lto: fatal error: no LTO plugin\" >&2; exit 1 ;;\n"
+                + f"  esac\ndone\nexec {real} \"$@\"\n")
+            wrapper.chmod(0o755)
+            wrappers.append(wrapper)
+        source = tmp / "src"
+        shutil.copytree(REPO, source, symlinks=True, ignore=shutil.ignore_patterns(
+            ".git", "build", ".zig-*", "generated", "project.yml"))
+        cls.tree = tmp / "build"
+        got = subprocess.run(["cmake", "-S", str(source), "-B", str(cls.tree), "-G", "Ninja",
+                              "-DCMAKE_BUILD_TYPE=Release", "-DPRODUCTION_BUILD=ON",
+                              f"-DCMAKE_C_COMPILER={wrappers[0]}",
+                              f"-DCMAKE_CXX_COMPILER={wrappers[1]}"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        cls.code, cls.configure = got.returncode, got.stdout + got.stderr
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "_tmp", None) is not None:
+            cls._tmp.cleanup()
+
+    def setUp(self):
+        if self.skip:
+            self.skipTest(self.skip)
+
+    def test_the_release_still_configures(self):
+        self.assertEqual(self.code, 0, self.configure[-3000:])
+
+    def test_a_refused_flag_is_left_out_and_said_with_its_loss(self):
+        self.assertIn("does not take every release hardening flag", self.configure)
+        self.assertIn("-fstack-clash-protection: a large stack allocation can step over the "
+                      "guard page", self.configure)
+        commands = json.loads((self.tree / "compile_commands.json").read_text())
+        self.assertTrue(commands)
+        for entry in commands:
+            self.assertNotIn("-fstack-clash-protection", entry["command"])
+        # What the toolchain did take is still applied.
+        self.assertTrue(any("-fstack-protector-strong" in e["command"] for e in commands))
+
+    def test_no_lto_is_said_and_asked_of_nobody(self):
+        self.assertIn("cannot do link-time optimisation", self.configure)
+        self.assertNotIn("-flto", (self.tree / "build.ninja").read_text())
 
 
 class LinuxJobsReadTheHardeningTest(unittest.TestCase):
@@ -1557,10 +1813,18 @@ class NoDockerHubImageTest(unittest.TestCase):
     where the file sets it. Anything that is not ghcr.io fails, unless ALLOWED
     names it and says why."""
 
-    # (workflow, image) -> the reason it may come from elsewhere. Empty: when
-    # this gate was written, the two Docker Hub pulls in musl-x64-run were the
-    # only ones in .github/workflows/, and that job has an image of its own now.
-    ALLOWED: dict[tuple[str, str], str] = {}
+    # (workflow, image) -> the reason it may come from elsewhere. When this gate
+    # was written, the two Docker Hub pulls in musl-x64-run were the only ones
+    # in .github/workflows/, and that job has an image of its own now.
+    _FUTURE = ("the canary's future job tests what the newest distributions ship this "
+               "week, so it pulls them where they are published: the one exemption, "
+               "Omar, 2026-12-08")
+    ALLOWED: dict[tuple[str, str], str] = {
+        ("canary.yml", "${{ matrix.image }}"): _FUTURE,
+        ("canary.yml", "registry.fedoraproject.org/fedora:rawhide"): _FUTURE,
+        ("canary.yml", "archlinux:latest"): _FUTURE,
+        ("canary.yml", "debian:sid"): _FUTURE,
+    }
 
     def offenders(self, name: str, text: str) -> list[str]:
         out = []
@@ -2248,7 +2512,8 @@ class ConfigureErrorLocationTest(unittest.TestCase):
         broken = [
             ("upx__enabled", "not-a-list"),
             ("upx__max_size_mb", 0),
-            ("linux", {"backend": "cocoa", "wayland": False}),
+            ("linux", {"backend": "cocoa"}),
+            ("linux", {"protocol": ["mir"]}),
             ("windows", {"backend": "cocoa"}),
             ("web", {"memory": 1, "grow": False}),
             ("window", {"title": "t", "width": 2, "height": 450,
@@ -3499,6 +3764,9 @@ class EveryOptionRefusesTheWrongTypeTest(unittest.TestCase):
         ("deploy", "itch", "game"): "itch.io deployment off",
         ("deploy", "firebase", "project_id"): "Firebase Test Lab off",
         ("deploy", "firebase", "device"): "the workflow's default device",
+        ("deploy", "ssh", "host"): "rmp deploy --ssh off",
+        ("deploy", "ssh", "path"): "rmp deploy --ssh off (it goes with host)",
+        ("deploy", "ssh", "host_key"): "the server must be in known_hosts already",
         # Read only while [android.admob] enabled = true; ConfigureAdmobIdsTest
         # refuses them empty when it is.
         ("android", "admob", "app_id"): "AdMob off",
@@ -4335,6 +4603,126 @@ class SmallTruthsTest(unittest.TestCase):
         self.assertNotIn("phase 5", header)
 
 
+class LinuxProtocolsTest(unittest.TestCase):
+    """cmake/linux_protocols.cmake: each protocol [linux] protocol names is
+    looked for the way GLFW will look for it, left out with a warning that says
+    what the binary loses when this machine cannot build it, and the build stops
+    only when none is left -- or, with RMP_REQUIRE_PROTOCOLS=1 (CI), when any
+    one is missing (Omar, 2026-12-08). A protocol is made "missing" with CMake's
+    own CMAKE_DISABLE_FIND_PACKAGE_<Name>, so the machine needs both installed:
+    the build image has them, and so must any machine this runs on in full."""
+
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != "linux" or shutil.which("cmake") is None:
+            raise unittest.SkipTest("Linux with cmake only")
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.src = Path(cls._tmp.name) / "src"
+        cls.src.mkdir()
+        shutil.copy(REPO / "cmake" / "linux_protocols.cmake", cls.src / "linux_protocols.cmake")
+        (cls.src / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(probe C)\n"
+            "include(linux_protocols.cmake)\n"
+            'message(STATUS "built=[${RMP_LINUX_PROTOCOLS_BUILT}] x11=${GLFW_BUILD_X11} '
+            'wayland=${GLFW_BUILD_WAYLAND}")\n')
+        cls.runs = 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def configure(self, protocols, disable=(), require=False):
+        type(self).runs += 1
+        build = Path(self._tmp.name) / f"build-{self.runs}"
+        env = {k: v for k, v in os.environ.items() if k != "RMP_REQUIRE_PROTOCOLS"}
+        if require:
+            env["RMP_REQUIRE_PROTOCOLS"] = "1"
+        got = subprocess.run(
+            ["cmake", "--no-warn-unused-cli", "-S", str(self.src), "-B", str(build),
+             f"-DTEMPLATE_LINUX_PROTOCOLS={';'.join(protocols)}",
+             *(f"-DCMAKE_DISABLE_FIND_PACKAGE_{name}=ON" for name in disable)],
+            capture_output=True, text=True, env=env)
+        return got.returncode, got.stdout + got.stderr
+
+    def need_both(self):
+        code, out = self.configure(["x11", "wayland"])
+        if "built=[x11;wayland]" not in out:
+            if IN_BUILD_IMAGE:
+                self.fail("the build image builds both protocols:\n" + out)
+            self.skipTest("this machine lacks the X11 or the Wayland development packages")
+        return code, out
+
+    def test_both_where_both_are_installed(self):
+        code, out = self.need_both()
+        self.assertEqual(code, 0, out)
+        self.assertIn("x11=ON wayland=ON", out)
+        self.assertIn("=== LINUX: x11 and wayland, chosen at startup ===", out)
+        self.assertNotIn("WITHOUT", out)
+
+    def test_x11_alone_by_default(self):
+        self.need_both()
+        code, out = self.configure(["x11"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("built=[x11] x11=ON wayland=OFF", out)
+        self.assertNotIn("CMake Warning", out)
+
+    def test_wayland_alone_needs_no_x11(self):
+        self.need_both()
+        code, out = self.configure(["wayland"], disable=["X11"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("built=[wayland] x11=OFF wayland=ON", out)
+        self.assertNotIn("CMake Warning", out)
+
+    def test_a_missing_x11_is_left_out_and_said(self):
+        self.need_both()
+        code, out = self.configure(["x11", "wayland"], disable=["X11"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("built=[wayland] x11=OFF wayland=ON", out)
+        self.assertIn("CMake Warning", out)
+        self.assertIn("built WITHOUT x11", out)
+        self.assertIn("will not open a window on an X11 session", out)
+        self.assertIn("libx11-dev", out)
+
+    def test_a_missing_wayland_is_left_out_and_said(self):
+        self.need_both()
+        code, out = self.configure(["x11", "wayland"], disable=["PkgConfig"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("built=[x11] x11=ON wayland=OFF", out)
+        self.assertIn("built WITHOUT wayland", out)
+        self.assertIn("XWayland", out)
+
+    def test_ci_refuses_a_missing_one(self):
+        self.need_both()
+        for protocols, disable in ((["x11", "wayland"], ["X11"]),
+                                   (["x11", "wayland"], ["PkgConfig"])):
+            with self.subTest(disable=disable):
+                code, out = self.configure(protocols, disable=disable, require=True)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("RMP_REQUIRE_PROTOCOLS=1", out)
+
+    def test_none_left_stops_the_build_and_names_the_packages(self):
+        self.need_both()
+        for protocols, disable in ((["x11"], ["X11"]), (["wayland"], ["PkgConfig"]),
+                                   (["x11", "wayland"], ["X11", "PkgConfig"])):
+            with self.subTest(protocols=protocols, disable=disable):
+                code, out = self.configure(protocols, disable=disable)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("can build none of them", out)
+                self.assertIn("libx11-dev", out)
+                self.assertIn("libwayland-dev", out)
+
+    def test_the_framework_includes_it_for_glfw_on_linux_only(self):
+        lists = (REPO / "CMakeLists.txt").read_text()
+        self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux_protocols.cmake")', lists)
+        self.assertNotIn("TEMPLATE_LINUX_WAYLAND", lists)
+        block = lists[lists.index("[linux] protocol: X11, Wayland or both"):
+                      lists.index("add_subdirectory(thirdparty/raylib)")]
+        for guard in ("NOT RMP_TARGET_DRM", 'NOT PLATFORM STREQUAL "RGFW"', "NOT EMSCRIPTEN",
+                      "NOT ANDROID", "NOT APPLE"):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, block)
+
+
 class ConfigureCombinationTest(unittest.TestCase):
     """Pairs of settings that are each valid and cannot both be honoured.
 
@@ -4350,14 +4738,14 @@ class ConfigureCombinationTest(unittest.TestCase):
         return str(caught.exception)
 
     def test_rgfw_and_wayland_cannot_both_hold(self):
-        message = self.reject(linux={"backend": "rgfw", "wayland": True})
+        message = self.reject(linux={"backend": "rgfw", "protocol": ["x11", "wayland"]})
         self.assertIn("X11", message)
         # And it says which one to change, because "these conflict" leaves the
         # user to guess which of the two they meant.
         self.assertIn("Pick one", message)
 
     def test_glfw_with_wayland_is_fine(self):
-        cfg = base_config(linux={"backend": "glfw", "wayland": True})
+        cfg = base_config(linux={"backend": "glfw", "protocol": ["x11", "wayland"]})
         with quiet():
             cfgmod.validate(cfg, False)
 
@@ -5669,9 +6057,9 @@ class ConfigureMembershipTest(unittest.TestCase):
             for value in allowed:
                 with self.subTest(option=f"[{section}] {key}", value=value):
                     cfg = self.with_value(section, key, value)
-                    # linux rgfw needs wayland off — that pair has its own test.
+                    # linux rgfw needs X11 alone — that pair has its own test.
                     if section == "linux" and value == "rgfw":
-                        cfg["linux"]["wayland"] = False
+                        cfg["linux"]["protocol"] = ["x11"]
                     with quiet():
                         cfgmod.validate(cfg, False)
 
@@ -8581,7 +8969,7 @@ class ConfigureEveryRejectionFiresTest(unittest.TestCase):
         "[save] encrypt": ("save", ("encrypt",), 1),
         "[save] version": ("save", ("version",), 0),
         "has to be between 0 and 1":  ("audio", ("sfx",), 2),
-        "[linux] wayland":            ("linux", ("wayland",), "yes"),
+        "[linux] protocol":           ("linux", ("protocol",), "x11"),
         "[web] memory":               ("web", ("memory",), 8),
         "[web] grow":                 ("web", ("grow",), "true"),
         "[project] name":             ("project", ("name",), "9lives"),

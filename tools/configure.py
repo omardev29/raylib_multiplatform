@@ -536,7 +536,7 @@ DEFAULTS: dict = {
     "upx": {"enabled": ["linux-x64-glibc", "linux-arm64-glibc", "linux-x64-musl",
                         "linux-x64-glibc-drm"], "disabled": [],
             "max_size_mb": 600},
-    "linux": {"backend": "glfw", "wayland": False, "glibc": "2.28"},
+    "linux": {"backend": "glfw", "protocol": ["x11"], "glibc": "2.28"},
     "dialogue": {"build": "auto"},
     "lang": {"default": "en", "file": "lang.tsv", "folder": "lang", "collect": True,
              "languages": [], "fonts": {}},
@@ -549,7 +549,9 @@ DEFAULTS: dict = {
                "itch": {"user": "", "game": ""},
                "firebase": {"project_id": "",
                             "device": "model=MediumPhone.arm,version=33,"
-                                      "locale=en,orientation=portrait"}},
+                                      "locale=en,orientation=portrait"},
+               "ssh": {"host": "", "user": "deploy", "port": 22, "path": "", "host_key": "",
+                       "method": "rsync"}},
     # Generates the push and pull_request triggers of .github/workflows/ci.yml:
     # sync_ci_triggers() below.
     "ci": {"on_push": True, "riscv64": "rise"},
@@ -584,6 +586,8 @@ def deep_merge(base: dict, over: dict, path: str = "") -> dict:
     out = dict(base)
     for k, v in over.items():
         here = f"{path}.{k}" if path else k
+        if k not in base and (path, k) in RETIRED_KEYS:
+            raise ConfigError(RETIRED_KEYS[(path, k)], (path, k))
         if k not in base:
             # (path, k), "" being the top of the file: locate() finds the line
             # that writes it, or the [header] of a table written as one. (k,
@@ -760,6 +764,18 @@ WEB_REFUSED = {
             ".github/workflows/web-backends.yml opened it in Chromium.",
 }
 LINUX_BACKENDS = {"glfw", "rgfw"}
+# The display protocols a desktop Linux binary can speak, as [linux] protocol
+# names them. GLFW carries each one asked for and picks at startup.
+LINUX_PROTOCOLS = ("x11", "wayland")
+
+# Keys that were renamed or replaced: a game written before the change gets the
+# sentence that says what to write instead, not "unknown key". (section, key).
+RETIRED_KEYS = {
+    ("linux", "wayland"): (
+        "[linux] wayland was replaced by [linux] protocol (Omar, 2026-12-08).\n"
+        "wayland = false is protocol = [\"x11\"], the default, and wayland = true is\n"
+        "protocol = [\"x11\", \"wayland\"]. Write protocol = [\"wayland\"] for Wayland alone."),
+}
 def on_windows() -> bool:
     """Is this a Windows machine, whatever shell you are standing in?
 
@@ -943,24 +959,42 @@ def validate_windows(cfg: dict) -> None:
 
 
 def validate_linux(cfg: dict) -> None:
-    """[linux]: the backend, Wayland, and the oldest glibc a binary may need."""
+    """[linux]: the backend, the display protocols, and the oldest glibc a binary may need."""
+    one_of(cfg["linux"]["backend"], LINUX_BACKENDS, "[linux] backend",
+           'For native Wayland keep backend = "glfw" and add "wayland" to protocol.')
+    protocol = cfg["linux"]["protocol"]
+    list_of_strings(protocol, "[linux] protocol",
+                    'For example protocol = ["x11"], or ["x11", "wayland"].')
+    if not protocol:
+        raise ConfigError(
+            "[linux] protocol = [] leaves a desktop Linux game no way to open a window.\n"
+            'Name at least one: ["x11"], ["wayland"] or ["x11", "wayland"]. A game with no\n'
+            "windowing system at all is the DRM targets' (linux-x64-glibc-drm).")
+    for name in protocol:
+        if name not in LINUX_PROTOCOLS:
+            hint = ""
+            if name.lower() in LINUX_PROTOCOLS:
+                hint = f" The names are lowercase: {name.lower()!r}."
+            else:
+                import difflib
+                near = difflib.get_close_matches(name.lower(), LINUX_PROTOCOLS, n=1)
+                hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ConfigError(f"[linux] protocol: unknown protocol {name!r}.{hint}\n"
+                              "The ones GLFW speaks: x11, wayland.")
+    if len(set(protocol)) != len(protocol):
+        raise ConfigError(f"[linux] protocol = {protocol!r} names a protocol twice.")
     # Combinations. Each of these is a pair of keys that are individually valid
     # and cannot both be honoured, so the build would silently do one of the two
     # things you asked for. Caught here rather than in CMake, because a
     # configuration error should not cost a compile — and on CI it should not
     # cost a runner.
-    if cfg["linux"]["backend"] == "rgfw" and cfg["linux"]["wayland"]:
+    if cfg["linux"]["backend"] == "rgfw" and protocol != ["x11"]:
         raise ConfigError(
-            "[linux] backend = \"rgfw\" and wayland = true cannot both hold.\n"
+            f"[linux] backend = \"rgfw\" and protocol = {protocol!r} cannot both hold.\n"
             "RGFW's Linux backend is X11-only — it reports itself as "
-            "\"DESKTOP (RGFW - X11)\" — and the wayland switch only reaches GLFW.\n"
+            "\"DESKTOP (RGFW - X11)\" — and protocol only reaches GLFW.\n"
             "Leaving it would build an X11 binary while the config said Wayland.\n"
-            "Pick one: backend = \"glfw\" to get native Wayland, or wayland = false.")
-
-    one_of(cfg["linux"]["backend"], LINUX_BACKENDS, "[linux] backend",
-           "For native Wayland keep backend = \"glfw\" and set wayland = true.")
-    if not isinstance(cfg["linux"]["wayland"], bool):
-        raise ConfigError("[linux] wayland has to be true or false")
+            'Pick one: backend = "glfw" to get native Wayland, or protocol = ["x11"].')
 
     # [linux] glibc — the oldest glibc the shipped binary is allowed to need.
     #
@@ -1515,6 +1549,48 @@ def validate_deploy(cfg: dict) -> None:
             "of them missing it skips and the release is never pushed.\n"
             f"Set {missing}, or clear both to turn itch.io deployment off.",
             ("deploy.itch", missing))
+    validate_deploy_ssh(cfg)
+
+
+DEPLOY_SSH_METHODS = {"rsync", "sftp"}
+
+
+def validate_deploy_ssh(cfg: dict) -> None:
+    """[deploy.ssh]: where `rmp deploy VERSION --ssh` copies a release. Nothing
+    here is secret -- the key is RMP_DEPLOY_SSH_KEY, ssh-agent or a file of the
+    user's -- and every value reaches an ssh, rsync or sftp command line, so
+    each charset is tight enough that none of them can be read as an option,
+    a second host or a remote shell's syntax."""
+    ssh = cfg["deploy"]["ssh"]
+    for key, pattern, shape in (
+        ("host", r"^(|[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[0-9A-Fa-f:.]+\])\Z",
+         "a host name or an address, like releases.example.com, 203.0.113.7 or [2001:db8::7]"),
+        ("user", r"^[a-z_][a-z0-9_.-]{0,31}\Z", "a user name on the server, like deploy"),
+        ("path", r"^(|[A-Za-z0-9_./][A-Za-z0-9_./-]{0,1023})\Z",
+         "a folder on the server, like /srv/releases/my_game, in letters, digits, . _ - and /"),
+        ("host_key", r"^(|SHA256:[A-Za-z0-9+/]{43})\Z",
+         "the server's key fingerprint as ssh-keygen -lf prints it, SHA256: and 43 characters"),
+    ):
+        value = ssh[key]
+        if not isinstance(value, str) or not re.match(pattern, value):
+            raise ConfigError(f"[deploy.ssh] {key} = {value!r} must be {shape}.")
+    if ".." in ssh["path"].split("/"):
+        raise ConfigError(f"[deploy.ssh] path = {ssh['path']!r} climbs out with '..'. Name the "
+                          "folder itself.")
+    port = ssh["port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError(f"[deploy.ssh] port = {port!r} must be a whole number from 1 to 65535; "
+                          "22 is SSH's.")
+    one_of(ssh["method"], DEPLOY_SSH_METHODS, "[deploy.ssh] method",
+           "rsync with rrsync on the server, or sftp for a chrooted sftp-only account.")
+    # Half-configured: `rmp deploy --ssh` would build every package and then
+    # have nowhere to put them. Said here, in a second, instead.
+    if ssh["host"] and not ssh["path"]:
+        raise ConfigError("[deploy.ssh] host is set and path is empty: name the folder on the "
+                          "server the releases go to.", ("deploy.ssh", "path"))
+    if ssh["path"] and not ssh["host"]:
+        raise ConfigError("[deploy.ssh] path is set and host is empty: name the server the "
+                          "releases go to.", ("deploy.ssh", "host"))
 
 
 RISCV64_RUNNERS = ("rise", "cloud-v", "cross")
@@ -2074,7 +2150,7 @@ set(TEMPLATE_WEB_ALLOW_MEMORY_GROWTH {grow})
 set(TEMPLATE_WEB_BACKEND "{cfg["web"]["backend"]}")
 set(TEMPLATE_WINDOWS_BACKEND "{cfg["windows"]["backend"]}")
 set(TEMPLATE_LINUX_BACKEND "{cfg["linux"]["backend"]}")
-set(TEMPLATE_LINUX_WAYLAND {"ON" if cfg["linux"]["wayland"] else "OFF"})
+set(TEMPLATE_LINUX_PROTOCOLS "{";".join(cfg["linux"]["protocol"])}")
 set(TEMPLATE_DIALOGUE_BUILD "{cfg["dialogue"]["build"]}")
 """)
 
@@ -3363,6 +3439,7 @@ ALLOWED_ITEMS = {
     "upx.disabled": lambda: sorted(set(UPX_GROUPS) | set(UPX_TARGETS)),
     "raylib.disabled_modules": lambda: sorted(OPTIONAL_MODULES),
     "dev.sanitize": lambda: sorted(SANITIZERS),
+    "linux.protocol": lambda: list(LINUX_PROTOCOLS),
 }
 
 

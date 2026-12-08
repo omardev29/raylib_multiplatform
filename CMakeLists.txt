@@ -271,37 +271,26 @@ if(EMSCRIPTEN AND PLATFORM STREQUAL "Web")
   endif()
 endif()
 
-# [linux] wayland. raylib 6.0 builds GLFW against X11 by default, so on a
-# Wayland desktop the game runs through XWayland — an extra hop, and it is why
-# fractional scaling and per-monitor DPI behave oddly there.
-#
-# Turning it on builds GLFW's native Wayland backend instead. It needs the
-# Wayland development packages (libwayland-dev, wayland-protocols,
-# libxkbcommon-dev) and it is OFF by default because raylib 6.0's Wayland path
-# is still the less travelled one. raylib 6.2 turns it on upstream; when we bump
-# to it, this default should flip and this comment should go.
-#
-# NOT applied to DRM or RGFW: DRM talks to the kernel directly and has no
-# compositor at all, and RGFW brings its own windowing.
+# [linux] protocol: X11, Wayland or both, each one looked for before GLFW is,
+# and left out with a warning when this machine cannot build it
+# (cmake/linux_protocols.cmake). NOT applied to DRM or RGFW: DRM talks to the
+# kernel directly and has no compositor at all, and RGFW brings its own
+# windowing.
 if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT ANDROID
    AND NOT RMP_TARGET_DRM AND NOT PLATFORM STREQUAL "RGFW")
-  if(TEMPLATE_LINUX_WAYLAND)
-    # BOTH, and this used to be Wayland ONLY -- which shipped a binary that did
-    # not start at all on an X11 session. GLFW 3.4 can carry both backends and
-    # picks between them at startup (GLFW_ANY_PLATFORM, which honours
-    # XDG_SESSION_TYPE), so there is no reason to choose at build time and every
-    # reason not to: the machine that runs the game is not the one that built it.
-    #
-    # What `wayland = true` buys is that a Wayland session gets Wayland NATIVELY
-    # instead of going through XWayland. An X11 session still gets X11 natively.
-    # Neither is a fallback for the other.
-    set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_X11     ON CACHE BOOL "" FORCE)
-    message(STATUS "=== LINUX: Wayland AND X11, chosen at startup ===")
-  else()
-    set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
-    set(GLFW_BUILD_X11     ON  CACHE BOOL "" FORCE)
-  endif()
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux_protocols.cmake")
+endif()
+
+# What the vendored projects ask of CMake is older than what we ask: raylib
+# 3.22, GLFW 3.16...3.28, raymob 3.22.1. A CMake that drops compatibility with
+# those versions refuses their cmake_minimum_required() -- 4.0 did it to
+# everything before 3.5 -- and the framework would stop configuring for a
+# line in somebody else's file. From CMake 4.0 this variable raises every such
+# call to it, so they are read at our own floor, the one CI builds with; an
+# older CMake does not know it and changes nothing. A value given on the
+# command line wins.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.30)
 endif()
 
 add_subdirectory(thirdparty/raylib)
@@ -344,11 +333,32 @@ endif()
 # LLVM bitcode to plain ld ("file format not recognized"); applying the same
 # function everywhere is what keeps that from ever happening again.
 set(RMP_IPO OFF)
+# Whether this toolchain can do link-time optimisation at all. CMake's IPO
+# property is enforced (CMP0069): set on a toolchain that cannot honour it --
+# a gcc without its LTO plugin, a clang with no llvm-ar beside it -- it stops
+# the configure. Asked once, here, so a release the toolchain cannot optimise
+# across files is built without LTO, with a warning that says what it loses,
+# instead of not built at all.
+set(RMP_IPO_SUPPORTED ON)
+if(PRODUCTION_BUILD AND NOT EMSCRIPTEN)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT RMP_IPO_SUPPORTED OUTPUT _rmp_ipo_why LANGUAGES C CXX)
+  if(NOT RMP_IPO_SUPPORTED)
+    string(STRIP "${_rmp_ipo_why}" _rmp_ipo_why)
+    message(WARNING "This toolchain cannot do link-time optimisation, so the release is built "
+      "without it: the same game in a larger and somewhat slower binary, which the size "
+      "budget may notice.
+Why: ${_rmp_ipo_why}")
+  endif()
+endif()
 function(rmp_apply_compile_flags target)
   if(PRODUCTION_BUILD)
     if(MSVC)
-      target_compile_options(${target} PRIVATE /O2 /GL)
-      set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+      target_compile_options(${target} PRIVATE /O2)
+      if(RMP_IPO_SUPPORTED)
+        target_compile_options(${target} PRIVATE /GL)
+        set_property(TARGET ${target} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+      endif()
     elseif(EMSCRIPTEN)
       # Emscripten/WebAssembly - skip LTO, use -Oz for size optimization
       target_compile_options(${target} PRIVATE -Oz)
@@ -359,7 +369,7 @@ function(rmp_apply_compile_flags target)
       if(RMP_RELEASE_PIE_APPLIED)
         set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
       endif()
-      if(NOT CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
+      if(RMP_IPO_SUPPORTED AND NOT CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
         # NetBSD's linker does not process the GCC LTO bytecode stored in static
         # archives, leaving raylib symbols (TraceLog, LoadImage, ...) undefined
         # at link time. Skip LTO there; keep it everywhere else.
@@ -384,14 +394,14 @@ endfunction()
 
 if(PRODUCTION_BUILD)
   if(MSVC)
-    set(RMP_IPO ON)
+    set(RMP_IPO ${RMP_IPO_SUPPORTED})
     message("===INITIALIZING PRODUCTION BUILD WITH MSVC===")
   elseif(EMSCRIPTEN)
     message("===INITIALIZING PRODUCTION BUILD WITH EMSCRIPTEN===")
   elseif(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
     message("===INITIALIZING PRODUCTION BUILD WITH GCC OR CLANG (NetBSD: LTO disabled)===")
   else()
-    set(RMP_IPO ON)
+    set(RMP_IPO ${RMP_IPO_SUPPORTED})
     message("===INITIALIZING PRODUCTION BUILD WITH GCC OR CLANG===")
   endif()
 else()
@@ -511,6 +521,13 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
   include(CheckCSourceCompiles)
   set(CMAKE_REQUIRED_QUIET ON)
   set(_said "")
+  # What a flag this toolchain refuses takes away from the release, said in a
+  # WARNING after the checks (Omar, 2026-12-08): the build goes on without it,
+  # and whoever reads the log knows what the binary does not have.
+  set(_omitted "")
+  macro(_rmp_release_lost flag loss)
+    list(APPEND _omitted "  ${flag}: ${loss}")
+  endmacro()
   # Each check answers afresh: a cached yes from another compiler is how a flag
   # that went away would hide.
   macro(_rmp_release_check kind flag var)
@@ -527,6 +544,9 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
     if(RMP_HAS_SSP_STRONG)
       list(APPEND RMP_RELEASE_C_FLAGS -fstack-protector-strong)
       list(APPEND _said stack-protector-strong)
+    else()
+      _rmp_release_lost(-fstack-protector-strong
+        "a buffer overrun on the stack is not caught before the function returns through it")
     endif()
     # Bounds checks in the C++ library: libstdc++'s and libc++'s cheap ones.
     # Each is a define the other library ignores.
@@ -542,6 +562,12 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
       if(${_var})
         list(APPEND RMP_RELEASE_LINK_FLAGS ${_flag})
         list(APPEND _said ${_flag})
+      elseif(_flag STREQUAL "-Wl,--dynamicbase")
+        _rmp_release_lost(${_flag} "the .exe loads at the same address every time (no ASLR for it)")
+      elseif(_flag STREQUAL "-Wl,--nxcompat")
+        _rmp_release_lost(${_flag} "Windows may run data as code (no DEP for the .exe)")
+      else()
+        _rmp_release_lost(${_flag} "the address randomisation of a 64-bit .exe has less room to move")
       endif()
     endforeach()
   elseif(NOT APPLE)
@@ -571,6 +597,9 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
     if(RMP_HAS_STACK_CLASH)
       list(APPEND RMP_RELEASE_C_FLAGS -fstack-clash-protection)
       list(APPEND _said stack-clash-protection)
+    else()
+      _rmp_release_lost(-fstack-clash-protection
+        "a large stack allocation can step over the guard page into other memory")
     endif()
     foreach(_flag -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
       string(MAKE_C_IDENTIFIER "RMP_LD_TAKES${_flag}" _var)
@@ -578,6 +607,12 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
       if(${_var})
         list(APPEND RMP_RELEASE_LINK_FLAGS ${_flag})
         list(APPEND _said ${_flag})
+      elseif(_flag STREQUAL "-Wl,-z,relro")
+        _rmp_release_lost(${_flag} "the relocations stay writable, so an overwrite can redirect a library call")
+      elseif(_flag STREQUAL "-Wl,-z,now")
+        _rmp_release_lost(${_flag} "symbols bind lazily and the table of library addresses stays writable after start")
+      else()
+        _rmp_release_lost(${_flag} "the stack may be executable")
       endif()
     endforeach()
     if(RMP_RELEASE_PIE)
@@ -596,6 +631,12 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
   unset(CMAKE_REQUIRED_QUIET)
   list(JOIN _said ", " _said)
   message(STATUS "=== RELEASE HARDENING: ${_said} ===")
+  if(_omitted)
+    list(JOIN _omitted "\n" _omitted)
+    message(WARNING "This toolchain does not take every release hardening flag, so the release "
+      "is built without these -- the game is the same, and this is what it does not have:\n"
+      "${_omitted}\nA newer compiler or linker puts them back.")
+  endif()
 endif()
 # END flags documented on rmp-docs framework/security.html
 

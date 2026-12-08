@@ -65,6 +65,11 @@ concurrency:
 permissions:
   contents: read
 
+# A display protocol the .toml names and this machine cannot build is an error
+# in CI, never a binary that lost it with a warning (cmake/linux_protocols.cmake).
+env:
+  RMP_REQUIRE_PROTOCOLS: "1"
+
 jobs:
   # Single source of truth for everything the leaves need to agree on.
   config:

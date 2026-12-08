@@ -11,8 +11,10 @@ temporary repository with a bare one as its origin, and a fake `gh` on PATH.
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -1585,6 +1587,310 @@ class GitRepo:
                               env=dict(self.env, **(env or {})), capture_output=True, text=True)
 
 
+class DeployHereTest(unittest.TestCase):
+    """`rmp deploy VERSION --local` and `--ssh` (Omar, 2026-12-08): every
+    package this machine can make, a SHA256SUMS beside them, a reason for each
+    one it cannot make, a tag here and nothing pushed -- and with --ssh, the
+    folder copied to the game's own server first, with a key that is never
+    printed and a host key that is never trusted on sight. Run in-process: Ctx.run
+    is recorded, `rmp package` writes stand-in archives, and the SSH tools
+    answer what each case needs. No server is involved; what reaches ssh, rsync
+    and sftp is read off their command lines."""
+
+    KEY = ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAc2VjcmV0LWtleS1ieXRlcw==\n"
+           "-----END OPENSSH PRIVATE KEY-----\n")
+    PIN = "SHA256:" + "Q" * 43
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.game = fake_project(Path(self._tmp.name) / "game")
+        self.targets = ["linux-x64-glibc", "windows-x64", "web", "android", "macos", "ios"]
+        self.ssh = {"host": "", "user": "deploy", "port": 22, "path": "", "host_key": "",
+                    "method": "rsync"}
+        self.tag_exists = False
+        self.fail_run = ""          # a substring of the argv that fails
+        self.packaged = []
+        self.failing_package = ""
+        self.calls = []
+        self.seen_files = {}        # path -> (mode, text) when a command ran
+        self.tools = {"x86_64-w64-mingw32-g++", "ssh", "rsync", "sftp", "ssh-keyscan",
+                      "ssh-keygen", "java"}
+        self.keyscan = ""
+        self.fingerprints = {}
+        for name in ("RMP_DEPLOY_SSH_KEY", "RMP_DEPLOY_SSH_KEY_FILE", "RMP_DEPLOY_SIGNING_KEY",
+                     "EMSDK", "ANDROID_HOME", "ANDROID_SDK_ROOT", *rmp.ANDROID_SIGNING):
+            patcher = unittest.mock.patch.dict(os.environ, {name: ""})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    # --- stand-ins ---------------------------------------------------------
+    def fake_run(self, ctx, argv, cwd=None, env=None, check=True, capture=False):
+        argv = [str(a) for a in argv]
+        self.calls.append(argv)
+        for word in argv:
+            for path in re.findall(r"(/\S*rmp-deploy-[^/\s']+/[^\s']+)", word):
+                p = Path(path)
+                if p.exists():
+                    self.seen_files[path] = (p.stat().st_mode & 0o777, p.read_text())
+        line = " ".join(argv)
+        code, out = 0, ""
+        if "rev-parse" in argv and "-q" in argv:
+            code = 0 if self.tag_exists else 1
+        elif "--print-config" in argv:
+            out = json.dumps({"config": {"deploy": {"ssh": self.ssh}, "linux": {"glibc": "2.28"}},
+                              "targets": self.targets})
+        elif "--print-name" in argv:
+            out = "demo"
+        if self.fail_run and self.fail_run in line:
+            code = 1
+        if check and code != 0 and "rev-parse" not in argv:
+            raise rmp.Refused(f"`{line}` failed (exit {code})")
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    def package(self, ctx, args):
+        kind = args[0]
+        self.packaged.append(kind)
+        if kind == self.failing_package:
+            raise rmp.Refused(f"the {kind} build broke")
+        out = ctx.root / "build/package"
+        out.mkdir(parents=True, exist_ok=True)
+        names = {"android": ["demo-android.aab", "demo-android.apk"]}.get(
+            kind, [f"demo-{ {'desktop': 'linux-x64-glibc', 'windows': 'windows-x64'}.get(kind, kind)}.zip"])
+        for name in names:
+            (out / name).write_bytes(f"{kind}:{name}".encode())
+
+    def which(self, name, *a, **k):
+        return f"/usr/bin/{name}" if name in self.tools else None
+
+    def capture(self, argv, stdin=""):
+        if argv[0] == "ssh-keyscan":
+            return subprocess.CompletedProcess(argv, 0, self.keyscan, "")
+        return subprocess.CompletedProcess(
+            argv, 0, f"256 {self.fingerprints.get(stdin.strip(), 'SHA256:other')} h (ED25519)\n",
+            "")
+
+    def deploy(self, *argv):
+        with unittest.mock.patch.object(rmp.Ctx, "run", lambda c, *a, **k: self.fake_run(c, *a, **k)), \
+                unittest.mock.patch.object(rmp, "cmd_package", self.package), \
+                unittest.mock.patch.object(rmp, "host_target", lambda ctx: "linux-x64-glibc"), \
+                unittest.mock.patch.object(rmp, "on_windows", lambda: False), \
+                unittest.mock.patch.object(rmp, "capture", self.capture), \
+                unittest.mock.patch.object(rmp.shutil, "which", self.which):
+            return call(["deploy", *argv], cwd=self.game)
+
+    def release(self, tag="v1.0.0"):
+        return self.game / "build/deploy" / tag
+
+    def tagged(self):
+        return [c for c in self.calls if c[:3] == ["git", "tag", "-a"]]
+
+    def everything_said(self, code, out, err):
+        return out + err + "\n".join(" ".join(c) for c in self.calls)
+
+    # --- the command line ----------------------------------------------------
+    def test_the_command_line(self):
+        for argv, words in ((["1.0.0", "--local", "--ssh"], "not both"),
+                            (["1.0.0", "--remote"], "not --remote"),
+                            (["--local"], "rmp deploy VERSION [--local|--ssh]")):
+            with self.subTest(argv=argv):
+                code, out, err = self.deploy(*argv)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(words, out + err)
+                self.assertEqual(self.packaged, [])
+
+    def test_the_flag_goes_anywhere(self):
+        code, out, err = self.deploy("--local", "1.0.0")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.tagged()), 1)
+
+    # --- --local ---------------------------------------------------------------
+    def test_local_makes_what_it_can_and_says_why_not_the_rest(self):
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.packaged, ["desktop", "windows"])
+        self.assertRegex(out, r"made +linux-x64-glibc +demo-linux-x64-glibc\.zip")
+        self.assertRegex(out, r"made +windows-x64 +demo-windows-x64\.zip")
+        self.assertRegex(out, r"skipped web +no emsdk")
+        self.assertRegex(out, r"skipped android +no Android SDK")
+        self.assertIn("not here macos, ios", out)
+        self.assertEqual(sorted(f.name for f in self.release().iterdir()),
+                         ["SHA256SUMS", "demo-linux-x64-glibc.zip", "demo-windows-x64.zip"])
+        self.assertIn("is not signed", out)
+        # Tagged here, annotated, and nothing pushed.
+        self.assertEqual(self.tagged(), [["git", "tag", "-a", "v1.0.0", "-m",
+                                          "Release v1.0.0, made by rmp deploy --local"]])
+        self.assertFalse([c for c in self.calls if c[:2] == ["git", "push"]])
+        # Checked the way CI checks a tag, strictly, as a game.
+        self.assertTrue([c for c in self.calls if "--print-config" in c and "--strict-release" in c])
+
+    def test_the_sums_are_what_sha256sum_reads(self):
+        self.deploy("1.0.0", "--local")
+        lines = (self.release() / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            digest, name = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((self.release() / name).read_bytes()).hexdigest())
+
+    def test_each_kind_says_what_it_lacks(self):
+        self.tools.discard("x86_64-w64-mingw32-g++")
+        sdk = Path(self._tmp.name) / "sdk"
+        sdk.mkdir()
+        with unittest.mock.patch.dict(os.environ, {"ANDROID_HOME": str(sdk),
+                                                   "EMSDK": str(sdk)}):
+            code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        self.assertRegex(out, r"skipped windows-x64 +no MinGW-w64 cross compiler")
+        self.assertRegex(out, r"skipped android +the upload key is not set: ANDROID_KEYSTORE_FILE")
+        self.assertRegex(out, r"made +web")
+
+    def test_a_package_that_fails_tags_nothing(self):
+        self.failing_package = "windows"
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 1, out + err)
+        self.assertRegex(out, r"failed +windows-x64 +the windows build broke")
+        self.assertIn("was not tagged", out + err)
+        self.assertEqual(self.tagged(), [])
+        self.assertFalse((self.release() / "SHA256SUMS").exists())
+
+    def test_nothing_made_is_no_release(self):
+        self.targets = ["ios", "macos"]
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("nothing could be made here", out + err)
+        self.assertEqual(self.tagged(), [])
+
+    def test_a_tag_that_exists_stops_it_before_anything_is_built(self):
+        self.tag_exists = True
+        code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists here", out + err)
+        self.assertEqual(self.packaged, [])
+
+    def test_the_sums_are_signed_with_a_key_from_the_environment(self):
+        with unittest.mock.patch.dict(os.environ, {"RMP_DEPLOY_SIGNING_KEY": self.KEY}):
+            code, out, err = self.deploy("1.0.0", "--local")
+        self.assertEqual(code, 0, out + err)
+        sign = [c for c in self.calls if c[:4] == ["ssh-keygen", "-q", "-Y", "sign"]]
+        self.assertEqual(len(sign), 1)
+        self.assertEqual(sign[0][-3:], ["-n", "rmp-release", str(self.release() / "SHA256SUMS")])
+        key = sign[0][sign[0].index("-f") + 1]
+        self.assertEqual(self.seen_files[key], (0o600, self.KEY))
+        self.assertFalse(Path(key).exists(), "the key outlived the run")
+        self.assertNotIn("c2VjcmV0", self.everything_said(code, out, err))
+
+    # --- --ssh -----------------------------------------------------------------
+    def setUp_ssh(self, **values):
+        self.ssh.update({"host": "h.example", "path": "/srv/releases", **values})
+
+    def test_ssh_needs_a_host_before_anything_is_built(self):
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 1)
+        self.assertIn("[deploy.ssh] host, and it is empty", out + err)
+        self.assertEqual(self.packaged, [])
+
+    def test_ssh_needs_its_tools_before_anything_is_built(self):
+        self.setUp_ssh()
+        self.tools.discard("rsync")
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 1)
+        self.assertIn("needs rsync", out + err)
+        self.assertEqual(self.packaged, [])
+
+    def test_rsync_copies_the_files_then_the_sums_then_tags(self):
+        self.setUp_ssh(port=2222)
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 0, out + err)
+        rsync = [i for i, c in enumerate(self.calls) if c[0] == "rsync"]
+        self.assertEqual(len(rsync), 2)
+        first, second = self.calls[rsync[0]], self.calls[rsync[1]]
+        self.assertEqual(first[-2:], [f"{self.release()}/", "deploy@h.example:/srv/releases/v1.0.0/"])
+        self.assertIn("--exclude=SHA256SUMS", first)
+        self.assertEqual(second[-2:], [str(self.release() / "SHA256SUMS"),
+                                       "deploy@h.example:/srv/releases/v1.0.0/"])
+        shell = first[first.index("-e") + 1]
+        for option in ("ssh -p 2222", "BatchMode=yes", "StrictHostKeyChecking=yes",
+                       "PasswordAuthentication=no", "ForwardAgent=no"):
+            self.assertIn(option, shell)
+        self.assertNotIn("accept-new", shell)
+        self.assertNotIn("StrictHostKeyChecking=no", shell)
+        self.assertIn("host_key is empty", out)
+        self.assertGreater(self.calls.index(self.tagged()[0]), rsync[1], "tagged before it arrived")
+
+    def test_the_key_from_the_environment_is_private_used_alone_and_gone(self):
+        self.setUp_ssh()
+        for value in (self.KEY, base64.b64encode(self.KEY.encode()).decode()):
+            with self.subTest(base64=value != self.KEY):
+                self.calls, self.seen_files = [], {}
+                with unittest.mock.patch.dict(os.environ, {"RMP_DEPLOY_SSH_KEY": value}):
+                    code, out, err = self.deploy(f"1.0.{len(value)}", "--ssh")
+                self.assertEqual(code, 0, out + err)
+                shell = next(c for c in self.calls if c[0] == "rsync")
+                shell = shell[shell.index("-e") + 1]
+                key = re.search(r"-i (\S+)", shell).group(1)
+                self.assertEqual(self.seen_files[key], (0o600, self.KEY))
+                self.assertIn("IdentitiesOnly=yes", shell)
+                self.assertIn("IdentityAgent=none", shell)
+                self.assertFalse(Path(key).exists())
+                self.assertNotIn("c2VjcmV0", self.everything_said(code, out, err))
+
+    def test_a_key_that_is_not_one_is_refused_without_its_value(self):
+        self.setUp_ssh()
+        with unittest.mock.patch.dict(os.environ, {"RMP_DEPLOY_SSH_KEY": "hunter2-not-a-key"}):
+            code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 1)
+        self.assertIn("neither a private key nor base64 of one", out + err)
+        self.assertNotIn("hunter2", self.everything_said(code, out, err))
+        self.assertEqual(self.tagged(), [])
+        self.assertFalse([c for c in self.calls if c[0] == "rsync"])
+
+    def test_the_pinned_host_key_is_the_only_one_trusted(self):
+        self.setUp_ssh(host_key=self.PIN)
+        good, other = "h.example ssh-ed25519 AAAAgood", "h.example ssh-rsa AAAAother"
+        self.keyscan = f"# h.example:22 SSH-2.0\n{other}\n{good}\n"
+        self.fingerprints = {good: self.PIN}
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 0, out + err)
+        shell = next(c for c in self.calls if c[0] == "rsync")
+        shell = shell[shell.index("-e") + 1]
+        known = re.search(r"UserKnownHostsFile=(\S+)", shell).group(1)
+        self.assertEqual(self.seen_files[known][1], good + "\n")
+        self.assertIn(f"GlobalKnownHostsFile={known}", shell)
+
+    def test_a_server_with_another_key_gets_nothing(self):
+        self.setUp_ssh(host_key=self.PIN)
+        self.keyscan = "h.example ssh-ed25519 AAAAimpostor\n"
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 1)
+        self.assertIn("did not answer with the key [deploy.ssh] host_key pins", out + err)
+        self.assertFalse([c for c in self.calls if c[0] in ("rsync", "sftp")])
+        self.assertEqual(self.tagged(), [])
+
+    def test_an_upload_that_fails_tags_nothing_and_leaves_no_key(self):
+        self.setUp_ssh()
+        self.fail_run = "rsync"
+        with unittest.mock.patch.dict(os.environ, {"RMP_DEPLOY_SSH_KEY": self.KEY}):
+            code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.tagged(), [])
+        for path in self.seen_files:
+            self.assertFalse(Path(path).exists(), path)
+
+    def test_sftp_puts_each_file_under_a_part_name_and_the_sums_last(self):
+        self.setUp_ssh(method="sftp", path=".", port=2200)
+        code, out, err = self.deploy("1.0.0", "--ssh")
+        self.assertEqual(code, 0, out + err)
+        sftp = next(c for c in self.calls if c[0] == "sftp")
+        self.assertEqual(sftp[sftp.index("-P") + 1], "2200")
+        self.assertEqual(sftp[-1], "deploy@h.example")
+        batch = self.seen_files[sftp[sftp.index("-b") + 1]][1].splitlines()
+        self.assertEqual(batch[1], "-mkdir v1.0.0")
+        puts = [line for line in batch if line.startswith("put ")]
+        self.assertEqual(puts[-1], "put SHA256SUMS v1.0.0/SHA256SUMS.part")
+        self.assertIn("rename v1.0.0/demo-linux-x64-glibc.zip.part v1.0.0/demo-linux-x64-glibc.zip",
+                      batch)
+
+
 class RiseOnPrivateRepoTest(unittest.TestCase):
     """[ci] riscv64 = "rise" on a private repository is said at `rmp deploy`,
     never refused (Omar, 2026-11-15): RISE lends its boards to open source, and
@@ -2030,6 +2336,48 @@ def require_yaml(case):
 
 def load_workflow(case, name: str) -> dict:
     return require_yaml(case).safe_load((WORKFLOWS / name).read_text())
+
+
+class FutureCanaryTest(unittest.TestCase):
+    """canary.yml's `future` job (Omar, 2026-12-08): the framework built each
+    week with what the newest distributions ship -- their compilers, the
+    newest CMake, the newest Python with every deprecation an error -- behind
+    the canary's own guard, so it never runs in a game's repository."""
+
+    def setUp(self):
+        self.canary = load_workflow(self, "canary.yml")
+        self.job = self.canary["jobs"]["future"]
+        self.script = "\n".join(s.get("run", "") for s in self.job["steps"])
+
+    def test_it_runs_behind_the_guard(self):
+        self.assertEqual(self.job["needs"], "config")
+        self.assertEqual(self.canary["jobs"]["config"]["if"],
+                         "github.repository == 'omardev29/raylib_multiplatform'")
+
+    def test_every_distribution_has_its_packages_and_both_protocols(self):
+        install = self.job["steps"][0]["run"]
+        for entry in self.job["strategy"]["matrix"]["include"]:
+            with self.subTest(distro=entry["distro"]):
+                pattern = entry["distro"].split("-")[0] + ("-*)" if "-" in entry["distro"] else ")")
+                self.assertIn(pattern, install)
+        for package in ("wayland", "xkbcommon", "libx", "clang"):
+            self.assertGreaterEqual(install.lower().count(package), 3, package)
+        self.assertEqual(self.job["env"]["RMP_REQUIRE_PROTOCOLS"], "1")
+        self.assertIn('protocol = ["x11", "wayland"]', self.script)
+
+    def test_what_it_holds_the_framework_to(self):
+        for words in ("pip install --quiet cmake", "python3 -W error::DeprecationWarning "
+                      "tools/configure.py", "python3 -W error::DeprecationWarning tools/rmp.py",
+                      "cmake --preset debug", "./build/debug/game_test",
+                      "tools/rmp.py build release", "tools/rmp.py new"):
+            with self.subTest(words=words):
+                self.assertIn(words, self.script)
+        self.assertEqual(self.job["container"]["options"], "--init")
+
+    def test_triage_does_not_wait_for_it(self):
+        """Advisory: a distribution's bad week must not hold the canary's
+        triage of the pinned jobs."""
+        self.assertNotIn("future", self.canary["jobs"]["triage"]["needs"])
 
 
 # The two spellings of "only in the framework's own repository". Exact, so

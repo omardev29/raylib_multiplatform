@@ -88,12 +88,30 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 NAME="upx-${VERSION}-${ARCH}_linux"
+
+# Outside the image, a UPX that cannot be had -- no network, no curl, the
+# release gone from GitHub years from now, a file that is not the pinned one
+# -- leaves the binary unpacked and SAYS SO, and the package is still made
+# (Omar, 2026-12-08: degrade, never die, where the result is still correct).
+# Packing is an optimisation: the unpacked binary is the same game, larger.
+# A download that does not match the pinned sha256 is never run.
+unpacked() {
+  echo "  WARNING: upx: $1"
+  echo "  WARNING: upx: $TARGET ships UNPACKED -- the same game, $(( $(wc -c < "$BINARY") / 1024 )) KB"\
+       "instead of about a third of that. Install upx $VERSION, or take $TARGET out of"\
+       "[upx] enabled to say so."
+  exit 0
+}
 if [ -z "${UPX:-}" ]; then
-curl -fsSL -o "$TMP/upx.tar.xz" \
-  "https://github.com/upx/upx/releases/download/v${VERSION}/${NAME}.tar.xz"
-echo "${SHA}  ${TMP}/upx.tar.xz" | sha256sum -c -
-tar -xJf "$TMP/upx.tar.xz" -C "$TMP"
-UPX="$TMP/$NAME/upx"
+  command -v curl > /dev/null 2>&1 || unpacked "no upx $VERSION here, and no curl to fetch it"
+  curl -fsSL -o "$TMP/upx.tar.xz" \
+    "https://github.com/upx/upx/releases/download/v${VERSION}/${NAME}.tar.xz" \
+    || unpacked "no upx $VERSION here, and it could not be downloaded"
+  GOT=$(sha256sum "$TMP/upx.tar.xz" 2>/dev/null | cut -d' ' -f1) || GOT=""
+  [ "$GOT" = "$SHA" ] \
+    || unpacked "the upx $VERSION downloaded is not the pinned one (sha256 ${GOT:-unreadable}, pinned $SHA); it was not used"
+  tar -xJf "$TMP/upx.tar.xz" -C "$TMP" || unpacked "the upx $VERSION archive could not be unpacked"
+  UPX="$TMP/$NAME/upx"
 fi
 
 BEFORE=$(wc -c < "$BINARY")

@@ -363,6 +363,46 @@ here so that nobody "fixes" one back.
   Microsoft's CRT and SDK, which xwin downloads on the developer's machine
   once they accept Microsoft's licence -- never in the image, never in CI),
   and `rmp run windows` starts the .exe under Wine.
+- **A build degrades with a warning, and never dies, where what it makes is
+  still the game** (Omar, 2026-12-08), so that a Linux build still completes
+  in 2040 on a toolchain nobody tested. A release hardening flag the
+  toolchain refuses is left out and a `WARNING` names each one and what the
+  binary does not have without it; a toolchain with no link-time
+  optimisation (`check_ipo_supported`) builds without LTO and says so, where
+  CMP0069 used to stop the configure; outside the image, a UPX that cannot
+  be had ships the binary unpacked and says so (a download that is not the
+  pinned sha256 is never run; inside the image a missing UPX is still drift,
+  and fails); `CMAKE_POLICY_VERSION_MINIMUM` reads the vendored projects'
+  old `cmake_minimum_required()` at our floor on CMake 4 and later. What CI
+  ships never degrades in silence: `RMP_REQUIRE_PROTOCOLS=1` there makes a
+  missing display protocol an error (`ReleaseDegradesTest`,
+  `UpxThatCannotBeHadTest`, `LinuxProtocolsTest`).
+- **`[linux] protocol` names the display protocols a desktop Linux binary
+  speaks** (Omar, 2026-12-08), replacing `[linux] wayland`: `["x11"]` by
+  default, `["x11", "wayland"]` for both (GLFW picks at startup), `["wayland"]`
+  for Wayland alone, which needs no X11 package to build.
+  `cmake/linux_protocols.cmake` looks for each one the way GLFW will and
+  leaves out, with a warning that says what the binary loses, one this
+  machine cannot build; with none left it stops and names the packages. RGFW
+  takes `["x11"]` only. `wayland =` in an old `.toml` is refused with the
+  sentence that says what to write instead (`RETIRED_KEYS`).
+- **A release does not need GitHub** (Omar, 2026-12-08). `rmp deploy VERSION
+  --local` makes every package this machine can make -- `rmp package`'s
+  desktop, Windows (MinGW from elsewhere), web and Android, each only when its
+  target is enabled -- into `build/deploy/<tag>/` with a `SHA256SUMS` (signed
+  with `ssh-keygen -Y sign` when `RMP_DEPLOY_SIGNING_KEY` is set), says per
+  target what it made, what it skipped and why, and tags here without
+  pushing; a package that fails tags nothing. `--ssh` does the same and first
+  copies the folder to `[deploy.ssh]` (rsync, with `rrsync -wo` on the server,
+  or a chrooted sftp account), the sums last. The key is `RMP_DEPLOY_SSH_KEY`
+  (the key or its base64, written 0600 to a private folder for the run and
+  removed however it ends), `RMP_DEPLOY_SSH_KEY_FILE` or ssh-agent, never
+  printed; `host_key` pins the server's fingerprint, and a server that answers
+  with another key gets nothing; empty, the server must already be in
+  known_hosts -- never trusted on sight (`DeployHereTest`,
+  `DeploySshConfigTest`). Wired and tested against stand-ins: no real server
+  has received one yet. Moving CI itself off GitHub (scripts out of the YAML,
+  a GitLab pipeline) is planned, not done.
 - **`rmp package` makes here what a release ships** (Omar, 2026-10-31):
   desktop, windows, web and android (signed with the developer's upload key,
   from the four `ANDROID_KEY*` variables). The web and Android jobs run it and
@@ -724,6 +764,14 @@ here so that nobody "fixes" one back.
   `NoDockerHubImageTest` reads every `image:`, `container:`, `uses: docker://`
   and `docker`/`podman` run/pull/create (a `$VAR` followed to where the file
   sets it), and an image from elsewhere needs an `ALLOWED` entry that says why.
+  **The canary's `future` job is exempt from both** (Omar, 2026-12-08): each
+  week it builds the framework, a game `rmp new` makes and its tests in
+  Fedora rawhide, Arch and Debian sid, with what they ship that week, the
+  newest CMake from PyPI and Python with every `DeprecationWarning` an error,
+  so a toolchain that will break the build is seen years before a player's
+  machine has it. What it tests is what those distributions publish, so it
+  installs it at job time and pulls their images (its `ALLOWED` entries);
+  nothing depends on it, and triage does not wait for it (`FutureCanaryTest`).
 - **Test exhaustively, to the point of paranoia. Assume nothing.** Anything
   that can be tested is tested, and the test asserts what actually happened and
   not that a command exited 0 — this repository has shipped a job that went
