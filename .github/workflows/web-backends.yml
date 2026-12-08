@@ -5,7 +5,7 @@
 # invisible in the artefact list: all three produce a .html, a .js and a .wasm of
 # roughly the same size, and all three boot. A build that silently fell back to
 # GLFW would look exactly like a build that did what it was told — which is the
-# same shape of bug as [linux] backend = "rgfw" with wayland = true quietly
+# same shape of bug as [linux] backend = "rgfw" with protocol = ["wayland"] quietly
 # producing an X11 binary.
 #
 # So this does not test that web works — ci.yml does that. It tests that the

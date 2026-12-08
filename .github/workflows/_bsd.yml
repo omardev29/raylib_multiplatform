@@ -294,3 +294,23 @@ jobs:
           name: bsd-${{ matrix.os }}-${{ matrix.arch }}-build
           path: bsd-${{ matrix.os }}-${{ matrix.arch }}-build.zip
           retention-days: 7
+
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-${{ matrix.target }}
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
+          retention-days: 7

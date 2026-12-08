@@ -235,15 +235,6 @@ def known_keys() -> set[str]:
     return set(re.findall(r"^-\s+`([^`]+)`", LEDGER.read_text(encoding="utf-8"), re.M))
 
 
-def _dedupe(rows: list[dict]) -> list[dict]:
-    seen, out = set(), []
-    for r in rows:
-        if r["key"] not in seen:
-            seen.add(r["key"])
-            out.append(r)
-    return out
-
-
 def main() -> int:
     if not (TOKEN and REPO and RUN_ID):
         print("canary_triage: GITHUB_TOKEN / GITHUB_REPOSITORY / GITHUB_RUN_ID required",
@@ -271,10 +262,9 @@ def main() -> int:
         #
         # That distinction has to survive into the JSON. It used to be a comment
         # here and nothing else: every entry said "observed", so a value nobody
-        # observed looked like a measurement. The autofix agent worked out on
-        # its own that a run reporting Xcode 99.9 could not have observed
-        # anything, by reading this file — which is turns it should not have had
-        # to spend, and a conclusion a less careful reader would have missed.
+        # observed looked like a measurement, and a reader had to work out from
+        # this file that a run reporting Xcode 99.9 could not have observed
+        # anything.
         relevant = FAMILY_PINS.get(family, [])
         requested = json.loads(os.environ.get("CANARY_FLOATING", "{}"))
         assumed = set()
@@ -322,13 +312,6 @@ def main() -> int:
         "repository": REPO,
         "failed": bool(families),
         "families": families,
-        # Consumed as a matrix by autofix.yml: one agent per broken family, on
-        # that family's own runner. Deduplicated by key — `apple / macos` and
-        # `apple / ios` failing on the same Xcode bump is ONE problem, and
-        # dispatching two agents at it means two PRs racing to make the same
-        # change.
-        "fix_matrix": _dedupe([{"family": f["family"], "runner": f["runner"], "key": f["key"]}
-                               for f in families if not f["known"]]),
     }
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

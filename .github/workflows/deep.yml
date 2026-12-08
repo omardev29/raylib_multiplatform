@@ -60,6 +60,9 @@ concurrency:
 
 env:
   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # A display protocol the .toml names and this machine cannot build is an
+  # error here, never a binary that lost it (cmake/linux_protocols.cmake).
+  RMP_REQUIRE_PROTOCOLS: "1"
 
 jobs:
   # There is no workflow-level `if`, so the guard lives here and every other

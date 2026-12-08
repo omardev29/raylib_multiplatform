@@ -32,13 +32,18 @@ if sys.version_info < (3, 11):
                      % (sys.version_info[0], sys.version_info[1], sys.executable))
     sys.exit(1)
 
+import base64
+import contextlib
 import difflib
+import hashlib
 import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import time
 from pathlib import Path
@@ -89,6 +94,7 @@ BUILD_DIRS = {
     "windows": "the windows preset: rmp build windows, the .exe made on Linux with MinGW-w64",
     "windows-clang-cl": "the windows-clang-cl preset: rmp build windows clang-cl",
     "package": "rmp package: what a release ships, zipped, made on this machine",
+    "deploy": "rmp deploy VERSION --local or --ssh: a release made here, its SHA256SUMS beside it",
     "memory-release": "tools/shipped_check.sh: a release, started from another folder",
     "test-locales": "tools/test_locales.sh: the locales the unit tests read",
     "ksh": "the OpenBSD job: what `ksh ./rmp help` printed in the VM",
@@ -96,6 +102,7 @@ BUILD_DIRS = {
     "mutation": "tools/mutation.sh: Mull's and mutmut's builds, copies and reports",
     "hypothesis": "tests/hypothesis_profiles.py's nightly profile: the examples Hypothesis keeps",
     "findings": "tools/finding.py: what a deep run found, before it is an issue",
+    "warnings": "tools/upx_pack.sh: a target it left unpacked, for CI's warnings zip",
 }
 
 # What `rmp clean` deletes: every build, and everything generated from the
@@ -1728,11 +1735,11 @@ def deploy_riscv64_note(ctx) -> None:
         print(f"  warning: {said}")
 
 
-def cmd_deploy(ctx, args):
-    if len(args) != 1:
-        raise Usage("rmp deploy VERSION, for example: rmp deploy 1.2.0")
-    tag = args[0] if args[0].startswith("v") else "v" + args[0]
+DEPLOY_WHERE = ("--local", "--ssh")
 
+
+def deploy_preflight(ctx, tag: str) -> None:
+    """What every deploy asks first: a clean tree, and a tag not made yet."""
     # A tag on a dirty tree is a lie about what shipped: CI builds the commit.
     if git_out(ctx, "diff", "--quiet").returncode != 0 or \
             git_out(ctx, "diff", "--cached", "--quiet").returncode != 0:
@@ -1741,6 +1748,11 @@ def cmd_deploy(ctx, args):
     if git_out(ctx, "rev-parse", "-q", "--verify", f"refs/tags/{tag}").returncode == 0:
         raise Refused(f"the tag {tag} already exists here.\n"
                       f"  git tag -d {tag}     # if it was never pushed")
+
+
+def github_preflight(ctx, tag: str) -> None:
+    """What pushing the tag to origin needs: a tag the remote has not got, and
+    the commit already there, since CI checks the tag out from it."""
     remote = git_out(ctx, "ls-remote", "--exit-code", "--tags", "origin", tag)
     if remote.returncode == 0:
         raise Refused(f"{tag} is already on the remote. Releases are not re-cut; bump the version.")
@@ -1760,26 +1772,463 @@ def cmd_deploy(ctx, args):
         raise Refused(f"HEAD is not what origin/{branch} points at (as of your last fetch).\n"
                       "  rmp push     # then try again")
 
+
+def deploy_destinations(resolved: dict, flags: list[str]) -> list[str]:
+    """[deploy] destinations, or the one a flag names for this run."""
+    if flags:
+        return ["local" if flags[0] == "--local" else "ssh"]
+    return list(resolved["config"]["deploy"].get("destinations") or ["github"])
+
+
+def cmd_deploy(ctx, args):
+    words = [a for a in args if not a.startswith("--")]
+    flags = [a for a in args if a.startswith("--")]
+    for flag in flags:
+        if flag not in DEPLOY_WHERE:
+            raise Usage(f"rmp deploy knows --local and --ssh, not {flag}")
+    if len(set(flags)) > 1:
+        raise Usage("rmp deploy takes --local or --ssh, not both: --ssh makes what --local "
+                    "makes, then copies it to the server")
+    if len(words) != 1:
+        raise Usage("rmp deploy VERSION [--local|--ssh], for example: rmp deploy 1.2.0")
+    tag = words[0] if words[0].startswith("v") else "v" + words[0]
+
+    deploy_preflight(ctx, tag)
     # The gate CI runs on a tag: an invalid .toml, a tag that is not
     # vMAJOR.MINOR.PATCH and, in a game, a placeholder id (a Play id is
     # permanent) all fail here instead of twenty minutes and one dead tag
     # later. The framework's demo keeps its com.example id on purpose: no
     # store ever gets it, and every game starts from it.
     print(f"== checking {tag} the way CI will ==")
-    strict = ["--strict-release"] if ctx.mode == "game" else []
-    ctx.run([ctx.python, "tools/configure.py", "--print-config", *strict],
-            env={"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": tag}, capture=True)
-    print(f"  ok    {tag} is release-ready")
-    deploy_riscv64_note(ctx)
-    ctx.run(["git", "tag", "-a", tag, "-m", f"Release {tag}"])
-    ctx.run(["git", "push", "origin", tag])
+    resolved = print_config(ctx, tag)
+    destinations = deploy_destinations(resolved, flags)
+    settings = None
+    if "ssh" in destinations:
+        settings = ssh_settings(resolved)
+        ssh_tools(settings)
+    if "github" in destinations:
+        github_preflight(ctx, tag)
+    print(f"  ok    {tag} is release-ready, for {', '.join(destinations)}")
+
+    here = None
+    if "local" in destinations or "ssh" in destinations:
+        here = make_release_here(ctx, tag, resolved, settings)
+    if "github" in destinations:
+        deploy_riscv64_note(ctx)
+    message = f"Release {tag}"
+    if here is not None:
+        message += ", made here by rmp deploy (" + ", ".join(destinations) + ")"
+    ctx.run(["git", "tag", "-a", tag, "-m", message])
+    if "github" in destinations:
+        ctx.run(["git", "push", "origin", tag])
+
     print()
-    print(f"pushed {tag}. CI builds every target and attaches them to the release.")
-    print("  gh run watch")
-    print()
-    print("to undo, if you were quick enough:")
-    print(f"  git push --delete origin {tag} && git tag -d {tag}")
+    if here is not None:
+        out, signed = here
+        print(f"tagged {tag}. The release made here is in {out.relative_to(ctx.root)}/.")
+        print(f"  sha256sum -c {SUMS}            # in that folder: every file is what was made")
+        if signed:
+            print(f"  ssh-keygen -Y verify -f allowed_signers -I <you> -n {SIGNATURE_NAMESPACE} "
+                  f"-s {SUMS}.sig < {SUMS}")
+    if "github" in destinations:
+        print(f"pushed {tag}. CI builds every target and attaches them to the release.")
+        print("  gh run watch")
+        print()
+        print("to undo, if you were quick enough:")
+        print(f"  git push --delete origin {tag} && git tag -d {tag}")
+    else:
+        print(f"nothing was pushed; `git push origin {tag}` when CI should build the rest too.")
     return OK
+
+
+# ---------------------------------------------------------------------------
+# rmp deploy VERSION --local / --ssh: a release made on this machine
+# ---------------------------------------------------------------------------
+#
+# Omar, 2026-12-08: a release must not depend on one CI provider. --local makes
+# every package this machine can make -- what `rmp package` makes, one kind at
+# a time -- into build/deploy/<tag>/, with a SHA256SUMS file (signed when
+# RMP_DEPLOY_SIGNING_KEY is set), says what it could not make and why, and
+# tags the commit here; nothing is pushed. --ssh does the same and copies the
+# folder to a server of the game's own ([deploy.ssh]) before it tags.
+#
+# What one kind needs and does not find is a skip with its reason, never a
+# failure: a Linux laptop without MinGW still releases for Linux. A kind that
+# was attempted and failed fails the deploy, and nothing is tagged.
+
+SUMS = "SHA256SUMS"
+SIGNATURE_NAMESPACE = "rmp-release"
+# The variables a deploy reads its keys from. Never written to the .toml, never
+# printed: a CI secret, or a variable of the developer's shell.
+DEPLOY_SSH_KEY_ENV = "RMP_DEPLOY_SSH_KEY"
+DEPLOY_SIGNING_KEY_ENV = "RMP_DEPLOY_SIGNING_KEY"
+
+
+class PlanItem:
+    """One package `rmp deploy --local` makes, or the reason it cannot."""
+
+    def __init__(self, target: str, args: list[str] | None, reason: str = ""):
+        self.target = target
+        self.args = args          # what `rmp package` is given; None: skipped
+        self.reason = reason
+        self.outcome = "skipped" if args is None else "planned"
+        self.files: list[Path] = []
+
+
+def print_config(ctx, tag: str) -> dict:
+    """configure.py's resolved config and enabled targets, checked the way CI
+    checks a tag."""
+    strict = ["--strict-release"] if ctx.mode == "game" else []
+    got = ctx.run([ctx.python, "tools/configure.py", "--print-config", *strict],
+                  env={"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": tag}, capture=True)
+    try:
+        resolved = json.loads(got.stdout or "")
+        resolved["config"]["deploy"]
+        list(resolved["targets"])
+    except (ValueError, KeyError, TypeError) as e:
+        raise Refused(f"tools/configure.py --print-config did not print the config: {e}") from e
+    return resolved
+
+
+def mingw_compiler() -> str | None:
+    return shutil.which("x86_64-w64-mingw32-g++-posix") or shutil.which("x86_64-w64-mingw32-g++")
+
+
+def android_missing() -> str:
+    """Why an Android release cannot be made here, or "" when it can."""
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+    if not sdk or not Path(sdk).is_dir():
+        return "no Android SDK: set ANDROID_HOME to it (Android Studio installs one)"
+    if not shutil.which("java") and not os.environ.get("JAVA_HOME"):
+        return "no Java: Gradle needs a JDK, 17 or newer"
+    missing = [v for v in ANDROID_SIGNING if not os.environ.get(v)]
+    if missing:
+        return ("the upload key is not set: " + ", ".join(missing) +
+                " (the four ANDROID_KEY* variables `rmp package android` signs with)")
+    return ""
+
+
+LOCAL_TARGETS = ("machine", "windows", "web", "android")
+
+
+def local_plan(ctx, targets: list[str], wanted=LOCAL_TARGETS) -> tuple[list[PlanItem], list[str]]:
+    """What this machine can make of the enabled targets that [deploy]
+    local_targets asks for, and what it cannot."""
+    items: list[PlanItem] = []
+
+    def unasked(target: str, kind: str) -> PlanItem:
+        return PlanItem(target, None, f'not asked: [deploy] local_targets has no "{kind}"')
+
+    here = host_target(ctx)
+    if here in targets:
+        asked = "machine" in wanted or (on_windows() and "windows" in wanted)
+        items.append(PlanItem(here, ["desktop"]) if asked else unasked(here, "machine"))
+    if not on_windows() and "windows-x64" in targets:
+        if "windows" not in wanted:
+            items.append(unasked("windows-x64", "windows"))
+        elif mingw_compiler():
+            items.append(PlanItem("windows-x64", ["windows"]))
+        else:
+            items.append(PlanItem(
+                "windows-x64", None, "no MinGW-w64 cross compiler, x86_64-w64-mingw32-g++ "
+                "(Debian and Ubuntu: sudo apt install mingw-w64)"))
+    if "web" in targets:
+        emsdk = os.environ.get("EMSDK", "")
+        if "web" not in wanted:
+            items.append(unasked("web", "web"))
+        elif emsdk and Path(emsdk).is_dir():
+            items.append(PlanItem("web", ["web"]))
+        else:
+            items.append(PlanItem("web", None, "no emsdk: activate it first (source "
+                                               "emsdk_env.sh), so EMSDK is set"))
+    if "android" in targets:
+        why = android_missing()
+        if "android" not in wanted:
+            items.append(unasked("android", "android"))
+        else:
+            items.append(PlanItem("android", None, why) if why else PlanItem("android",
+                                                                             ["android"]))
+    made = {item.target for item in items}
+    return items, [t for t in targets if t not in made]
+
+
+def package_files(ctx) -> dict[Path, int]:
+    folder = ctx.root / "build/package"
+    if not folder.is_dir():
+        return {}
+    return {f: f.stat().st_mtime_ns for f in folder.iterdir()
+            if f.is_file() and f.suffix in (".zip", ".aab", ".apk")}
+
+
+def make_packages(ctx, items: list[PlanItem], out: Path) -> None:
+    """Each planned package, made by `rmp package`, copied into `out`."""
+    for item in items:
+        if item.args is None:
+            continue
+        print(f"== {item.target}: rmp package {' '.join(item.args)} ==")
+        before = package_files(ctx)
+        try:
+            cmd_package(ctx, list(item.args))
+        except (Refused, Usage) as e:
+            item.outcome, item.reason = "failed", str(e)
+            continue
+        made = [f for f, stamp in package_files(ctx).items() if before.get(f) != stamp]
+        if not made:
+            item.outcome, item.reason = "failed", "rmp package finished and wrote no archive"
+            continue
+        for f in sorted(made):
+            shutil.copy2(f, out / f.name)
+            item.files.append(out / f.name)
+        item.outcome = "made"
+
+
+def write_sums(out: Path) -> Path:
+    """SHA256SUMS: one line per file, as `sha256sum -c` reads it."""
+    lines = []
+    for f in sorted(out.iterdir()):
+        if f.is_file() and not f.name.startswith(SUMS):
+            digest = hashlib.sha256()
+            with f.open("rb") as stream:
+                for block in iter(lambda: stream.read(1 << 20), b""):
+                    digest.update(block)
+            lines.append(f"{digest.hexdigest()}  {f.name}\n")
+    sums = out / SUMS
+    sums.write_text("".join(lines), encoding="ascii", newline="\n")
+    return sums
+
+
+@contextlib.contextmanager
+def private_folder():
+    """A folder only this user can read, gone when the block ends, however it
+    ends: where a key from the environment is written for one run."""
+    folder = Path(tempfile.mkdtemp(prefix="rmp-deploy-"))
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def key_from_environment(var: str, folder: Path) -> Path | None:
+    """The private key in $var -- the key itself, or base64 of it, as a CI
+    secret holds it -- written to a file of mode 0600 in `folder`. None when
+    the variable is empty. Its value is never printed, not even in part."""
+    value = os.environ.get(var, "")
+    if not value.strip():
+        return None
+    text = value
+    if "-----BEGIN" not in text:
+        try:
+            text = base64.b64decode("".join(value.split()), validate=True).decode("ascii")
+        except (ValueError, UnicodeDecodeError):
+            text = ""
+    if "-----BEGIN" not in text or "PRIVATE KEY-----" not in text:
+        raise Refused(f"{var} is set, and it holds neither a private key nor base64 of one: "
+                      "it has to be the whole key file, from -----BEGIN to -----END. (Its value "
+                      "is not printed.)")
+    path = folder / var.lower()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii", newline="\n") as stream:
+        stream.write(text.replace("\r\n", "\n").strip() + "\n")
+    return path
+
+
+def capture(argv: list[str], stdin: str = "") -> subprocess.CompletedProcess:
+    """A program's output, for the ones deploy reads (ssh-keyscan, ssh-keygen)."""
+    try:
+        return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise Refused(f"{argv[0]} is not installed, or not on PATH") from None
+    except subprocess.TimeoutExpired:
+        raise Refused(f"{argv[0]} did not answer in a minute") from None
+
+
+def names_a_file(value: str) -> Path | None:
+    """The file `value` names, or None: a key pasted into a variable is not a
+    path, and asking the system about a few hundred characters of base64 as one
+    raises rather than answering no."""
+    if "\n" in value or "-----BEGIN" in value:
+        return None
+    try:
+        path = Path(value.strip()).expanduser()
+        return path if path.is_file() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def sign_sums(ctx, sums: Path, folder: Path) -> bool:
+    """SHA256SUMS.sig, made with the SSH key RMP_DEPLOY_SIGNING_KEY names (a
+    file) or holds. False, and a note, when it is not set."""
+    setting = os.environ.get("RMP_DEPLOY_SIGNING_KEY", "")
+    if not setting.strip():
+        print(f"  note  {SUMS} is not signed: set RMP_DEPLOY_SIGNING_KEY to an SSH key, the "
+              "file or the key itself, to sign it")
+        return False
+    key = names_a_file(setting) or key_from_environment(DEPLOY_SIGNING_KEY_ENV, folder)
+    if shutil.which("ssh-keygen") is None:
+        raise Refused("RMP_DEPLOY_SIGNING_KEY is set, and ssh-keygen, which signs with it, is "
+                      "not installed (it comes with OpenSSH)")
+    ctx.run(["ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", SIGNATURE_NAMESPACE, sums])
+    return True
+
+
+def ssh_settings(resolved: dict) -> dict:
+    ssh = resolved["config"]["deploy"].get("ssh") or {}
+    if not ssh.get("host"):
+        raise Refused("rmp deploy --ssh copies the release to [deploy.ssh] host, and it is "
+                      "empty: set host, user, path and host_key in raylib_multiplatform.toml")
+    return ssh
+
+
+def ssh_tools(ssh: dict) -> None:
+    needed = ["ssh", "rsync" if ssh["method"] == "rsync" else "sftp"]
+    if ssh.get("host_key"):
+        needed += ["ssh-keyscan", "ssh-keygen"]
+    missing = [tool for tool in needed if shutil.which(tool) is None]
+    if missing:
+        raise Refused("rmp deploy --ssh needs " + ", ".join(missing) + ", which "
+                      + ("is" if len(missing) == 1 else "are") + " not installed: OpenSSH "
+                      "(and rsync, for method = \"rsync\"); on Windows, method = \"sftp\"")
+
+
+def pinned_known_hosts(ssh: dict, folder: Path) -> Path:
+    """A known_hosts holding the server's key only when its fingerprint is the
+    one [deploy.ssh] host_key pins: the key is fetched without trust, and
+    trusted only because it matches."""
+    host = ssh["host"].strip("[]")
+    scan = capture(["ssh-keyscan", "-T", "15", "-p", str(ssh["port"]), "--", host])
+    keep = []
+    for line in (scan.stdout or "").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        fingerprint = capture(["ssh-keygen", "-l", "-f", "-"], stdin=line + "\n").stdout.split()
+        if len(fingerprint) >= 2 and fingerprint[1] == ssh["host_key"]:
+            keep.append(line)
+    if not keep:
+        raise Refused(f"{ssh['host']} did not answer with the key [deploy.ssh] host_key pins "
+                      f"({ssh['host_key']}), so nothing was sent: the server's key changed, or "
+                      "something stands between this machine and it. Ask the server itself:\n"
+                      f"  ssh-keyscan -p {ssh['port']} {host} | ssh-keygen -lf -")
+    path = folder / "known_hosts"
+    path.write_text("\n".join(keep) + "\n", encoding="ascii")
+    return path
+
+
+def ssh_options(ssh: dict, folder: Path) -> list[str]:
+    """What every connection of the upload is opened with: no password, no
+    prompt, no forwarding, and a host key that has to be known already."""
+    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
+            "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+            "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+            "-o", "StrictHostKeyChecking=yes"]
+    key = key_from_environment(DEPLOY_SSH_KEY_ENV, folder)
+    if key is None and os.environ.get("RMP_DEPLOY_SSH_KEY_FILE", "").strip():
+        key = Path(os.environ["RMP_DEPLOY_SSH_KEY_FILE"]).expanduser()
+        if not key.is_file():
+            raise Refused(f"RMP_DEPLOY_SSH_KEY_FILE is {key}, and there is no such file")
+    if key is not None:
+        opts += ["-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+    if ssh.get("host_key"):
+        known = pinned_known_hosts(ssh, folder)
+        opts += ["-o", f"UserKnownHostsFile={known}", "-o", f"GlobalKnownHostsFile={known}"]
+    else:
+        print("  note  [deploy.ssh] host_key is empty: the server has to be in your "
+              "known_hosts already. Pin it for a machine that has never connected (CI).")
+    return opts
+
+
+def remote_folder(path: str, tag: str) -> str:
+    """<path>/<tag> on the server: "." is the folder the login lands in (the
+    one rrsync is given), "/" the root."""
+    if path in (".", "./"):
+        return tag
+    base = path.rstrip("/")
+    return f"{base}/{tag}" if base else f"/{tag}"
+
+
+def ssh_upload(ctx, out: Path, tag: str, ssh: dict, folder: Path) -> str:
+    """Copy `out` into <path>/<tag>/ on the server, SHA256SUMS last, so a
+    folder with its sums in it is a folder that arrived whole."""
+    opts = ssh_options(ssh, folder)
+    remote = remote_folder(ssh["path"], tag)
+    sums = sorted(f.name for f in out.iterdir() if f.name.startswith(SUMS))
+    files = sorted(f.name for f in out.iterdir() if f.is_file() and f.name not in sums)
+    where = f"{ssh['user']}@{ssh['host']}"
+    if ssh["method"] == "rsync":
+        shell = "ssh -p " + str(ssh["port"]) + " " + " ".join(shlex.quote(o) for o in opts)
+        dest = f"{where}:{remote}/"
+        ctx.run(["rsync", "-rt", "--chmod=D755,F644", "--delay-updates", "-e", shell,
+                 *(f"--exclude={name}" for name in sums), "--", f"{out}/", dest])
+        ctx.run(["rsync", "-t", "--chmod=F644", "-e", shell, "--",
+                 *(str(out / name) for name in sums), dest])
+    else:
+        # sftp: each file under a .part name, renamed once it is all there.
+        local = str(out).replace("\\", "\\\\").replace('"', '\\"')
+        batch = [f'lcd "{local}"', f"-mkdir {remote}"]
+        for name in files + sums:
+            batch += [f"put {name} {remote}/{name}.part", f"-rm {remote}/{name}",
+                      f"rename {remote}/{name}.part {remote}/{name}"]
+        script = folder / "batch"
+        script.write_text("\n".join(batch) + "\n", encoding="utf-8")
+        ctx.run(["sftp", "-b", script, "-P", str(ssh["port"]), *opts, where])
+    return f"{where}:{remote}/"
+
+
+def glibc_note(target: str, resolved: dict) -> str:
+    """What a Linux package made here asks of the player's glibc."""
+    if not target.endswith(("-glibc", "-glibc-drm")):
+        return ""
+    try:
+        have = os.confstr("CS_GNU_LIBC_VERSION").split()[-1]
+    except (AttributeError, ValueError, OSError, IndexError):
+        return ""
+    floor = resolved["config"].get("linux", {}).get("glibc", "")
+    if not floor or have == floor:
+        return ""
+    return (f"{target} was built against this machine's glibc {have}: it starts where glibc "
+            f"is {have} or newer; CI's build asks only {floor} ([linux] glibc)")
+
+
+def make_release_here(ctx, tag: str, resolved: dict, ssh: dict | None) -> tuple[Path, bool]:
+    """Every package [deploy] local_targets asks for and this machine can make,
+    into build/deploy/<tag>/ with its SHA256SUMS (signed when a key is set),
+    copied to [deploy.ssh] when `ssh` is given. Refused, before anything is
+    tagged, when a package fails or none could be made."""
+    wanted = list(resolved["config"]["deploy"].get("local_targets") or LOCAL_TARGETS)
+    items, elsewhere = local_plan(ctx, list(resolved["targets"]), wanted)
+    out = ctx.root / "build/deploy" / tag
+    remove_tree(out)
+    out.mkdir(parents=True)
+    make_packages(ctx, items, out)
+
+    print()
+    print(f"== {tag}, made here ==")
+    for item in items:
+        if item.outcome == "made":
+            print(f"  made    {item.target:22} " + ", ".join(f.name for f in item.files))
+            note = glibc_note(item.target, resolved)
+            if note:
+                print(f"          {note}")
+        else:
+            print(f"  {item.outcome:7} {item.target:22} {item.reason}")
+    if elsewhere:
+        print(f"  not here {', '.join(elsewhere)}: another machine or CI makes them")
+    failed = [i for i in items if i.outcome == "failed"]
+    if failed:
+        raise Refused(f"{len(failed)} package(s) failed, above, so {tag} was not tagged")
+    if not any(i.outcome == "made" for i in items):
+        raise Refused("nothing could be made here, so there is no release to tag; the reasons "
+                      "are above")
+    sums = write_sums(out)
+    print(f"  ok    {sums.relative_to(ctx.root)}")
+    with private_folder() as folder:
+        signed = sign_sums(ctx, sums, folder)
+        if signed:
+            print(f"  ok    {sums.relative_to(ctx.root)}.sig")
+        if ssh is not None:
+            print(f"== copying {tag} to {ssh['host']} ==")
+            sent = ssh_upload(ctx, out, tag, ssh, folder)
+            print(f"  ok    {sent}")
+    return out, signed
 
 
 # ---------------------------------------------------------------------------
@@ -1803,8 +2252,9 @@ INCLUDE = (
     ".github/workflows/_linux.yml", ".github/workflows/_release.yml",
     ".github/workflows/_web.yml", ".github/workflows/_windows.yml",
     "CMakeLists.txt", "CMakePresets.json", "THIRD_PARTY_LICENSES.md", TOML,
-    "branding/", "cmake/configure_hook.cmake", "cmake/find_python.cmake",
-    "cmake/game_resources.cmake", "cmake/game_tests.cmake", "cmake/sanitize.cmake",
+    "branding/", "cmake/configure_hook.cmake", "cmake/degraded.cmake", "cmake/find_python.cmake",
+    "cmake/game_resources.cmake", "cmake/game_tests.cmake", "cmake/linux_protocols.cmake",
+    "cmake/sanitize.cmake",
     "cmake/sanitizer_hooks.c", "cmake/sanitize_ignore.txt", "cmake/tcc.cmake",
     "cmake/tcc_fixup.c", "cmake/windows_clang_cl.cmake", "cmake/windows_cross.cmake",
     "cmake/toolchain-riscv64-linux.cmake", "cmake/web/",
@@ -1816,7 +2266,8 @@ INCLUDE = (
     "tools/render_check.sh", "tools/shipped_check.sh", "tools/ship_resources.sh",
     "tools/versions_check.sh",
     "tools/dev_shell.sh",
-    "tools/android_release_check.py", "tools/binary_check.py", "tools/size_check.py",
+    "tools/android_release_check.py", "tools/binary_check.py", "tools/build_warnings.py",
+    "tools/size_check.py",
     "tools/rmp.py", "tools/text_tool.py", "tools/yarn_tool.py", "tools/ink_to_yarn.py", "tools/rmp_yarnc.cpp",
     "rmp", "rmp.ps1", "rmp.cmd",
 )
@@ -1840,7 +2291,7 @@ FRAMEWORK_ONLY = {
     ".github/known-breakage.md": "the framework's canary",
     ".github/img/": "the framework README's screenshots; a game gets its own README",
     ".github/scripts/": "the framework's canary scripts",
-    ".github/workflows/": "the framework's canary, autofix and web-backends workflows",
+    ".github/workflows/": "the framework's canary, deep and web-backends workflows",
     "examples/": "the framework's examples",
     "tests/": "the framework's tests",
     "tools/": "the framework's gates and generators",
@@ -2730,11 +3181,18 @@ COMMANDS = {
          ("rmp push force", "push anyway, and cancel the run")],
         cmd_push),
     "deploy": Command(
-        "deploy VERSION", "tag a release and push it; CI builds and publishes it",
-        "Release a version: check it the way CI will, tag it, push the tag. CI "
-        "builds every target and attaches them to the release.",
-        [("rmp deploy 1.2.0", "tags v1.2.0 (the v is added)"),
-         ("rmp deploy 1.2.0-rc1", "a pre-release, marked as one"),
+        "deploy VERSION [--local|--ssh]", "release a version: CI, here, your server",
+        "Release a version: check it the way CI will, then send it where [deploy] "
+        "destinations says, every one in one run. github (the default) pushes the "
+        "tag, and CI builds every target and publishes them; local makes here every "
+        "package [deploy] local_targets asks for and this machine can make, into "
+        "build/deploy/<tag>/ with a SHA256SUMS, and says what it skipped and why; ssh "
+        "makes them and copies them to [deploy.ssh]. --local or --ssh is that one "
+        "alone, for this run. The key is RMP_DEPLOY_SSH_KEY, RMP_DEPLOY_SSH_KEY_FILE "
+        "or ssh-agent; RMP_DEPLOY_SIGNING_KEY signs the sums.",
+        [("rmp deploy 1.2.0", "tags v1.2.0 and sends it where [deploy] says"),
+         ("rmp deploy 1.2.0 --local", "makes it here, tags here, pushes nothing"),
+         ("rmp deploy 1.2.0 --ssh", "makes it here and copies it to your server"),
          ("rmp push", "first, if your last commit is not on GitHub yet")],
         cmd_deploy),
     "new": Command(

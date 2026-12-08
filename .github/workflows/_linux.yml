@@ -49,6 +49,11 @@ on:
 permissions:
   contents: read
 
+# A display protocol the .toml names and this machine cannot build is an error
+# in CI, never a binary that lost it with a warning (cmake/linux_protocols.cmake).
+env:
+  RMP_REQUIRE_PROTOCOLS: "1"
+
 jobs:
   x64:
     if: contains(fromJSON(inputs.targets), 'linux-x64-glibc')
@@ -214,6 +219,26 @@ jobs:
           path: linux-x64-glibc-build.zip
           retention-days: 7
 
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-x64-glibc
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
+          retention-days: 7
+
   arm64:
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-arm64-glibc')
     runs-on: ubuntu-24.04-arm
@@ -354,6 +379,26 @@ jobs:
           path: linux-arm64-glibc-build.zip
           retention-days: 7
 
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-arm64-glibc
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
+          retention-days: 7
+
   musl-x64:
     # Alpine, and every other musl distribution -- Void musl, KISS, Chimera.
     #
@@ -461,6 +506,26 @@ jobs:
         with:
           name: linux-x64-musl-build
           path: linux-x64-musl-build.zip
+          retention-days: 7
+
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-x64-musl
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
           retention-days: 7
 
   musl-x64-run:
@@ -779,6 +844,28 @@ jobs:
           path: linux-riscv64-glibc-build.zip
           retention-days: 7
 
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-riscv64-glibc
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
+          # The native job and its cross fallback name one target: what ships is the last.
+          overwrite: true
+          retention-days: 7
+
       - name: Shipped
         id: shipped
         run: echo "shipped=true" >> "$GITHUB_OUTPUT"
@@ -985,6 +1072,28 @@ jobs:
           path: linux-riscv64-glibc-build.zip
           retention-days: 7
 
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-riscv64-glibc
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
+          # The native job and its cross fallback name one target: what ships is the last.
+          overwrite: true
+          retention-days: 7
+
   # DRM/KMS: the game draws straight to the screen through the kernel, with no
   # X11 and no Wayland. A Raspberry Pi, an arcade cabinet, a kiosk, or a bare
   # TTY.
@@ -1106,6 +1215,26 @@ jobs:
         with:
           name: linux-x64-glibc-drm-build
           path: linux-x64-glibc-drm-build.zip
+          retention-days: 7
+
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-x64-glibc-drm
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
           retention-days: 7
 
   # DRM has no windowing system, so there is nothing for xvfb to fake: the
@@ -1426,5 +1555,25 @@ jobs:
         with:
           name: linux-arm64-glibc-drm-build
           path: linux-arm64-glibc-drm-build.zip
+          retention-days: 7
+
+      # What this build left out to get built: each tree's rmp-degraded.txt
+      # (cmake/degraded.cmake), and UPX's line for a target it did not pack,
+      # for ci.yml's `warnings` job, which zips a .txt per target. Whatever
+      # happened: a job that failed after its configure still says what it
+      # degraded.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always()
+        with:
+          name: warnings-linux-arm64-glibc-drm
+          path: |
+            build/release/rmp-degraded.txt
+            build/release-drm/rmp-degraded.txt
+            build/memory/rmp-degraded.txt
+            build/debug/rmp-degraded.txt
+            build/debug-drm/rmp-degraded.txt
+            build/web/rmp-degraded.txt
+            build/warnings/
+          if-no-files-found: ignore
           retention-days: 7
 

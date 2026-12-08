@@ -37,6 +37,8 @@
 # Never Web, Android or iOS: the web preset is a release, and Android and iOS
 # build through their own projects, which never read [dev].
 
+include("${CMAKE_CURRENT_LIST_DIR}/degraded.cmake")
+
 option(RMP_SANITIZE "Instrument this Debug build with [dev] sanitize (OFF to measure without)" ON)
 
 include(CheckCCompilerFlag)
@@ -343,7 +345,7 @@ if(RMP_SANITIZE_WANTED)
         "[dev] sanitize: UBSan runs WITHOUT its vptr check here -- ${CMAKE_CXX_COMPILER_ID} "
         "${CMAKE_CXX_COMPILER_VERSION}'s runtime has no C++ half:\n      ${_why}\n"
         "  Every other check of address and undefined runs.")
-      message(WARNING "${_vptr_message}")
+      rmp_degraded("sanitizer" "${_vptr_message}")
     else()
       set(RMP_SANITIZE_NO_VPTR OFF)
     endif()
@@ -386,7 +388,7 @@ if(RMP_SANITIZE_WANTED)
       message(FATAL_ERROR "${_message}\n  RMP_REQUIRE_SANITIZERS=1 is set, so a build "
         "without them is refused: CI sets it where the build is a gate.")
     else()
-      message(WARNING "${_message}")
+      rmp_degraded("sanitizer" "${_message}")
     endif()
   endif()
   if(RMP_SANITIZE_APPLIED)

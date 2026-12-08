@@ -310,8 +310,8 @@ GROUPS: dict[str, list[str]] = {
 }
 
 # The BSD matrix legs, keyed by target id. The OS version is not here: it comes
-# from FROZEN_VERSIONS.md, so the weekly canary can float it and the autofix
-# agent can bump it (it cannot write files under .github/workflows).
+# from FROZEN_VERSIONS.md, so the weekly canary can float it and a bump is one
+# line in one file.
 BSD_LEGS: dict[str, dict[str, str]] = {
     "freebsd-x64":   {"os": "freebsd", "arch": "x86-64"},
     "freebsd-arm64": {"os": "freebsd", "arch": "arm64"},
@@ -536,7 +536,7 @@ DEFAULTS: dict = {
     "upx": {"enabled": ["linux-x64-glibc", "linux-arm64-glibc", "linux-x64-musl",
                         "linux-x64-glibc-drm"], "disabled": [],
             "max_size_mb": 600},
-    "linux": {"backend": "glfw", "wayland": False, "glibc": "2.28"},
+    "linux": {"backend": "glfw", "protocol": ["x11"], "glibc": "2.28"},
     "dialogue": {"build": "auto"},
     "lang": {"default": "en", "file": "lang.tsv", "folder": "lang", "collect": True,
              "languages": [], "fonts": {}},
@@ -546,13 +546,17 @@ DEFAULTS: dict = {
             "sanitize": []},
     "resources": {"rres_password": "raylib-template"},
     "deploy": {"licenses": True, "credits_note": "",
+               "destinations": ["github"],
+               "local_targets": ["machine", "windows", "web", "android"],
                "itch": {"user": "", "game": ""},
                "firebase": {"project_id": "",
                             "device": "model=MediumPhone.arm,version=33,"
-                                      "locale=en,orientation=portrait"}},
+                                      "locale=en,orientation=portrait"},
+               "ssh": {"host": "", "user": "deploy", "port": 22, "path": "", "host_key": "",
+                       "method": "rsync"}},
     # Generates the push and pull_request triggers of .github/workflows/ci.yml:
     # sync_ci_triggers() below.
-    "ci": {"on_push": True, "riscv64": "rise"},
+    "ci": {"on_push": True, "riscv64": "rise", "gitlab_paid_runners": False},
 }
 
 EXAMPLE_IDS = {"com.example.raytest", "com.raylib.raymob"}
@@ -584,6 +588,8 @@ def deep_merge(base: dict, over: dict, path: str = "") -> dict:
     out = dict(base)
     for k, v in over.items():
         here = f"{path}.{k}" if path else k
+        if k not in base and (path, k) in RETIRED_KEYS:
+            raise ConfigError(RETIRED_KEYS[(path, k)], (path, k))
         if k not in base:
             # (path, k), "" being the top of the file: locate() finds the line
             # that writes it, or the [header] of a table written as one. (k,
@@ -760,6 +766,18 @@ WEB_REFUSED = {
             ".github/workflows/web-backends.yml opened it in Chromium.",
 }
 LINUX_BACKENDS = {"glfw", "rgfw"}
+# The display protocols a desktop Linux binary can speak, as [linux] protocol
+# names them. GLFW carries each one asked for and picks at startup.
+LINUX_PROTOCOLS = ("x11", "wayland")
+
+# Keys that were renamed or replaced: a game written before the change gets the
+# sentence that says what to write instead, not "unknown key". (section, key).
+RETIRED_KEYS = {
+    ("linux", "wayland"): (
+        "[linux] wayland was replaced by [linux] protocol (Omar, 2026-12-08).\n"
+        "wayland = false is protocol = [\"x11\"], the default, and wayland = true is\n"
+        "protocol = [\"x11\", \"wayland\"]. Write protocol = [\"wayland\"] for Wayland alone."),
+}
 def on_windows() -> bool:
     """Is this a Windows machine, whatever shell you are standing in?
 
@@ -795,7 +813,9 @@ ADMOB_IDS = (
     ("rewarded_id", AdmobShape("/"), "ad unit id", ("the app id", "~")),
 )
 
-COMPILERS = {"clang", "gcc", "mingw", "msvc", "default"}
+COMPILERS = {"clang", "clang-cl", "gcc", "mingw", "msvc", "default"}
+# The Windows toolchains: for this machine's Debug builds, so only on Windows.
+WINDOWS_COMPILERS = ("mingw", "msvc", "clang-cl")
 # [dev] c_compiler: what compiles the C of a Debug build -- raylib, GLFW, RGFW,
 # miniaudio, cJSON. "same" is [dev] compiler's own C compiler; "tcc" is the
 # Tiny C Compiler, many times faster and optimising nothing (x86-64 Linux);
@@ -943,24 +963,42 @@ def validate_windows(cfg: dict) -> None:
 
 
 def validate_linux(cfg: dict) -> None:
-    """[linux]: the backend, Wayland, and the oldest glibc a binary may need."""
+    """[linux]: the backend, the display protocols, and the oldest glibc a binary may need."""
+    one_of(cfg["linux"]["backend"], LINUX_BACKENDS, "[linux] backend",
+           'For native Wayland keep backend = "glfw" and add "wayland" to protocol.')
+    protocol = cfg["linux"]["protocol"]
+    list_of_strings(protocol, "[linux] protocol",
+                    'For example protocol = ["x11"], or ["x11", "wayland"].')
+    if not protocol:
+        raise ConfigError(
+            "[linux] protocol = [] leaves a desktop Linux game no way to open a window.\n"
+            'Name at least one: ["x11"], ["wayland"] or ["x11", "wayland"]. A game with no\n'
+            "windowing system at all is the DRM targets' (linux-x64-glibc-drm).")
+    for name in protocol:
+        if name not in LINUX_PROTOCOLS:
+            hint = ""
+            if name.lower() in LINUX_PROTOCOLS:
+                hint = f" The names are lowercase: {name.lower()!r}."
+            else:
+                import difflib
+                near = difflib.get_close_matches(name.lower(), LINUX_PROTOCOLS, n=1)
+                hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ConfigError(f"[linux] protocol: unknown protocol {name!r}.{hint}\n"
+                              "The ones GLFW speaks: x11, wayland.")
+    if len(set(protocol)) != len(protocol):
+        raise ConfigError(f"[linux] protocol = {protocol!r} names a protocol twice.")
     # Combinations. Each of these is a pair of keys that are individually valid
     # and cannot both be honoured, so the build would silently do one of the two
     # things you asked for. Caught here rather than in CMake, because a
     # configuration error should not cost a compile — and on CI it should not
     # cost a runner.
-    if cfg["linux"]["backend"] == "rgfw" and cfg["linux"]["wayland"]:
+    if cfg["linux"]["backend"] == "rgfw" and protocol != ["x11"]:
         raise ConfigError(
-            "[linux] backend = \"rgfw\" and wayland = true cannot both hold.\n"
+            f"[linux] backend = \"rgfw\" and protocol = {protocol!r} cannot both hold.\n"
             "RGFW's Linux backend is X11-only — it reports itself as "
-            "\"DESKTOP (RGFW - X11)\" — and the wayland switch only reaches GLFW.\n"
+            "\"DESKTOP (RGFW - X11)\" — and protocol only reaches GLFW.\n"
             "Leaving it would build an X11 binary while the config said Wayland.\n"
-            "Pick one: backend = \"glfw\" to get native Wayland, or wayland = false.")
-
-    one_of(cfg["linux"]["backend"], LINUX_BACKENDS, "[linux] backend",
-           "For native Wayland keep backend = \"glfw\" and set wayland = true.")
-    if not isinstance(cfg["linux"]["wayland"], bool):
-        raise ConfigError("[linux] wayland has to be true or false")
+            'Pick one: backend = "glfw" to get native Wayland, or protocol = ["x11"].')
 
     # [linux] glibc — the oldest glibc the shipped binary is allowed to need.
     #
@@ -1329,7 +1367,7 @@ def validate_dev_toolchain(cfg: dict) -> None:
             "tcc writes ELF objects, which the linkers of Windows and macOS do not read.\n"
             "Use \"same\" (the C compiler of [dev] compiler), or \"auto\", which takes tcc "
             "where it can and the same one elsewhere.")
-    if cfg["dev"]["c_compiler"] == "tcc" and cfg["dev"]["compiler"] in ("mingw", "msvc"):
+    if cfg["dev"]["c_compiler"] == "tcc" and cfg["dev"]["compiler"] in WINDOWS_COMPILERS:
         raise ConfigError(
             f"[dev] c_compiler = \"tcc\" with [dev] compiler = {cfg['dev']['compiler']!r}: "
             "tcc writes ELF objects, and a Windows toolchain links COFF.\n"
@@ -1343,14 +1381,15 @@ def validate_dev_toolchain(cfg: dict) -> None:
     # CMake already refuses this, and that refusal stays as the backstop. It is
     # ALSO here because a configuration mistake is not allowed to cost a
     # configure step: by the time CMake speaks, raylib is already being detected.
-    if cfg["dev"]["compiler"] in ("mingw", "msvc") and not on_windows():
+    if cfg["dev"]["compiler"] in WINDOWS_COMPILERS and not on_windows():
         raise ConfigError(
             f"[dev] compiler = {cfg['dev']['compiler']!r} is a Windows toolchain, and this "
             f"is {platform.system()}.\n"
             "It is for this machine's Debug builds, and release builds never read it — so it "
             "can only mean this machine.\n"
             "Use \"clang\", \"gcc\" or \"default\" here. Cross-compiling for Windows is what "
-            "the windows-x64 target does, from [targets].")
+            "the windows-x64 target does, from [targets], and `rmp build windows clang-cl` "
+            "from Linux.")
 
     # mold links ELF and nothing else. Its own --help says so:
     #
@@ -1515,13 +1554,94 @@ def validate_deploy(cfg: dict) -> None:
             "of them missing it skips and the release is never pushed.\n"
             f"Set {missing}, or clear both to turn itch.io deployment off.",
             ("deploy.itch", missing))
+    validate_deploy_ssh(cfg)
+    deploy_list(cfg["deploy"]["destinations"], "[deploy] destinations", DEPLOY_DESTINATIONS,
+                '["github"], or ["local", "ssh"]', DEPLOY_PLANNED)
+    deploy_list(cfg["deploy"]["local_targets"], "[deploy] local_targets", DEPLOY_LOCAL_TARGETS,
+                '["machine", "web"]')
+    if "ssh" in cfg["deploy"]["destinations"] and not cfg["deploy"]["ssh"]["host"]:
+        raise ConfigError(
+            "[deploy] destinations names ssh, and [deploy.ssh] host is empty: say which server "
+            "the release is copied to, with its user, path and host_key.",
+            ("deploy", "destinations"))
+
+
+DEPLOY_SSH_METHODS = {"rsync", "sftp"}
+# Where one `rmp deploy VERSION` sends a release, all of them in one run:
+# github pushes the tag and CI builds and publishes every target; local makes
+# here what this machine can, into build/deploy/<tag>/; ssh makes it here and
+# copies it to [deploy.ssh]. gitlab is planned and refused until it exists.
+DEPLOY_DESTINATIONS = ("github", "local", "ssh")
+DEPLOY_PLANNED = {"gitlab": "a GitLab pipeline and release are planned, not there yet"}
+# What a deploy that makes a release here makes: this machine's own desktop
+# target, Windows cross-built with MinGW-w64 (from Linux, macOS or a BSD),
+# the web build, and Android. Each still has to be in [targets].
+DEPLOY_LOCAL_TARGETS = ("machine", "windows", "web", "android")
+
+
+def deploy_list(value, where: str, allowed: tuple, example: str, planned=None) -> None:
+    """A [deploy] list: strings, known, each once, and not empty."""
+    list_of_strings(value, where, f"For example {example}.")
+    if not value:
+        raise ConfigError(f"{where} = [] names nothing. Name at least one, for example "
+                          f"{example}.")
+    for name in value:
+        if planned and name in planned:
+            raise ConfigError(f"{where}: {name!r} is not available yet: {planned[name]}.\n"
+                              "The ones there are: " + ", ".join(allowed) + ".")
+        if name not in allowed:
+            import difflib
+            near = difflib.get_close_matches(str(name).lower(), allowed, n=1)
+            hint = f" Did you mean {near[0]!r}?" if near else ""
+            raise ConfigError(f"{where}: unknown {name!r}.{hint}\n"
+                              "The ones there are: " + ", ".join(allowed) + ".")
+    if len(set(value)) != len(value):
+        raise ConfigError(f"{where} = {value!r} names one twice.")
+
+
+def validate_deploy_ssh(cfg: dict) -> None:
+    """[deploy.ssh]: where `rmp deploy VERSION --ssh` copies a release. Nothing
+    here is secret -- the key is RMP_DEPLOY_SSH_KEY, ssh-agent or a file of the
+    user's -- and every value reaches an ssh, rsync or sftp command line, so
+    each charset is tight enough that none of them can be read as an option,
+    a second host or a remote shell's syntax."""
+    ssh = cfg["deploy"]["ssh"]
+    for key, pattern, shape in (
+        ("host", r"^(|[A-Za-z0-9][A-Za-z0-9.-]{0,252}|\[[0-9A-Fa-f:.]+\])\Z",
+         "a host name or an address, like releases.example.com, 203.0.113.7 or [2001:db8::7]"),
+        ("user", r"^[a-z_][a-z0-9_.-]{0,31}\Z", "a user name on the server, like deploy"),
+        ("path", r"^(|[A-Za-z0-9_./][A-Za-z0-9_./-]{0,1023})\Z",
+         "a folder on the server, like /srv/releases/my_game, in letters, digits, . _ - and /"),
+        ("host_key", r"^(|SHA256:[A-Za-z0-9+/]{43})\Z",
+         "the server's key fingerprint as ssh-keygen -lf prints it, SHA256: and 43 characters"),
+    ):
+        value = ssh[key]
+        if not isinstance(value, str) or not re.match(pattern, value):
+            raise ConfigError(f"[deploy.ssh] {key} = {value!r} must be {shape}.")
+    if ".." in ssh["path"].split("/"):
+        raise ConfigError(f"[deploy.ssh] path = {ssh['path']!r} climbs out with '..'. Name the "
+                          "folder itself.")
+    port = ssh["port"]
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ConfigError(f"[deploy.ssh] port = {port!r} must be a whole number from 1 to 65535; "
+                          "22 is SSH's.")
+    one_of(ssh["method"], DEPLOY_SSH_METHODS, "[deploy.ssh] method",
+           "rsync with rrsync on the server, or sftp for a chrooted sftp-only account.")
+    # Half-configured: `rmp deploy --ssh` would build every package and then
+    # have nowhere to put them. Said here, in a second, instead.
+    if ssh["host"] and not ssh["path"]:
+        raise ConfigError("[deploy.ssh] host is set and path is empty: name the folder on the "
+                          "server the releases go to.", ("deploy.ssh", "path"))
+    if ssh["path"] and not ssh["host"]:
+        raise ConfigError("[deploy.ssh] path is set and host is empty: name the server the "
+                          "releases go to.", ("deploy.ssh", "host"))
 
 
 RISCV64_RUNNERS = ("rise", "cloud-v", "cross")
 
 
 def validate_ci(cfg: dict) -> None:
-    """[ci] on_push and [ci] riscv64."""
+    """[ci] on_push, [ci] riscv64 and [ci] gitlab_paid_runners."""
     # [ci] on_push writes the triggers of ci.yml (sync_ci_triggers), and a
     # string there would be truthy: "false" would keep every push running.
     if not isinstance(cfg["ci"]["on_push"], bool):
@@ -1548,6 +1668,24 @@ def validate_ci(cfg: dict) -> None:
             "under QEMU when its board fails. \"cross\" builds it only the cross way, on "
             "GitHub's own amd64 runners.",
             ("ci", "riscv64"))
+    # [ci] gitlab_paid_runners: whether the GitLab pipeline, when it is
+    # generated from this file, also has the macOS and iOS jobs. GitLab's macOS
+    # runners are hosted and paid (Premium and Ultimate) and a pipeline that asks
+    # for one on a plan without them waits forever, so they are asked for only
+    # when this says the account has them. Nothing generates the GitLab pipeline
+    # yet ("gitlab" in [deploy] destinations is refused until it does), so true
+    # is accepted and said to do nothing today.
+    paid = cfg["ci"]["gitlab_paid_runners"]
+    if not isinstance(paid, bool):
+        raise ConfigError(
+            f"[ci] gitlab_paid_runners = {paid!r} is a switch: true or false.\n"
+            "true says this GitLab account has GitLab's paid macOS runners, so the GitLab "
+            "pipeline also builds macos and ios; false leaves those two to GitHub's free ones.",
+            ("ci", "gitlab_paid_runners"))
+    if paid:
+        warn("[ci] gitlab_paid_runners = true does nothing yet: no GitLab pipeline is "
+             "generated today, and CI runs on GitHub. When it is, its macos and ios jobs "
+             "will run on GitLab's paid macOS runners.")
 
 
 def validate_input(cfg: dict) -> None:
@@ -2074,7 +2212,7 @@ set(TEMPLATE_WEB_ALLOW_MEMORY_GROWTH {grow})
 set(TEMPLATE_WEB_BACKEND "{cfg["web"]["backend"]}")
 set(TEMPLATE_WINDOWS_BACKEND "{cfg["windows"]["backend"]}")
 set(TEMPLATE_LINUX_BACKEND "{cfg["linux"]["backend"]}")
-set(TEMPLATE_LINUX_WAYLAND {"ON" if cfg["linux"]["wayland"] else "OFF"})
+set(TEMPLATE_LINUX_PROTOCOLS "{";".join(cfg["linux"]["protocol"])}")
 set(TEMPLATE_DIALOGUE_BUILD "{cfg["dialogue"]["build"]}")
 """)
 
@@ -2134,6 +2272,7 @@ def gen_dev_toolchain(cfg: dict) -> None:
             "mingw": (["x86_64-w64-mingw32-gcc", "gcc"],
                       ["x86_64-w64-mingw32-g++", "g++"]),
             "msvc":  (["cl"], ["cl"]),
+            "clang-cl": (["clang-cl"], ["clang-cl"]),
         }[compiler]
         cc, cxx = " ".join(names[0]), " ".join(names[1])
         # mingw and msvc are Windows toolchains, and asking for them anywhere
@@ -2141,7 +2280,7 @@ def gen_dev_toolchain(cfg: dict) -> None:
         # the mingw cross-compiler installed would otherwise find
         # x86_64-w64-mingw32-gcc and quietly start producing .exe files from a
         # native build.
-        if compiler in ("mingw", "msvc"):
+        if compiler in WINDOWS_COMPILERS:
             # MSYS and CYGWIN as well as WIN32, and that is not belt-and-braces:
             # in MSYS2's MSYS environment CMake targets the POSIX layer and sets
             # MSYS and UNIX, NOT WIN32. So this fired on an actual Windows
@@ -2152,9 +2291,19 @@ def gen_dev_toolchain(cfg: dict) -> None:
                     f'  message(FATAL_ERROR "[dev] compiler = {compiler} only makes sense on '
                     f'Windows. On this platform use clang, gcc or default.")',
                     "endif()"]
+        hint = ""
+        if compiler == "clang-cl":
+            # Visual Studio's own clang-cl, from "C++ Clang tools for Windows",
+            # sits under VCINSTALLDIR, where the x64 prompt does not put it on
+            # PATH; LLVM's, installed on its own, is on PATH. Visual Studio's
+            # first: it is the clang its STL is made for (STL1000 refuses an
+            # older one). Windows' headers and libraries come from that prompt.
+            dev += ['file(TO_CMAKE_PATH "$ENV{VCINSTALLDIR}" _TPL_VC)']
+            # HINTS, not PATHS: HINTS are searched before PATH, PATHS after it.
+            hint = ' HINTS "${_TPL_VC}/Tools/Llvm/x64/bin"'
         dev += [
-            f"find_program(_TPL_CC  NAMES {cc})",
-            f"find_program(_TPL_CXX NAMES {cxx})",
+            f"find_program(_TPL_CC  NAMES {cc}{hint})",
+            f"find_program(_TPL_CXX NAMES {cxx}{hint})",
             "if(_TPL_CC AND _TPL_CXX)",
             '  set(CMAKE_C_COMPILER   "${_TPL_CC}"  CACHE FILEPATH "" FORCE)',
             '  set(CMAKE_CXX_COMPILER "${_TPL_CXX}" CACHE FILEPATH "" FORCE)',
@@ -3363,6 +3512,9 @@ ALLOWED_ITEMS = {
     "upx.disabled": lambda: sorted(set(UPX_GROUPS) | set(UPX_TARGETS)),
     "raylib.disabled_modules": lambda: sorted(OPTIONAL_MODULES),
     "dev.sanitize": lambda: sorted(SANITIZERS),
+    "linux.protocol": lambda: list(LINUX_PROTOCOLS),
+    "deploy.destinations": lambda: list(DEPLOY_DESTINATIONS),
+    "deploy.local_targets": lambda: list(DEPLOY_LOCAL_TARGETS),
 }
 
 

@@ -260,39 +260,45 @@ disabled = []
 max_size_mb = 600
 
 [linux]
-# Which windowing backend Linux uses, and whether it talks to Wayland natively.
+# Which windowing backend Linux uses, and which display protocols it speaks.
 #
-# backend  "glfw" (default) or "rgfw". GLFW is what the CI matrix is tested
-#          against; RGFW is smaller and younger — and on Linux it is
-#          X11-ONLY, so it cannot be combined with wayland = true. The
-#          generator refuses that pair rather than letting the build pick one.
+# backend   "glfw" (default) or "rgfw". GLFW is what the CI matrix is tested
+#           against; RGFW is smaller and younger — and on Linux it is
+#           X11-ONLY, so it takes protocol = ["x11"] and nothing else. The
+#           generator refuses any other pair rather than letting the build
+#           pick one.
 #
-#          Neither key reaches the DRM targets: DRM talks to the kernel
-#          directly and has no windowing backend and no compositor at all.
-# wayland  false (default) builds GLFW against X11 only, so on a Wayland desktop
-#          the game runs through XWayland — an extra hop, and the reason
-#          fractional scaling and per-monitor DPI misbehave there.
+#           Neither key reaches the DRM targets: DRM talks to the kernel
+#           directly and has no windowing backend and no compositor at all.
+# protocol  The display protocols the binary carries: "x11", "wayland", or
+#           both. GLFW builds each one named into the binary and picks at
+#           startup -- a Wayland session gets Wayland, an X11 session X11.
 #
-#          true builds BOTH backends into the binary and lets GLFW pick at
-#          startup: a Wayland session gets Wayland natively, an X11 session gets
-#          X11 natively, and neither is a fallback for the other. It needs
-#          libwayland-dev, wayland-protocols and libxkbcommon-dev on the build
-#          machine.
+#           ["x11"] (default): X11 only. On a Wayland desktop the game runs
+#           through XWayland -- an extra hop, and the reason fractional
+#           scaling and per-monitor DPI misbehave there. Needs the X11
+#           development packages (libx11-dev, libxrandr-dev, libxinerama-dev,
+#           libxcursor-dev, libxi-dev, libxext-dev).
 #
-#          Both, and not Wayland alone: a Wayland-only binary does not start
-#          on an X11 session at all, and the machine that runs the game is not
-#          the one that built it, so that is not a choice to make at build time.
+#           ["x11", "wayland"]: both, natively. Also needs libwayland-dev
+#           and libxkbcommon-dev.
 #
-#          Off by default because raylib 6.0's Wayland path is the less
-#          travelled one.
+#           ["wayland"]: Wayland alone, and no X11 package is needed to
+#           build it. Such a binary does not start on an X11 session at all,
+#           and the machine that runs the game is not the one that built it.
 #
-#          One difference you WILL see, and it is Wayland's design and not a
-#          bug: there is no window position. GetWindowPosition() and
-#          SetWindowPosition() do not work, and GLFW logs a warning the first
-#          time something asks. A game that remembers where its window was
-#          cannot do that on Wayland, natively or otherwise.
+#           A protocol named here whose packages this machine lacks is left
+#           out of the build with a warning that says what the binary loses;
+#           with none of them left the build stops and names the packages.
+#           RMP_REQUIRE_PROTOCOLS=1 (CI sets it) makes a missing one an error.
+#
+#           One difference you WILL see on Wayland, and it is Wayland's
+#           design and not a bug: there is no window position.
+#           GetWindowPosition() and SetWindowPosition() do not work, and GLFW
+#           logs a warning the first time something asks. A game that
+#           remembers where its window was cannot do that on Wayland.
 backend = "glfw"
-wayland = false
+protocol = ["x11"]
 
 # glibc  The OLDEST glibc the shipped binary is allowed to need, or "" to build
 #        against whatever the build machine has.
@@ -399,11 +405,21 @@ disabled_modules = []
 # `debug` preset -- and the software-render check CI runs on every push (the
 # lint job, the BSD and macOS jobs), which is a Debug build too. The release
 # and web builds a player gets never read this section.
-# clang | gcc | mingw | msvc | default
+# clang | clang-cl | gcc | mingw | msvc | default
 #
-# mingw looks for x86_64-w64-mingw32-gcc before plain `gcc`, which is what makes
-# it work from MSYS2. Plain "gcc" on Windows is how you pick up a stray compiler
-# from a Git-for-Windows shell and end up with a build that asks for X11.
+# Windows, natively -- in cmd.exe, PowerShell or MSYS2's shell, no WSL needed:
+#   msvc      Visual Studio's cl, in its "x64 Native Tools Command Prompt".
+#   clang-cl  clang with cl's command line and Microsoft's libraries: Visual
+#             Studio's own ("C++ Clang tools for Windows", found under
+#             VCINSTALLDIR even off PATH) or LLVM's, in the same prompt.
+#   clang     clang++'s GNU command line for Microsoft's libraries -- what
+#             LLVM's installer puts on PATH.
+#   mingw     MinGW-w64's gcc: looks for x86_64-w64-mingw32-gcc before plain
+#             `gcc`, which is what makes it work from MSYS2. Plain "gcc" on
+#             Windows is how you pick up a stray compiler from a Git-for-Windows
+#             shell and end up with a build that asks for X11.
+# Windows from Linux is `rmp build windows` (MinGW-w64) or
+# `rmp build windows clang-cl`, whatever this says.
 compiler = "clang"
 # What compiles the C: raylib, GLFW, RGFW, miniaudio, cJSON. same | tcc | auto
 #
@@ -680,6 +696,15 @@ on_push = true
 # comes. When the board fails, the cross build runs instead and ships.
 riscv64 = "rise"
 
+# Whether your GitLab account has GitLab's hosted macOS runners, which are paid
+# (Premium and Ultimate plans). true makes the GitLab pipeline build macos and
+# ios too; false leaves them out of it, because a job that asks for a runner the
+# plan does not have waits in the queue forever. GitHub's macOS runners are
+# free for a public repository, and ci.yml uses them whatever this says.
+# Nothing generates the GitLab pipeline yet (it is planned, like "gitlab" in
+# [deploy] destinations): until it does, true only says so.
+gitlab_paid_runners = false
+
 [deploy]
 # Ship a LICENSES.txt next to the binary, with the full notice of everything
 # vendored — raylib, Clay, rres and whatever comes later. Generated from the
@@ -695,6 +720,27 @@ riscv64 = "rise"
 licenses     = true
 credits_note = ""    # e.g. "the Credits scene, from the main menu"
 
+# Where `rmp deploy VERSION` sends the release -- every one named, in one run:
+#   "github"  push the tag; CI builds every target and publishes the release
+#   "local"   make here every package this machine can, into
+#             build/deploy/<tag>/ with a SHA256SUMS, and tag here
+#   "ssh"     make them here and copy them to [deploy.ssh] before tagging
+# ["local", "ssh"] makes the release here and puts it on your server, with no
+# CI at all; ["github", "ssh"] does that and lets CI build the rest too.
+# `rmp deploy VERSION --local` or `--ssh` is that one alone, for one run.
+# ("gitlab" is planned, and refused until it exists.)
+destinations = ["github"]
+
+# What "local" and "ssh" make here, each only when its target is in [targets]
+# and this machine has what it needs (it says what it skipped, and why):
+#   "machine"  this machine's own desktop target (linux-x64-glibc, macos,
+#              windows-x64, a BSD's...)
+#   "windows"  windows-x64 cross-built with MinGW-w64, from Linux, macOS or
+#              a BSD
+#   "web"      the web build, with an active emsdk
+#   "android"  the signed .aab and .apk, with the SDK and the upload key
+local_targets = ["machine", "windows", "web", "android"]
+
 [deploy.itch]
 # Leave empty to skip publishing. The API key is a GitHub secret
 # (BUTLER_API_KEY), never here.
@@ -708,3 +754,34 @@ game = ""
 # secret and a Blaze billing account. Empty = skip.
 project_id = ""
 device     = "model=MediumPhone.arm,version=33,locale=en,orientation=portrait"
+
+[deploy.ssh]
+# `rmp deploy VERSION --ssh`: build every package this machine can make, as
+# `rmp deploy VERSION --local` does, and copy them to a server of your own,
+# into <path>/<tag>/, with a SHA256SUMS file -- signed when
+# RMP_DEPLOY_SIGNING_KEY names an SSH key -- copied last. Empty host = off.
+#
+# Nothing secret goes here. The key that logs in is, in this order:
+# RMP_DEPLOY_SSH_KEY (the private key itself, or base64 of it: a CI secret,
+# written to a private temporary file for the run and deleted after it),
+# RMP_DEPLOY_SSH_KEY_FILE (a path), or your ssh-agent and ~/.ssh.
+#
+# host_key pins the server: its fingerprint, from
+#   ssh-keyscan -p PORT HOST | ssh-keygen -lf -
+# and a server that answers with another key is refused before anything is
+# sent. Empty, the server has to be in your known_hosts already; it is never
+# trusted on first sight.
+#
+# On the server, give the key one job and nothing else -- in the deploy
+# user's ~/.ssh/authorized_keys, for method = "rsync":
+#   command="rrsync -wo /srv/releases/my_game",restrict ssh-ed25519 AAAA...
+# so a stolen key can write into that folder and do nothing more: no shell,
+# no reading, no tunnels. path is then relative to that folder ("." for it).
+# For method = "sftp", a sftp-only account chrooted to the folder
+# (ForceCommand internal-sftp and ChrootDirectory in sshd_config).
+host     = ""        # releases.example.com
+user     = "deploy"
+port     = 22
+path     = ""        # /srv/releases/my_game, or "." under rrsync
+host_key = ""        # SHA256:... -- the server's fingerprint
+method   = "rsync"   # "rsync" (rrsync on the server) or "sftp"
