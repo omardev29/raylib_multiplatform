@@ -1330,6 +1330,30 @@ class WarningsZipTest(unittest.TestCase):
                 if "name: warnings-" in job_block(workflow, job):
                     self.assertIn((workflow.name, job), known)
 
+    def test_a_semicolon_in_the_text_survives(self):
+        """rmp_degraded() run by CMake: the pieces are joined as written, a ;
+        inside one included -- sanitize.cmake's message has three. Seen red
+        with the first version, which joined ARGN: the canary's clang job on
+        Windows said "...distributions ship on Windows with clang..." where
+        the sentence has "ship; on Windows"."""
+        if shutil.which("cmake") is None:
+            self.skipTest("cmake")
+        tree = self.root / "a-tree"
+        tree.mkdir()
+        shutil.copy(REPO / "cmake" / "degraded.cmake", self.root / "degraded.cmake")
+        script = self.root / "say.cmake"
+        script.write_text('include("${CMAKE_CURRENT_LIST_DIR}/degraded.cmake")\n'
+                          'set(_message "first; second\\n  third")\n'
+                          'rmp_degraded("sanitizer" "${_message}" "; and a piece")\n'
+                          'rmp_degraded("nothing")\n')
+        got = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True,
+                             cwd=tree)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn("first; second", got.stderr)
+        lines = (tree / "rmp-degraded.txt").read_text().splitlines()
+        self.assertEqual(lines, ["a-tree: sanitizer: first; second third; and a piece",
+                                 "a-tree: nothing: "])
+
     def test_the_build_says_what_it_left_out_through_rmp_degraded(self):
         # Each warning that is a degradation goes through rmp_degraded(), so it
         # is written down too; a message(WARNING) there would only be said.
