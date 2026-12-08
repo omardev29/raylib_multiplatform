@@ -378,7 +378,15 @@ here so that nobody "fixes" one back.
   `thirdparty/`, `raymob/` and `ios/` it gives completion, hover and
   declarations and reports nothing, runs no clang-tidy and indexes no source;
   the game's files are diagnosed as the compiler would, warnings as warnings.
-  `ClangdConfigTest` holds the line between the two.
+  `ClangdConfigTest` holds the line between the two. In the game's files the
+  include cleaner says nothing about the framework's headers and what they
+  carry (`IgnoreHeader`, `include/rmp/` and `thirdparty/`): a game gets raylib
+  through `rmp/<module>.h`, and was told its rmp include was unused and
+  raylib.h missing. `tests/game/` is in that database from the first build:
+  `game_test` is defined in every tree, out of `all` without `BUILD_TESTS`
+  (Omar, 2026-12-08). An error clangd shows "in included file" from a
+  framework header is the toolchain -- a clangd older than the compiler and
+  its STL, or a gcc it may not ask -- and TECHNICAL.md says which clangd.
 - **A map draws what the camera shows, and nothing is baked** (Omar,
   2026-10-31). `Scene` hands `Tilemap::draw(area)` its camera's view: LDtk's
   tiles through 16x16-cell chunks, a Tiled layer through its range of cells;

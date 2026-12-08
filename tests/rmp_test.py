@@ -2722,6 +2722,95 @@ class ClangdConfigTest(unittest.TestCase):
         self.assertIn("-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", self.TEXT)
         self.assertRegex(self.TEXT, r'Remove:\n(?:\s+(?:#.*|- .+)\n)*\s+- "-Werror"\n')
 
+    def ignored_headers(self):
+        """IgnoreHeader's regexes, as clangd uses them: a match at the end of
+        the header's path, its slashes forward."""
+        block = re.search(r"IgnoreHeader:\n((?:\s+- .+\n)+)", self.TEXT)
+        self.assertIsNotNone(block, ".clangd tells the include cleaner to ignore no header")
+        return [re.compile("(" + line.strip()[2:] + ")$") for line in block.group(1).splitlines()]
+
+    def ignored(self, path):
+        return any(p.search(path) for p in self.ignored_headers())
+
+    def test_the_include_cleaner_is_quiet_about_the_framework(self):
+        # Seen with clangd 18 and 22 on a game made by `rmp new`: a file that
+        # includes rmp/object.h for DrawCircleV() alone was told "Included
+        # header object.h is not used directly", and with MissingIncludes on,
+        # "No header providing Vector2 is directly included" on every raylib
+        # call -- and raylib.h is a header a game never includes.
+        fragment = self.TEXT.split("\n---\n")[0]
+        self.assertIn("IgnoreHeader:", fragment, "the game's files are the first fragment's")
+        for path in ("/home/me/game/include/rmp/object.h", "C:/game/include/rmp/ui.h",
+                     "/g/include/rmp/generated/config.h", "/g/thirdparty/raylib/src/raylib.h",
+                     "/g/thirdparty/raylib/src/raymath.h", "/g/thirdparty/raylib-cpp/Vector2.hpp"):
+            with self.subTest(path=path):
+                self.assertTrue(self.ignored(path))
+
+    def test_the_include_cleaner_still_reads_the_games_headers(self):
+        for path in ("/home/me/game/include/player.h", "/g/src/scenes/main_menu.h",
+                     "/g/src/objects/rmp/x.h", "/g/include/rmpx/x.h", "/usr/include/c++/13/vector",
+                     "/g/tests/game/helpers.h", "/g/my_thirdparty/x.h"):
+            with self.subTest(path=path):
+                self.assertFalse(self.ignored(path))
+
+    def test_every_ignored_header_pattern_names_a_tracked_header(self):
+        headers = ["/x/" + f for f in rmp_tracked_files()
+                   if f.endswith((".h", ".hpp")) and not f.startswith("tests/")]
+        for pattern in self.ignored_headers():
+            with self.subTest(pattern=pattern.pattern):
+                self.assertTrue(any(pattern.search(h) for h in headers),
+                                f"{pattern.pattern} matches no header the repository tracks")
+
+    def test_the_games_tests_are_in_the_database_without_build_tests(self):
+        """cmake/game_tests.cmake defines game_test in a tree configured
+        without BUILD_TESTS, out of `all`: tests/game/*.cpp are in
+        compile_commands.json from the first `rmp build`, so clangd reads them
+        with doctest's include path ("'doctest.h' file not found" until the
+        first `rmp test`, seen with clangd 18 and 22), and nothing builds them
+        unless asked. Seen red with the target under `if(BUILD_TESTS ...)`."""
+        if shutil.which("cmake") is None or shutil.which("ninja") is None:
+            if IN_BUILD_IMAGE:
+                self.fail("the build image has cmake and ninja; this cannot skip there")
+            self.skipTest("cmake or ninja is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            for name, text in (("tests/game/menu_test.cpp", "int menu_test;\n"),
+                               ("src/main.cpp", "int main() { return 0; }\n"),
+                               ("src/scenes/menu.cpp", "int menu;\n"),
+                               ("src/rmp/app/app.cpp", "int app;\n"),
+                               ("thirdparty/doctest/doctest.h", "\n")):
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text(text)
+            shutil.copy(REPO / "cmake" / "game_tests.cmake", src / "game_tests.cmake")
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\nproject(probe CXX)\n"
+                "option(BUILD_TESTS \"\" OFF)\nadd_library(rmp INTERFACE)\n"
+                "function(rmp_apply_compile_flags t)\nendfunction()\n"
+                "function(rmp_apply_warnings t)\nendfunction()\n"
+                "include(game_tests.cmake)\n")
+            for tests, in_all in (("OFF", False), ("ON", True)):
+                with self.subTest(BUILD_TESTS=tests):
+                    build = Path(tmp) / f"build-{tests}"
+                    got = subprocess.run(["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
+                                          f"-DBUILD_TESTS={tests}",
+                                          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+                                         capture_output=True, text=True)
+                    self.assertEqual(got.returncode, 0, got.stderr)
+                    # No target at all, and CMake writes no database.
+                    db = build / "compile_commands.json"
+                    files = {Path(e["file"]).as_posix()
+                             for e in (json.loads(db.read_text()) if db.is_file() else [])}
+                    self.assertTrue(any(f.endswith("tests/game/menu_test.cpp") for f in files),
+                                    sorted(files))
+                    self.assertFalse(any(f.endswith("src/main.cpp") for f in files),
+                                     "game_test compiled the game's main()")
+                    # What building `all` runs, without running it (`-n` stops
+                    # at the re-check of CONFIGURE_DEPENDS's globs).
+                    plan = subprocess.run(["ninja", "-C", str(build), "-t", "commands", "all"],
+                                          capture_output=True, text=True)
+                    self.assertEqual(plan.returncode, 0, plan.stderr)
+                    self.assertEqual("menu_test.cpp" in plan.stdout, in_all, plan.stdout)
+
     def test_no_script_rewrites_it(self):
         # The Android database and the scripts that pointed clangd at it are
         # gone: one .clangd, the desktop build's.
