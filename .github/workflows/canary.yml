@@ -466,9 +466,12 @@ jobs:
             if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
           }
           $game = Join-Path $env:RUNNER_TEMP "future_game"
+          # rmp.ps1 is a script, not a native command: its status is read by hand.
           & ./rmp.ps1 new $game
+          if ($LASTEXITCODE -ne 0) { throw "rmp new exited $LASTEXITCODE" }
           Set-Location $game
           & ./rmp.ps1 build
+          if ($LASTEXITCODE -ne 0) { throw "the game's rmp build exited $LASTEXITCODE" }
 
   # The newest macOS runner and the newest Xcode on it, with Apple's clang and
   # with Homebrew's newest LLVM.
