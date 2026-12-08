@@ -301,6 +301,49 @@ Android NDK and no Xcode are needed; the code for other platforms sits behind `#
   not index their sources: they are built and checked by the framework's own CI.
 - A Visual Studio newer than the clangd that reads it, a gcc or MinGW flag clang does not know:
   neither is an error in the editor.
+- **The include cleaner says nothing about the framework's headers** in the game's files
+  (`Diagnostics: Includes: IgnoreHeader`, for `include/rmp/` and `thirdparty/`). A game gets
+  raylib through `rmp/<module>.h` and never includes `raylib.h`, so without it a file that
+  includes `rmp/object.h` for `DrawCircleV()` alone was told `Included header object.h is not used
+  directly`, and with `MissingIncludes` on, `No header providing "Vector2" is directly included`
+  on every raylib call. The game's own headers and the standard library's are still checked.
+- **`tests/game/` is in the database from the first `rmp build`**: `cmake/game_tests.cmake`
+  defines `game_test` in every tree, out of `all` unless `BUILD_TESTS` is on, so nothing builds
+  it until `rmp test`, and clangd reads the tests with doctest's include path.
+
+clangd reports an error of a header it reads for one of the game's files on the line of the game's
+file that includes it, `In included file: ...`, and nothing in `.clangd` can say where a header
+lives: the settings of a fragment are those of the file that is open. The framework's headers have
+no error with the flags of the build, so one there is the toolchain, and the fix is the clangd the
+editor runs:
+
+- **clangd at least as new as the compiler.** Visual Studio's STL refuses any clang older than its
+  own (`STL1000`); `.clangd` defines the macro that lets it through, and an older clangd then trips
+  on what that STL uses from its own clang. With Visual Studio's clang, run Visual Studio's clangd,
+  the one beside it:
+
+  ```powershell
+  & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -find "VC\Tools\Llvm\x64\bin\clangd.exe"
+  ```
+
+  In VS Code that path is `clangd.path`; in LazyVim, a file in `lua/plugins/`:
+
+  ```lua
+  return {
+    "neovim/nvim-lspconfig",
+    opts = { servers = { clangd = { cmd = {
+      "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/clangd.exe",
+      "--background-index", "--clang-tidy", "--header-insertion=iwyu",
+    } } } },
+  }
+  ```
+
+  with the path `vswhere` printed, and `mason = false` beside `cmd` if Mason installed a clangd of
+  its own.
+- **A gcc that clangd may ask.** With gcc or MinGW in the database, clangd takes its own default
+  target and include paths -- on Windows, Visual Studio's -- unless it may run the compiler to ask:
+  `--query-driver=` with a glob that matches the compiler `compile_commands.json` names, such as
+  `--query-driver=C:/msys64/ucrt64/bin/*` or `--query-driver=/usr/bin/*`.
 
 ## Compile-time definitions
 

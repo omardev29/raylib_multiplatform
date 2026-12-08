@@ -15,10 +15,17 @@
 # nothing else. app.cpp comes in because a scene calls rmp::app::quit(), and
 # it asks for the symbol RMP_GAME emits (the guard in src/rmp/app/app.cpp); this
 # program's entry point is doctest's main(), so the same file answers it.
-if(BUILD_TESTS AND TARGET rmp)
+#
+# The target exists in every tree that has the `rmp` library, BUILD_TESTS or
+# not, and without BUILD_TESTS it is out of `all`: nothing builds it unless
+# asked by name. That puts tests/game/*.cpp in compile_commands.json from the
+# first `rmp build`, so clangd reads them with doctest's include path instead
+# of guessing a command from src/ and saying "'doctest.h' file not found" in
+# the game's own tests until the first `rmp test`.
+if(TARGET rmp)
   file(GLOB _rmp_game_tests CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/game/*.cpp")
 endif()
-if(BUILD_TESTS AND TARGET rmp AND _rmp_game_tests)
+if(TARGET rmp AND _rmp_game_tests)
   file(GLOB_RECURSE _rmp_game_test_sources CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
@@ -37,7 +44,12 @@ if(BUILD_TESTS AND TARGET rmp AND _rmp_game_tests)
 // above.
 extern \"C\" void rmp_entry_point_is_declared_exactly_once() {}
 ")
-  add_executable(game_test ${_rmp_game_tests} ${_rmp_game_test_sources}
+  if(BUILD_TESTS)
+    set(_rmp_game_test_all "")
+  else()
+    set(_rmp_game_test_all EXCLUDE_FROM_ALL)
+  endif()
+  add_executable(game_test ${_rmp_game_test_all} ${_rmp_game_tests} ${_rmp_game_test_sources}
     "${CMAKE_BINARY_DIR}/game_test_main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rmp/app/app.cpp")
   set_property(TARGET game_test PROPERTY CXX_STANDARD 20)
