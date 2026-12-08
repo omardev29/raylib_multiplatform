@@ -203,7 +203,6 @@ Notes for whoever maintains the framework: how the build, the resource pack, the
 ├── .github/
 │   ├── workflows/ci.yml      # orchestrator: triggers, pins, job graph
 │   ├── workflows/canary.yml  # weekly build against floating versions
-│   ├── workflows/autofix.yml # agent dispatched onto the runner that broke
 │   ├── workflows/deep.yml    # nightly fuzzing and random-seed properties, weekly mutation
 │   ├── workflows/_*.yml      # one reusable workflow per platform group
 │   ├── known-breakage.md     # canary failures we have seen and chosen not to chase
@@ -1296,29 +1295,18 @@ from `latest` to `quarterly` (edit `/usr/local/etc/pkg/repos/` inside the VM ste
 four times a year instead of continuously — it is not pinning, just a slower drift, so it is
 left off by default rather than pretending otherwise.
 
-### The canary, and the thing that fixes itself
+### The canary
 
 Everything above is pinned, which stops the world from breaking your build — and also stops you
 from finding out that the world moved. A green pipeline in six months means nothing if it is green
 against Xcode 26.6 while everyone else is on 28.
 
-> **One repository setting has to be on, or the agent cannot finish.**
-> *Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and
-> approve pull requests."* It is off by default, and while it is off `GITHUB_TOKEN` is refused the
-> `createPullRequest` GraphQL mutation no matter what `permissions:` the workflow asks for. The
-> push succeeds and the PR does not, so the agent does all the work and leaves a branch nobody is
-> looking at. Measured with a probe job holding exactly the permissions `autofix.yml` grants:
-> `pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull
-> requests`. The *Did the agent produce anything?* step now names this specifically when it sees a
-> branch with no PR behind it.
-
 > This is **upstream infrastructure, not something a game built on this runs.** Every job in
-> `canary.yml` and `autofix.yml` is guarded by
+> `canary.yml` is guarded by
 > `if: github.repository == 'omardev29/raylib_multiplatform'`. A repository created from this
 > template is a real copy, not a fork, so its cron *would* fire — the guard makes every job skip
-> immediately. Nobody's private game repo ends up with a weekly build it did not ask for, or an
-> agent opening PRs against it. If you fork this to maintain your own, change that string
-> in both files; otherwise leave it alone.
+> immediately. Nobody's private game repo ends up with a weekly build it did not ask for. If you
+> fork this to maintain your own, change that string; otherwise leave it alone.
 
 **`canary.yml`** runs `0 4 * * 1` (Mondays) and on dispatch. It calls **the same reusable
 workflows** as `ci.yml` — not copies, which would drift — with the pins deliberately unset:
@@ -1368,43 +1356,15 @@ an Apple report leads with a Windows Mesa version. Findings are keyed and record
 `.github/known-breakage.md`; a key already in the ledger with an unchanged signature comes back
 `known: true` and does not raise the alarm twice.
 
-**`autofix.yml`** triggers on `workflow_run: [canary] completed` with `conclusion == 'failure'`,
-plus `workflow_dispatch` with a `run_id` (a `workflow_run` workflow always runs from the default
-branch, so without the manual input there is no way to test a change before merging it). It reads
-the triage artifact and builds a matrix of one job per broken family, deduplicated — Apple failing
-on both macOS and iOS is one problem, not two.
-
-The important part: `runs-on: ${{ matrix.runner }}`. **The agent runs on the platform that broke.**
-A job has exactly one `runs-on`, so a single job could not repair an Apple and a Linux regression in
-the same run; the matrix gives each family its own runner. On Apple that means a real `macos-26`
-session (macOS runners have no Docker); on Linux/Web/Android it is `ubuntu-24.04` driving the pinned
-image through `docker run` (the action cannot run *inside* the image — it has no node); BSD is
-semi-blind, so the agent proposes and the PR validates.
-
-It uses `anthropics/claude-code-action` pinned by SHA, and **skips cleanly when no
-`CLAUDE_CODE_OAUTH_TOKEN`/`ANTHROPIC_API_KEY` is configured** — the `secrets` context is not
-available in a job-level `if:`, so the check is a step-level `HAS_KEY` env comparison.
-
-Guardrails, in order of how much they matter:
-
-1. `GITHUB_TOKEN` **cannot write to `.github/workflows/`**. This started as the obstacle that made
-   the whole idea look unworkable (every floating pin lived in workflow YAML, so the agent's PR
-   would have been empty) and became the design: the pins moved into
-   `thirdparty/FROZEN_VERSIONS.md`, and the agent now *cannot* rewrite the CI even if it decides it
-   should.
-2. `tools/versions_check.sh` runs in the same PR. Bump the NDK in one place and not the other and
-   the agent's own PR goes red.
-3. `permissions: {contents: write, pull-requests: write, actions: read}`, branch `autofix/<key>`,
-   **draft** PR, deduplicated against an open PR with the same key.
-4. The prompt is scoped to one family, its reusable, and `FROZEN_VERSIONS.md` — explicitly not
-   `ci.yml`, the release path, or anything to do with signing.
-
 `source` on a delta entry is `measured` when the runner really reported that version, and
 `requested` when the job died before it could — a bad Xcode pin fails at *Select Xcode*, before
 anything echoes what it resolved to, and a report with no delta at all would be useless. The
 distinction used to be a comment in `canary_triage.py` and nothing more, so a value nobody observed
-arrived looking like a measurement. The autofix agent worked that out for itself by reading the
-script, which is turns it should not have needed and a trap a less careful reader would fall into.
+arrived looking like a measurement -- a trap for whoever reads the report to decide what moved.
+
+Nothing repairs a red canary by itself (Omar, 2026-12-08: the agent that opened a pull request
+from the canary's report was retired). The report and the delta are for the person, or the
+session, that reads them and decides.
 
 ### Tests
 

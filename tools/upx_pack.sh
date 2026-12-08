@@ -29,6 +29,17 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="${1:?usage: upx_pack.sh <target> <binary>}"
 BINARY="${2:?usage: upx_pack.sh <target> <binary>}"
 
+# A target [upx] enabled names that ships unpacked is a degradation, and it is
+# written down as well as said: one line in build/warnings/upx-<target>.txt,
+# which CI uploads with the trees' rmp-degraded.txt for the warnings zip
+# (cmake/degraded.cmake says what goes there). A pack that works leaves none.
+DEGRADED="build/warnings/upx-$TARGET.txt"
+rm -f "$DEGRADED"
+degraded() {
+  mkdir -p build/warnings
+  printf 'package: UPX: %s\n' "$1" > "$DEGRADED"
+}
+
 WANTED=$(python3 tools/configure.py --print-upx)
 if ! printf '%s' "$WANTED" | grep -q "\"$TARGET\""; then
   echo "  upx: $TARGET is not in [upx] enabled — leaving the binary alone"
@@ -51,6 +62,7 @@ SIZE=$(wc -c < "$BINARY")
 if [ "$SIZE" -gt "$CAP" ]; then
   echo "  upx: $TARGET is $((SIZE / 1048576)) MB, over the $((CAP / 1048576)) MB"\
        "[upx] max_size_mb — leaving the binary alone"
+  degraded "$TARGET ships unpacked: $((SIZE / 1048576)) MB is over [upx] max_size_mb ($((CAP / 1048576)) MB)."
   exit 0
 fi
 
@@ -60,7 +72,9 @@ VERSION=$(awk '/^upx /{print $2}' thirdparty/FROZEN_VERSIONS.md)
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
-  *) echo "  upx: no published build for $(uname -m) — leaving the binary alone"; exit 0 ;;
+  *) echo "  upx: no published build for $(uname -m) — leaving the binary alone"
+     degraded "$TARGET ships unpacked: UPX publishes no build for $(uname -m), where it was packed."
+     exit 0 ;;
 esac
 SHA=$(awk -v k="upx_sha256_${ARCH}" '$1==k{print $2}' thirdparty/FROZEN_VERSIONS.md)
 [ -n "$SHA" ] || { echo "FAIL: no upx_sha256_${ARCH} in thirdparty/FROZEN_VERSIONS.md"; exit 1; }
@@ -100,6 +114,7 @@ unpacked() {
   echo "  WARNING: upx: $TARGET ships UNPACKED -- the same game, $(( $(wc -c < "$BINARY") / 1024 )) KB"\
        "instead of about a third of that. Install upx $VERSION, or take $TARGET out of"\
        "[upx] enabled to say so."
+  degraded "$TARGET ships unpacked: $1. Install upx $VERSION, or take $TARGET out of [upx] enabled."
   exit 0
 }
 if [ -z "${UPX:-}" ]; then

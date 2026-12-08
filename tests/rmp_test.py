@@ -2432,46 +2432,206 @@ def load_workflow(case, name: str) -> dict:
     return require_yaml(case).safe_load((WORKFLOWS / name).read_text())
 
 
+def load_script(path: Path):
+    """A script that is not a package's module, loaded as one."""
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def cfg_module():
+    """tools/configure.py, for the sets of values it accepts."""
+    return load_script(REPO / "tools" / "configure.py")
+
+
 class FutureCanaryTest(unittest.TestCase):
-    """canary.yml's `future` job (Omar, 2026-12-08): the framework built each
-    week with what the newest distributions ship -- their compilers, the
-    newest CMake, the newest Python with every deprecation an error -- behind
-    the canary's own guard, so it never runs in a game's repository."""
+    """canary.yml's future jobs (Omar, 2026-12-08): the framework built each
+    week with the newest toolchains -- the newest distributions' compilers,
+    the newest Windows and macOS runners with Visual Studio, LLVM, MSYS2 and
+    Xcode, the newest emsdk, the newest CMake, the newest Python with every
+    deprecation an error -- in the configurations a developer may write, the
+    edges included, behind the canary's own guard, so they never run in a
+    game's repository."""
+
+    JOBS = ("future", "future-windows", "future-macos", "future-web")
 
     def setUp(self):
         self.canary = load_workflow(self, "canary.yml")
         self.job = self.canary["jobs"]["future"]
         self.script = "\n".join(s.get("run", "") for s in self.job["steps"])
 
-    def test_it_runs_behind_the_guard(self):
-        self.assertEqual(self.job["needs"], "config")
+    def entries(self, job: str) -> list[dict]:
+        return self.canary["jobs"][job]["strategy"]["matrix"]["include"]
+
+    def settings(self, job: str) -> list[dict[str, str]]:
+        """Each entry's configuration, {"section.key": "VALUE"}."""
+        return [dict(item.split("=", 1) for item in str(e["toml"]).split())
+                for e in self.entries(job)]
+
+    def test_they_run_behind_the_guard(self):
         self.assertEqual(self.canary["jobs"]["config"]["if"],
                          "github.repository == 'omardev29/raylib_multiplatform'")
+        for job in self.JOBS:
+            with self.subTest(job=job):
+                self.assertEqual(self.canary["jobs"][job]["needs"], "config")
 
     def test_every_distribution_has_its_packages_and_both_protocols(self):
         install = self.job["steps"][0]["run"]
-        for entry in self.job["strategy"]["matrix"]["include"]:
+        for entry in self.entries("future"):
             with self.subTest(distro=entry["distro"]):
                 pattern = entry["distro"].split("-")[0] + ("-*)" if "-" in entry["distro"] else ")")
                 self.assertIn(pattern, install)
         for package in ("wayland", "xkbcommon", "libx", "clang"):
             self.assertGreaterEqual(install.lower().count(package), 3, package)
         self.assertEqual(self.job["env"]["RMP_REQUIRE_PROTOCOLS"], "1")
-        self.assertIn('protocol = ["x11", "wayland"]', self.script)
+        for entry in self.entries("future"):
+            if entry["name"] == entry["distro"]:
+                with self.subTest(distro=entry["distro"]):
+                    self.assertEqual(entry["toml"], 'linux.protocol=["x11","wayland"]')
+
+    def test_the_linux_edges(self):
+        seen: dict[str, set[str]] = {}
+        for settings in self.settings("future"):
+            for key, value in settings.items():
+                seen.setdefault(key, set()).add(json.loads(value) if not value.startswith("[")
+                                                else value)
+        self.assertIn('["wayland"]', seen["linux.protocol"])
+        self.assertEqual(seen["linux.backend"] | {"glfw"}, cfg_module().LINUX_BACKENDS)
+        self.assertEqual(seen["dev.linker"], {"mold", "lld"})
+        self.assertEqual(seen["dev.compiler"], {"gcc", "clang"})
+        self.assertIn("tcc", seen["dev.c_compiler"])
+        install = self.job["steps"][0]["run"]
+        self.assertIn("mold tcc", install)
+
+    def test_windows_has_every_compiler_and_every_backend(self):
+        job = self.canary["jobs"]["future-windows"]
+        self.assertEqual(job["runs-on"], "windows-latest")
+        settings = self.settings("future-windows")
+        compilers = {json.loads(s["dev.compiler"]) for s in settings}
+        self.assertEqual(compilers, {"msvc", "clang-cl", "clang", "mingw"})
+        self.assertEqual({json.loads(s["windows.backend"]) for s in settings},
+                         cfg_module().WINDOWS_BACKENDS)
+        for entry, s in zip(self.entries("future-windows"), settings):
+            self.assertEqual(entry["compiler"], json.loads(s["dev.compiler"]))
+        # msvc has no UBSan, and configure.py refuses it: the entry asks for ASan.
+        msvc = next(s for s in settings if s["dev.compiler"] == '"msvc"')
+        self.assertEqual(msvc["dev.sanitize"], '["address"]')
+        script = "\n".join(s.get("run", "") for s in job["steps"])
+        for words in ("pip install --quiet --upgrade cmake ninja", "choco upgrade llvm",
+                      "vcvarsall.bat", "pacman -Syuu", "mingw-w64-ucrt-x86_64-gcc",
+                      "-W error::DeprecationWarning tools/configure.py",
+                      "python tools/rmp.py build", "python tools/rmp.py build release",
+                      "./rmp.ps1 new"):
+            with self.subTest(words=words):
+                self.assertIn(words, script)
+
+    def test_macos_has_the_newest_xcode_and_two_clangs(self):
+        job = self.canary["jobs"]["future-macos"]
+        self.assertEqual(job["runs-on"], "macos-latest")
+        script = "\n".join(s.get("run", "") for s in job["steps"])
+        self.assertIn("sort -V | tail -1", script)
+        self.assertIn("xcode-select -s", script)
+        self.assertEqual({e["llvm"] for e in self.entries("future-macos")}, {"", "brew"})
+        self.assertIn("./build/debug/game_test", script)
+
+    def test_the_web_has_the_newest_emsdk_and_every_backend(self):
+        job = self.canary["jobs"]["future-web"]
+        script = "\n".join(s.get("run", "") for s in job["steps"])
+        self.assertIn("emsdk\" install latest", script)
+        self.assertIn("tools/rmp.py web", script)
+        self.assertEqual({json.loads(s["web.backend"]) for s in self.settings("future-web")},
+                         cfg_module().WEB_BACKENDS)
 
     def test_what_it_holds_the_framework_to(self):
         for words in ("pip install --quiet cmake", "python3 -W error::DeprecationWarning "
                       "tools/configure.py", "python3 -W error::DeprecationWarning tools/rmp.py",
                       "cmake --preset debug", "./build/debug/game_test",
-                      "tools/rmp.py build release", "tools/rmp.py new"):
+                      "tools/rmp.py build release", "tools/rmp.py new",
+                      ".github/scripts/future_config.py"):
             with self.subTest(words=words):
                 self.assertIn(words, self.script)
         self.assertEqual(self.job["container"]["options"], "--init")
 
-    def test_triage_does_not_wait_for_it(self):
+    def test_every_configuration_is_one_the_toml_takes(self):
+        """Applied to a copy of the framework's .toml, each entry reads back and
+        passes configure.py: a configuration it refuses would test nothing."""
+        tool = load_script(REPO / ".github" / "scripts" / "future_config.py")
+        for job in self.JOBS:
+            for entry in self.entries(job):
+                with self.subTest(job=job, entry=entry["name"]), \
+                        tempfile.TemporaryDirectory() as tmp:
+                    toml = Path(tmp) / "raylib_multiplatform.toml"
+                    shutil.copy(REPO / "raylib_multiplatform.toml", toml)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(tool.main(["--toml", str(toml),
+                                                    *str(entry["toml"]).split()]), 0)
+                    # Read as the runner the job runs on reads it: [dev] compiler
+                    # = "msvc" is refused anywhere but Windows, and rightly.
+                    system = {"future-windows": "Windows", "future-macos": "Darwin"}.get(
+                        job, "Linux")
+                    got = subprocess.run(
+                        [sys.executable, "-c",
+                         "import platform, runpy, sys\n"
+                         f"platform.system = lambda: {system!r}\n"
+                         "sys.argv = ['configure.py', '--config', sys.argv[1], '--print-config']\n"
+                         "runpy.run_path('tools/configure.py', run_name='__main__')\n", str(toml)],
+                        capture_output=True, text=True, cwd=REPO)
+                    self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_triage_does_not_wait_for_them(self):
         """Advisory: a distribution's bad week must not hold the canary's
         triage of the pinned jobs."""
-        self.assertNotIn("future", self.canary["jobs"]["triage"]["needs"])
+        for job in self.JOBS:
+            self.assertNotIn(job, self.canary["jobs"]["triage"]["needs"])
+
+
+class FutureConfigTest(unittest.TestCase):
+    """.github/scripts/future_config.py: a key of the .toml set to a TOML
+    value, read back, or refused with the reason -- never a build of the
+    default passing for a configuration that did not take."""
+
+    TOML = ("[dev]\r\ncompiler = \"clang\"  # a comment\r\nlinker = \"auto\"\r\n\r\n"
+            "[linux]\r\nbackend = \"glfw\"\r\nprotocol = [\"x11\"]\r\n\r\n"
+            "[deploy.ssh]\r\nhost = \"\"\r\n")
+
+    def setUp(self):
+        self.tool = load_script(REPO / ".github" / "scripts" / "future_config.py")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.toml = Path(self._tmp.name) / "x.toml"
+        self.toml.write_bytes(self.TOML.encode())
+
+    def run_tool(self, *assignments):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = self.tool.main(["--toml", str(self.toml), *assignments])
+        return code, err.getvalue()
+
+    def test_it_sets_and_keeps_the_rest(self):
+        code, err = self.run_tool('dev.compiler="gcc"', 'linux.protocol=["x11","wayland"]',
+                                  'deploy.ssh.host="example.org"')
+        self.assertEqual(code, 0, err)
+        data = self.toml.read_bytes().decode()
+        self.assertIn('compiler = "gcc"\r\n', data)
+        self.assertIn('protocol = ["x11","wayland"]\r\n', data)
+        self.assertIn('host = "example.org"\r\n', data)
+        self.assertIn('linker = "auto"\r\n', data)
+        self.assertNotIn("\n\n\n", data.replace("\r", ""))
+
+    def test_what_it_refuses(self):
+        before = self.toml.read_bytes()
+        for args, said in ((['dev.nope="x"'], "[dev] has no nope"),
+                           (['nowhere.key="x"'], "there is no [nowhere]"),
+                           (["dev.compiler=gcc"], "the value is not TOML"),
+                           (["compiler=\"gcc\""], "is not section.key=VALUE"),
+                           (["dev.compiler="], "is not section.key=VALUE"),
+                           (['dev.compiler="gcc"', "dev.linker=["], "the value is not TOML")):
+            with self.subTest(args=args):
+                code, err = self.run_tool(*args)
+                self.assertEqual(code, 1)
+                self.assertIn(said, err)
+                self.assertEqual(self.toml.read_bytes(), before, "a refusal wrote the file")
 
 
 # The two spellings of "only in the framework's own repository". Exact, so
@@ -3589,7 +3749,7 @@ class NewTest(unittest.TestCase):
         have = self.git("ls-files")
         for forbidden in ("CLAUDE.md", ".claude/", "examples/", "TECHNICAL.md", ".clang-tidy",
                           "tests/configure_test.py", "tests/rmp_test.py", "tests/unit_test.cpp",
-                          "tests/fixtures", "canary.yml", "autofix.yml",
+                          "tests/fixtures", "canary.yml",
                           "tools/naming_check.sh",
                           # The deep test campaign is the framework's alone.
                           "tests/deep.cmake", "tests/fuzz/", "tests/property/",

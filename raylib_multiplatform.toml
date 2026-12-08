@@ -405,11 +405,21 @@ disabled_modules = []
 # `debug` preset -- and the software-render check CI runs on every push (the
 # lint job, the BSD and macOS jobs), which is a Debug build too. The release
 # and web builds a player gets never read this section.
-# clang | gcc | mingw | msvc | default
+# clang | clang-cl | gcc | mingw | msvc | default
 #
-# mingw looks for x86_64-w64-mingw32-gcc before plain `gcc`, which is what makes
-# it work from MSYS2. Plain "gcc" on Windows is how you pick up a stray compiler
-# from a Git-for-Windows shell and end up with a build that asks for X11.
+# Windows, natively -- in cmd.exe, PowerShell or MSYS2's shell, no WSL needed:
+#   msvc      Visual Studio's cl, in its "x64 Native Tools Command Prompt".
+#   clang-cl  clang with cl's command line and Microsoft's libraries: Visual
+#             Studio's own ("C++ Clang tools for Windows", found under
+#             VCINSTALLDIR even off PATH) or LLVM's, in the same prompt.
+#   clang     clang++'s GNU command line for Microsoft's libraries -- what
+#             LLVM's installer puts on PATH.
+#   mingw     MinGW-w64's gcc: looks for x86_64-w64-mingw32-gcc before plain
+#             `gcc`, which is what makes it work from MSYS2. Plain "gcc" on
+#             Windows is how you pick up a stray compiler from a Git-for-Windows
+#             shell and end up with a build that asks for X11.
+# Windows from Linux is `rmp build windows` (MinGW-w64) or
+# `rmp build windows clang-cl`, whatever this says.
 compiler = "clang"
 # What compiles the C: raylib, GLFW, RGFW, miniaudio, cJSON. same | tcc | auto
 #
@@ -685,6 +695,15 @@ on_push = true
 # repository; without it the job waits in GitHub's queue for a board that never
 # comes. When the board fails, the cross build runs instead and ships.
 riscv64 = "rise"
+
+# Whether your GitLab account has GitLab's hosted macOS runners, which are paid
+# (Premium and Ultimate plans). true makes the GitLab pipeline build macos and
+# ios too; false leaves them out of it, because a job that asks for a runner the
+# plan does not have waits in the queue forever. GitHub's macOS runners are
+# free for a public repository, and ci.yml uses them whatever this says.
+# Nothing generates the GitLab pipeline yet (it is planned, like "gitlab" in
+# [deploy] destinations): until it does, true only says so.
+gitlab_paid_runners = false
 
 [deploy]
 # Ship a LICENSES.txt next to the binary, with the full notice of everything

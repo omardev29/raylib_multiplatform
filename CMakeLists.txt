@@ -121,6 +121,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Generate compile_commands.json"
 
 project(${TEMPLATE_PROJECT_NAME})
 
+# What this tree gave up to get built: every degradation says so through
+# rmp_degraded(), which also writes it down for CI's warnings zip.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/degraded.cmake")
+
 # The compilers this build uses, exactly, in every configure's output -- so a
 # log, a CI job's included, always says which C and C++ compiler and which
 # linker made what it reports on.
@@ -345,7 +349,8 @@ if(PRODUCTION_BUILD AND NOT EMSCRIPTEN)
   check_ipo_supported(RESULT RMP_IPO_SUPPORTED OUTPUT _rmp_ipo_why LANGUAGES C CXX)
   if(NOT RMP_IPO_SUPPORTED)
     string(STRIP "${_rmp_ipo_why}" _rmp_ipo_why)
-    message(WARNING "This toolchain cannot do link-time optimisation, so the release is built "
+    rmp_degraded("link-time optimisation"
+      "This toolchain cannot do link-time optimisation, so the release is built "
       "without it: the same game in a larger and somewhat slower binary, which the size "
       "budget may notice.
 Why: ${_rmp_ipo_why}")
@@ -622,7 +627,7 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
         set(RMP_RELEASE_PIE_APPLIED ON)
         list(APPEND _said pie)
       else()
-        message(WARNING "RMP_RELEASE_PIE is on and this toolchain cannot link a PIE: ${_pie_why}")
+        rmp_degraded("PIE" "RMP_RELEASE_PIE is on and this toolchain cannot link a PIE: ${_pie_why}")
       endif()
     endif()
   endif()
@@ -633,7 +638,8 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
   message(STATUS "=== RELEASE HARDENING: ${_said} ===")
   if(_omitted)
     list(JOIN _omitted "\n" _omitted)
-    message(WARNING "This toolchain does not take every release hardening flag, so the release "
+    rmp_degraded("hardening"
+      "This toolchain does not take every release hardening flag, so the release "
       "is built without these -- the game is the same, and this is what it does not have:\n"
       "${_omitted}\nA newer compiler or linker puts them back.")
   endif()

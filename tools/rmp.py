@@ -102,6 +102,7 @@ BUILD_DIRS = {
     "mutation": "tools/mutation.sh: Mull's and mutmut's builds, copies and reports",
     "hypothesis": "tests/hypothesis_profiles.py's nightly profile: the examples Hypothesis keeps",
     "findings": "tools/finding.py: what a deep run found, before it is an issue",
+    "warnings": "tools/upx_pack.sh: a target it left unpacked, for CI's warnings zip",
 }
 
 # What `rmp clean` deletes: every build, and everything generated from the
@@ -2251,7 +2252,7 @@ INCLUDE = (
     ".github/workflows/_linux.yml", ".github/workflows/_release.yml",
     ".github/workflows/_web.yml", ".github/workflows/_windows.yml",
     "CMakeLists.txt", "CMakePresets.json", "THIRD_PARTY_LICENSES.md", TOML,
-    "branding/", "cmake/configure_hook.cmake", "cmake/find_python.cmake",
+    "branding/", "cmake/configure_hook.cmake", "cmake/degraded.cmake", "cmake/find_python.cmake",
     "cmake/game_resources.cmake", "cmake/game_tests.cmake", "cmake/linux_protocols.cmake",
     "cmake/sanitize.cmake",
     "cmake/sanitizer_hooks.c", "cmake/sanitize_ignore.txt", "cmake/tcc.cmake",
@@ -2265,7 +2266,8 @@ INCLUDE = (
     "tools/render_check.sh", "tools/shipped_check.sh", "tools/ship_resources.sh",
     "tools/versions_check.sh",
     "tools/dev_shell.sh",
-    "tools/android_release_check.py", "tools/binary_check.py", "tools/size_check.py",
+    "tools/android_release_check.py", "tools/binary_check.py", "tools/build_warnings.py",
+    "tools/size_check.py",
     "tools/rmp.py", "tools/text_tool.py", "tools/yarn_tool.py", "tools/ink_to_yarn.py", "tools/rmp_yarnc.cpp",
     "rmp", "rmp.ps1", "rmp.cmd",
 )
@@ -2289,7 +2291,7 @@ FRAMEWORK_ONLY = {
     ".github/known-breakage.md": "the framework's canary",
     ".github/img/": "the framework README's screenshots; a game gets its own README",
     ".github/scripts/": "the framework's canary scripts",
-    ".github/workflows/": "the framework's canary, autofix and web-backends workflows",
+    ".github/workflows/": "the framework's canary, deep and web-backends workflows",
     "examples/": "the framework's examples",
     "tests/": "the framework's tests",
     "tools/": "the framework's gates and generators",

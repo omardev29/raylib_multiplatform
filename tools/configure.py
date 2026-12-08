@@ -310,8 +310,8 @@ GROUPS: dict[str, list[str]] = {
 }
 
 # The BSD matrix legs, keyed by target id. The OS version is not here: it comes
-# from FROZEN_VERSIONS.md, so the weekly canary can float it and the autofix
-# agent can bump it (it cannot write files under .github/workflows).
+# from FROZEN_VERSIONS.md, so the weekly canary can float it and a bump is one
+# line in one file.
 BSD_LEGS: dict[str, dict[str, str]] = {
     "freebsd-x64":   {"os": "freebsd", "arch": "x86-64"},
     "freebsd-arm64": {"os": "freebsd", "arch": "arm64"},
@@ -556,7 +556,7 @@ DEFAULTS: dict = {
                        "method": "rsync"}},
     # Generates the push and pull_request triggers of .github/workflows/ci.yml:
     # sync_ci_triggers() below.
-    "ci": {"on_push": True, "riscv64": "rise"},
+    "ci": {"on_push": True, "riscv64": "rise", "gitlab_paid_runners": False},
 }
 
 EXAMPLE_IDS = {"com.example.raytest", "com.raylib.raymob"}
@@ -813,7 +813,9 @@ ADMOB_IDS = (
     ("rewarded_id", AdmobShape("/"), "ad unit id", ("the app id", "~")),
 )
 
-COMPILERS = {"clang", "gcc", "mingw", "msvc", "default"}
+COMPILERS = {"clang", "clang-cl", "gcc", "mingw", "msvc", "default"}
+# The Windows toolchains: for this machine's Debug builds, so only on Windows.
+WINDOWS_COMPILERS = ("mingw", "msvc", "clang-cl")
 # [dev] c_compiler: what compiles the C of a Debug build -- raylib, GLFW, RGFW,
 # miniaudio, cJSON. "same" is [dev] compiler's own C compiler; "tcc" is the
 # Tiny C Compiler, many times faster and optimising nothing (x86-64 Linux);
@@ -1365,7 +1367,7 @@ def validate_dev_toolchain(cfg: dict) -> None:
             "tcc writes ELF objects, which the linkers of Windows and macOS do not read.\n"
             "Use \"same\" (the C compiler of [dev] compiler), or \"auto\", which takes tcc "
             "where it can and the same one elsewhere.")
-    if cfg["dev"]["c_compiler"] == "tcc" and cfg["dev"]["compiler"] in ("mingw", "msvc"):
+    if cfg["dev"]["c_compiler"] == "tcc" and cfg["dev"]["compiler"] in WINDOWS_COMPILERS:
         raise ConfigError(
             f"[dev] c_compiler = \"tcc\" with [dev] compiler = {cfg['dev']['compiler']!r}: "
             "tcc writes ELF objects, and a Windows toolchain links COFF.\n"
@@ -1379,14 +1381,15 @@ def validate_dev_toolchain(cfg: dict) -> None:
     # CMake already refuses this, and that refusal stays as the backstop. It is
     # ALSO here because a configuration mistake is not allowed to cost a
     # configure step: by the time CMake speaks, raylib is already being detected.
-    if cfg["dev"]["compiler"] in ("mingw", "msvc") and not on_windows():
+    if cfg["dev"]["compiler"] in WINDOWS_COMPILERS and not on_windows():
         raise ConfigError(
             f"[dev] compiler = {cfg['dev']['compiler']!r} is a Windows toolchain, and this "
             f"is {platform.system()}.\n"
             "It is for this machine's Debug builds, and release builds never read it — so it "
             "can only mean this machine.\n"
             "Use \"clang\", \"gcc\" or \"default\" here. Cross-compiling for Windows is what "
-            "the windows-x64 target does, from [targets].")
+            "the windows-x64 target does, from [targets], and `rmp build windows clang-cl` "
+            "from Linux.")
 
     # mold links ELF and nothing else. Its own --help says so:
     #
@@ -1638,7 +1641,7 @@ RISCV64_RUNNERS = ("rise", "cloud-v", "cross")
 
 
 def validate_ci(cfg: dict) -> None:
-    """[ci] on_push and [ci] riscv64."""
+    """[ci] on_push, [ci] riscv64 and [ci] gitlab_paid_runners."""
     # [ci] on_push writes the triggers of ci.yml (sync_ci_triggers), and a
     # string there would be truthy: "false" would keep every push running.
     if not isinstance(cfg["ci"]["on_push"], bool):
@@ -1665,6 +1668,24 @@ def validate_ci(cfg: dict) -> None:
             "under QEMU when its board fails. \"cross\" builds it only the cross way, on "
             "GitHub's own amd64 runners.",
             ("ci", "riscv64"))
+    # [ci] gitlab_paid_runners: whether the GitLab pipeline, when it is
+    # generated from this file, also has the macOS and iOS jobs. GitLab's macOS
+    # runners are hosted and paid (Premium and Ultimate) and a pipeline that asks
+    # for one on a plan without them waits forever, so they are asked for only
+    # when this says the account has them. Nothing generates the GitLab pipeline
+    # yet ("gitlab" in [deploy] destinations is refused until it does), so true
+    # is accepted and said to do nothing today.
+    paid = cfg["ci"]["gitlab_paid_runners"]
+    if not isinstance(paid, bool):
+        raise ConfigError(
+            f"[ci] gitlab_paid_runners = {paid!r} is a switch: true or false.\n"
+            "true says this GitLab account has GitLab's paid macOS runners, so the GitLab "
+            "pipeline also builds macos and ios; false leaves those two to GitHub's free ones.",
+            ("ci", "gitlab_paid_runners"))
+    if paid:
+        warn("[ci] gitlab_paid_runners = true does nothing yet: no GitLab pipeline is "
+             "generated today, and CI runs on GitHub. When it is, its macos and ios jobs "
+             "will run on GitLab's paid macOS runners.")
 
 
 def validate_input(cfg: dict) -> None:
@@ -2251,6 +2272,7 @@ def gen_dev_toolchain(cfg: dict) -> None:
             "mingw": (["x86_64-w64-mingw32-gcc", "gcc"],
                       ["x86_64-w64-mingw32-g++", "g++"]),
             "msvc":  (["cl"], ["cl"]),
+            "clang-cl": (["clang-cl"], ["clang-cl"]),
         }[compiler]
         cc, cxx = " ".join(names[0]), " ".join(names[1])
         # mingw and msvc are Windows toolchains, and asking for them anywhere
@@ -2258,7 +2280,7 @@ def gen_dev_toolchain(cfg: dict) -> None:
         # the mingw cross-compiler installed would otherwise find
         # x86_64-w64-mingw32-gcc and quietly start producing .exe files from a
         # native build.
-        if compiler in ("mingw", "msvc"):
+        if compiler in WINDOWS_COMPILERS:
             # MSYS and CYGWIN as well as WIN32, and that is not belt-and-braces:
             # in MSYS2's MSYS environment CMake targets the POSIX layer and sets
             # MSYS and UNIX, NOT WIN32. So this fired on an actual Windows
@@ -2269,9 +2291,19 @@ def gen_dev_toolchain(cfg: dict) -> None:
                     f'  message(FATAL_ERROR "[dev] compiler = {compiler} only makes sense on '
                     f'Windows. On this platform use clang, gcc or default.")',
                     "endif()"]
+        hint = ""
+        if compiler == "clang-cl":
+            # Visual Studio's own clang-cl, from "C++ Clang tools for Windows",
+            # sits under VCINSTALLDIR, where the x64 prompt does not put it on
+            # PATH; LLVM's, installed on its own, is on PATH. Visual Studio's
+            # first: it is the clang its STL is made for (STL1000 refuses an
+            # older one). Windows' headers and libraries come from that prompt.
+            dev += ['file(TO_CMAKE_PATH "$ENV{VCINSTALLDIR}" _TPL_VC)']
+            # HINTS, not PATHS: HINTS are searched before PATH, PATHS after it.
+            hint = ' HINTS "${_TPL_VC}/Tools/Llvm/x64/bin"'
         dev += [
-            f"find_program(_TPL_CC  NAMES {cc})",
-            f"find_program(_TPL_CXX NAMES {cxx})",
+            f"find_program(_TPL_CC  NAMES {cc}{hint})",
+            f"find_program(_TPL_CXX NAMES {cxx}{hint})",
             "if(_TPL_CC AND _TPL_CXX)",
             '  set(CMAKE_C_COMPILER   "${_TPL_CC}"  CACHE FILEPATH "" FORCE)',
             '  set(CMAKE_CXX_COMPILER "${_TPL_CXX}" CACHE FILEPATH "" FORCE)',

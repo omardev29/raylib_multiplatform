@@ -39,6 +39,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -831,7 +832,7 @@ class ConfigureValidateTest(unittest.TestCase):
         original = cfgmod.platform.system
         cfgmod.platform.system = lambda: "Windows"
         try:
-            for good in ("clang", "gcc", "mingw", "msvc", "default"):
+            for good in ("clang", "clang-cl", "gcc", "mingw", "msvc", "default"):
                 with self.subTest(compiler=good), quiet():
                     cfgmod.validate(base_config(dev={"compiler": good, "linker": "auto"}),
                                     False)
@@ -1102,7 +1103,7 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
         self.bin.mkdir()
         # Only what the script needs, and no upx: python3 and the coreutils.
         for tool in ("python3", "awk", "grep", "wc", "uname", "mktemp", "rm", "cut", "dirname",
-                     "sha256sum", "tar", "head", "printf", "cat", "xz"):
+                     "sha256sum", "tar", "head", "printf", "cat", "xz", "mkdir"):
             # The system's own, not whatever a shell's PATH puts first.
             found = shutil.which(tool, path="/usr/local/bin:/usr/bin:/bin")
             if found:
@@ -1122,11 +1123,39 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
         self.assertEqual(self.binary.read_bytes(), before, "the binary was touched")
         return got.returncode, got.stdout + got.stderr
 
+    def degraded(self) -> str:
+        """The line CI's warnings zip gets (tools/build_warnings.py)."""
+        line = self.tree / "build" / "warnings" / "upx-linux-x64-glibc.txt"
+        self.assertTrue(line.is_file(), "no line for the warnings zip")
+        return line.read_text()
+
     def test_no_curl(self):
         code, out = self.run_with(None)
         self.assertEqual(code, 0, out)
         self.assertIn("no curl to fetch it", out)
         self.assertIn("ships UNPACKED", out)
+        text = self.degraded()
+        self.assertTrue(text.startswith("package: UPX: linux-x64-glibc ships unpacked: "), text)
+        self.assertIn("no curl to fetch it", text)
+        self.assertEqual(text.count("\n"), 1, text)
+
+    def test_a_target_not_asked_for_leaves_no_line_and_takes_an_old_one_away(self):
+        (self.tree / "tools" / "configure.py").write_text(
+            "import sys\nprint('[]' if '--print-upx' in sys.argv else 600 * 1048576)\n")
+        stale = self.tree / "build" / "warnings" / "upx-linux-x64-glibc.txt"
+        stale.parent.mkdir(parents=True)
+        stale.write_text("package: UPX: from a run before\n")
+        code, out = self.run_with(None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("is not in [upx] enabled", out)
+        self.assertFalse(stale.exists(), "a line from another run would be read as this one's")
+
+    def test_too_big_to_pack_is_a_line_too(self):
+        (self.tree / "tools" / "configure.py").write_text(
+            "import sys\nprint('[\"linux-x64-glibc\"]' if '--print-upx' in sys.argv else 1024)\n")
+        code, out = self.run_with(None)
+        self.assertEqual(code, 0, out)
+        self.assertIn("[upx] max_size_mb", self.degraded())
 
     def test_no_network(self):
         code, out = self.run_with("echo 'curl: (6) Could not resolve host' >&2; exit 6\n")
@@ -1143,6 +1172,178 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
         self.assertIn("is not the pinned one", out)
         self.assertIn("it was not used", out)
         self.assertIn("ships UNPACKED", out)
+        self.assertIn("is not the pinned one", self.degraded())
+
+
+class WarningsZipTest(unittest.TestCase):
+    """CI zips what every target's build left out to get built -- a .txt per
+    target -- and names on the run's page each target that degraded (Omar,
+    2026-12-08). The lines come from cmake/degraded.cmake and
+    tools/upx_pack.sh; every job that ships a target uploads them as
+    `warnings-<target>`; ci.yml's `warnings` job hands them to
+    tools/build_warnings.py. Seen red: with the upload left out of the musl job,
+    test_every_shipping_job_uploads_its_lines named it; with `if: always()`
+    taken off one, a job that failed after its configure said nothing."""
+
+    WORKFLOWS = REPO / ".github" / "workflows"
+    # (workflow, job, the target its artifact names). Android and iOS build
+    # through their own projects and record nothing (NOT_RECORDED).
+    SHIPPING = (
+        ("_linux.yml", "x64", "linux-x64-glibc"),
+        ("_linux.yml", "arm64", "linux-arm64-glibc"),
+        ("_linux.yml", "musl-x64", "linux-x64-musl"),
+        ("_linux.yml", "riscv64-native", "linux-riscv64-glibc"),
+        ("_linux.yml", "riscv64", "linux-riscv64-glibc"),
+        ("_linux.yml", "drm-x64", "linux-x64-glibc-drm"),
+        ("_linux.yml", "drm-arm64", "linux-arm64-glibc-drm"),
+        ("_windows.yml", "x64", "windows-x64"),
+        ("_windows.yml", "arm64", "windows-arm64"),
+        ("_apple.yml", "macos", "macos"),
+        ("_web.yml", "build", "web"),
+        ("_bsd.yml", "build", "${{ matrix.target }}"),
+    )
+
+    # The trees a target's build is configured in, in the folders tools/rmp.py
+    # names (BUILD_DIRS): the others are not CMake trees, or not CI's.
+    TREES = ("release", "release-drm", "memory", "debug", "debug-drm", "web")
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            "build_warnings", REPO / "tools" / "build_warnings.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.tool)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.source = self.root / "in"
+        self.out = self.root / "out"
+        self.summary = self.root / "summary.md"
+
+    def artifact(self, target: str, files: dict[str, str]):
+        for name, text in files.items():
+            path = self.source / f"warnings-{target}" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def report(self, targets: list[str]) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                unittest.mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(self.summary)}):
+            code = self.tool.main(["report", str(self.source), str(self.out),
+                                   "--targets", json.dumps(targets)])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_a_txt_per_target_whatever_happened(self):
+        self.artifact("linux-x64-glibc", {
+            "release/rmp-degraded.txt": "release: link-time optimisation: no LTO here\n",
+            "warnings/upx-linux-x64-glibc.txt": "package: UPX: linux-x64-glibc ships unpacked: no curl\n"})
+        self.artifact("windows-x64", {"rmp-degraded.txt": ""})
+        printed = self.report(["linux-x64-glibc", "windows-x64", "macos", "android"])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         ["android.txt", "linux-x64-glibc.txt", "macos.txt", "windows-x64.txt"])
+        linux = (self.out / "linux-x64-glibc.txt").read_text()
+        self.assertIn("release: link-time optimisation: no LTO here", linux)
+        self.assertIn("package: UPX: linux-x64-glibc ships unpacked", linux)
+        self.assertIn("No degradation", (self.out / "windows-x64.txt").read_text())
+        self.assertIn("Nothing recorded", (self.out / "macos.txt").read_text())
+        self.assertIn("Gradle", (self.out / "android.txt").read_text())
+        # Notified: an annotation per line, on the target that degraded only.
+        warnings = [line for line in printed.splitlines() if line.startswith("::warning")]
+        self.assertEqual(len(warnings), 2, printed)
+        self.assertTrue(all("title=linux-x64-glibc degraded::" in w for w in warnings), warnings)
+        summary = self.summary.read_text()
+        self.assertIn("1 of 4 targets were built without something", summary)
+        self.assertIn("| `linux-x64-glibc` | **2 degraded** |", summary)
+        self.assertIn("| `windows-x64` | none |", summary)
+
+    def test_nothing_degraded_says_so_and_warns_nothing(self):
+        self.artifact("web", {"rmp-degraded.txt": "\n"})
+        printed = self.report(["web"])
+        self.assertNotIn("::warning", printed)
+        self.assertIn("Every target was built with everything it asks for.", self.summary.read_text())
+
+    def test_two_trees_saying_the_same_say_it_once(self):
+        line = "memory: hardening: -Wl,-z,now: symbols bind lazily"
+        self.artifact("linux-x64-musl", {"memory/rmp-degraded.txt": line + "\n",
+                                          "release/rmp-degraded.txt": line + "\n"})
+        self.report(["linux-x64-musl"])
+        self.assertEqual((self.out / "linux-x64-musl.txt").read_text().count(line), 1)
+
+    def test_a_target_that_sent_one_unasked_is_kept(self):
+        self.artifact("freebsd-x64", {"rmp-degraded.txt": "release: PIE: no\n"})
+        self.report(["web"])
+        self.assertIn("release: PIE: no", (self.out / "freebsd-x64.txt").read_text())
+
+    def test_an_annotation_cannot_be_ended_by_its_text(self):
+        self.assertEqual(self.tool.annotation("50% of\nit"), "50%25 of%0Ait")
+
+    def test_targets_that_are_not_a_list_of_names_are_refused(self):
+        for bad in ("linux", "{}", "[1]", '[""]', "[", '"web"'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit) as e:
+                self.tool.targets_of(bad)
+            self.assertIn("--targets", str(e.exception))
+
+    def test_every_shipping_job_uploads_its_lines(self):
+        for workflow, job, target in self.SHIPPING:
+            with self.subTest(workflow=workflow, job=job):
+                block = job_block(self.WORKFLOWS / workflow, job)
+                self.assertIn(f"name: warnings-{target}\n", block + "\n")
+                step = block[block.rindex("- uses: actions/upload-artifact", 0,
+                                          block.index(f"name: warnings-{target}")):]
+                self.assertIn("if: always()", step.split("name:")[0])
+                self.assertIn("build/warnings/", step)
+                self.assertIn("if-no-files-found: ignore", step)
+                # Every tree the job builds in is one it sends the lines of.
+                sent = set(re.findall(r"build/([a-z0-9-]+)/rmp-degraded\.txt", step))
+                rest = block.replace(step.split("retention-days")[0], "")
+                built = set(re.findall(r"build/([a-z0-9-]+)/", rest)) & set(self.TREES)
+                self.assertTrue(built, "the job names no build tree")
+                self.assertLessEqual(built, sent)
+
+    def test_the_two_riscv64_jobs_may_both_upload(self):
+        for job in ("riscv64-native", "riscv64"):
+            with self.subTest(job=job):
+                self.assertIn("overwrite: true", job_block(self.WORKFLOWS / "_linux.yml", job))
+
+    def test_the_warnings_job_waits_for_every_family_that_uploads(self):
+        block = job_block(self.WORKFLOWS / "ci.yml", "warnings")
+        needs = re.search(r"needs: \[([^]]*)\]", block).group(1)
+        families = {"_linux.yml": "linux", "_windows.yml": "windows", "_apple.yml": "apple",
+                    "_web.yml": "web", "_bsd.yml": "bsd"}
+        for workflow in {w for w, _, _ in self.SHIPPING}:
+            self.assertIn(families[workflow], [n.strip() for n in needs.split(",")])
+        self.assertIn("always()", block)
+        self.assertIn("pattern: warnings-*", block)
+        self.assertIn("tools/build_warnings.py report", block)
+        self.assertIn("name: warnings\n", block + "\n")
+        self.assertNotIn("continue-on-error", block)
+
+    def test_no_job_uploads_a_warnings_artifact_this_test_does_not_know(self):
+        known = {(w, j) for w, j, _ in self.SHIPPING}
+        for workflow in self.WORKFLOWS.glob("*.yml"):
+            text = workflow.read_text()
+            for job in re.findall(r"^  ([A-Za-z0-9_-]+):\n", text, re.M):
+                if "name: warnings-" in job_block(workflow, job):
+                    self.assertIn((workflow.name, job), known)
+
+    def test_the_build_says_what_it_left_out_through_rmp_degraded(self):
+        # Each warning that is a degradation goes through rmp_degraded(), so it
+        # is written down too; a message(WARNING) there would only be said.
+        for path, what in (("CMakeLists.txt", ("link-time optimisation", "PIE", "hardening")),
+                           ("cmake/linux_protocols.cmake", ("display protocol",)),
+                           ("cmake/sanitize.cmake", ("sanitizer",))):
+            text = (REPO / path).read_text()
+            for name in what:
+                with self.subTest(path=path, what=name):
+                    self.assertIn(f'rmp_degraded("{name}"', text)
+            self.assertNotIn("WARNING \"This toolchain", text)
+        degraded = (REPO / "cmake" / "degraded.cmake").read_text()
+        self.assertIn('file(WRITE "${RMP_DEGRADED_FILE}" "")', degraded)
+        self.assertIn("include_guard(GLOBAL)", degraded)
 
 
 class ReleaseDegradesTest(unittest.TestCase):
@@ -1218,6 +1419,16 @@ class ReleaseDegradesTest(unittest.TestCase):
     def test_no_lto_is_said_and_asked_of_nobody(self):
         self.assertIn("cannot do link-time optimisation", self.configure)
         self.assertNotIn("-flto", (self.tree / "build.ninja").read_text())
+
+    def test_each_degradation_is_one_line_for_the_warnings_zip(self):
+        lines = (self.tree / "rmp-degraded.txt").read_text().splitlines()
+        what = [line.split(": ", 2)[:2] for line in lines]
+        # The tree is named `build`; a line names it, then what was left out.
+        self.assertIn(["build", "link-time optimisation"], what, lines)
+        self.assertIn(["build", "hardening"], what, lines)
+        hardening = next(line for line in lines if line.startswith("build: hardening: "))
+        self.assertIn("-fstack-clash-protection: a large stack allocation", hardening)
+        self.assertEqual(len(lines), 2, lines)
 
 
 class LinuxJobsReadTheHardeningTest(unittest.TestCase):
@@ -4667,7 +4878,8 @@ class LinuxProtocolsTest(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.src = Path(cls._tmp.name) / "src"
         cls.src.mkdir()
-        shutil.copy(REPO / "cmake" / "linux_protocols.cmake", cls.src / "linux_protocols.cmake")
+        for name in ("linux_protocols.cmake", "degraded.cmake"):
+            shutil.copy(REPO / "cmake" / name, cls.src / name)
         (cls.src / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.20)\nproject(probe C)\n"
             "include(linux_protocols.cmake)\n"
@@ -4700,12 +4912,18 @@ class LinuxProtocolsTest(unittest.TestCase):
             self.skipTest("this machine lacks the X11 or the Wayland development packages")
         return code, out
 
+    def degraded(self) -> list[str]:
+        """What the last configure wrote for CI's warnings zip."""
+        build = Path(self._tmp.name) / f"build-{self.runs}"
+        return (build / "rmp-degraded.txt").read_text().splitlines()
+
     def test_both_where_both_are_installed(self):
         code, out = self.need_both()
         self.assertEqual(code, 0, out)
         self.assertIn("x11=ON wayland=ON", out)
         self.assertIn("=== LINUX: x11 and wayland, chosen at startup ===", out)
         self.assertNotIn("WITHOUT", out)
+        self.assertEqual(self.degraded(), [])
 
     def test_x11_alone_by_default(self):
         self.need_both()
@@ -4730,6 +4948,10 @@ class LinuxProtocolsTest(unittest.TestCase):
         self.assertIn("built WITHOUT X11", out)
         self.assertIn("will not open a window on an X11 session", out)
         self.assertIn("libx11-dev", out)
+        lines = self.degraded()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith(f"build-{self.runs}: display protocol: "), lines)
+        self.assertIn("built WITHOUT X11", lines[0])
 
     def test_a_missing_wayland_is_left_out_and_said(self):
         self.need_both()
@@ -4847,7 +5069,7 @@ class ConfigureHostToolchainTest(unittest.TestCase):
             cfgmod.platform.system = original
 
     def test_windows_toolchains_are_rejected_off_windows(self):
-        for compiler in ("mingw", "msvc"):
+        for compiler in cfgmod.WINDOWS_COMPILERS:
             for system in ("Linux", "Darwin", "FreeBSD"):
                 with self.subTest(compiler=compiler, system=system):
                     message = self.check(compiler, system)
@@ -4855,7 +5077,7 @@ class ConfigureHostToolchainTest(unittest.TestCase):
                     self.assertIn(system, message)
 
     def test_they_are_fine_on_windows(self):
-        for compiler in ("mingw", "msvc"):
+        for compiler in cfgmod.WINDOWS_COMPILERS:
             with self.subTest(compiler=compiler):
                 self.assertIsNone(self.check(compiler, "Windows"))
 
@@ -4864,6 +5086,68 @@ class ConfigureHostToolchainTest(unittest.TestCase):
             for system in ("Linux", "Windows", "Darwin"):
                 with self.subTest(compiler=compiler, system=system):
                     self.assertIsNone(self.check(compiler, system))
+
+
+class ClangClDevCompilerTest(unittest.TestCase):
+    """[dev] compiler = "clang-cl" (Omar asked, 2026-12-08, after the
+    raylib_cmake_template's): clang with cl's command line, on Windows only,
+    Visual Studio's own looked for first under VCINSTALLDIR, where the x64
+    prompt does not put it on PATH, and LLVM's on PATH after it."""
+
+    def toolchain(self):
+        captured = {}
+        original = cfgmod.write
+        cfgmod.write = lambda path, content: captured.__setitem__(Path(path).name, content)
+        try:
+            with quiet():
+                cfgmod.gen_dev_toolchain(base_config(dev={"compiler": "clang-cl"}))
+        finally:
+            cfgmod.write = original
+        return captured["dev_toolchain.cmake"]
+
+    def test_it_looks_in_visual_studio_first(self):
+        text = self.toolchain()
+        self.assertIn('file(TO_CMAKE_PATH "$ENV{VCINSTALLDIR}" _TPL_VC)', text)
+        self.assertIn('find_program(_TPL_CC  NAMES clang-cl HINTS "${_TPL_VC}/Tools/Llvm/x64/bin")',
+                      text)
+        self.assertIn('find_program(_TPL_CXX NAMES clang-cl HINTS "${_TPL_VC}/Tools/Llvm/x64/bin")',
+                      text)
+
+    def test_visual_studios_wins_over_the_one_on_path(self):
+        """Run by CMake itself, with a clang-cl on PATH and another under
+        VCINSTALLDIR: Visual Studio's is the one taken. Seen red with PATHS,
+        which CMake searches after PATH, as the first version had it."""
+        if shutil.which("cmake") is None:
+            self.skipTest("cmake")
+        lines = [line for line in self.toolchain().splitlines()
+                 if line.startswith(("file(TO_CMAKE_PATH", "find_program(_TPL_CC "))]
+        self.assertEqual(len(lines), 2, lines)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            on_path = root / "llvm" / "bin"
+            visual_studio = root / "VC" / "Tools" / "Llvm" / "x64" / "bin"
+            for folder in (on_path, visual_studio):
+                folder.mkdir(parents=True)
+                tool = folder / "clang-cl"
+                tool.write_text("#!/bin/sh\n")
+                tool.chmod(0o755)
+            script = root / "find.cmake"
+            script.write_text("\n".join(lines) + '\nmessage(STATUS "found=${_TPL_CC}")\n')
+            env = {**os.environ, "VCINSTALLDIR": str(root / "VC"),
+                   "PATH": f"{on_path}{os.pathsep}{os.environ.get('PATH', '')}"}
+            got = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True,
+                                 env=env)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertIn(f"found={visual_studio.as_posix()}/clang-cl", got.stdout + got.stderr)
+
+    def test_it_is_a_windows_toolchain(self):
+        self.assertIn("clang-cl", cfgmod.WINDOWS_COMPILERS)
+        self.assertIn('[dev] compiler = clang-cl only makes sense on Windows', self.toolchain())
+
+    def test_the_toml_says_what_it_is(self):
+        text = (REPO / "raylib_multiplatform.toml").read_text()
+        self.assertIn("# clang | clang-cl | gcc | mingw | msvc | default", text)
+        self.assertIn("no WSL needed", text)
 
 
 class ConfigureCCompilerTest(unittest.TestCase):
@@ -4911,7 +5195,7 @@ class ConfigureCCompilerTest(unittest.TestCase):
                 self.assertIn(system, message)
 
     def test_tcc_is_refused_with_a_windows_toolchain(self):
-        for compiler in ("mingw", "msvc"):
+        for compiler in cfgmod.WINDOWS_COMPILERS:
             with self.subTest(compiler=compiler):
                 message = self.outcome("tcc", compiler, "Windows")
                 self.assertIsNotNone(message)
@@ -5648,7 +5932,8 @@ class FrameworkDebugIsSanitizedTest(unittest.TestCase):
         self.assertIn("try_run(", self.SANITIZE)
         self.assertIn('"$ENV{RMP_REQUIRE_SANITIZERS}" STREQUAL "1"', self.SANITIZE)
         self.assertIn("message(FATAL_ERROR", self.SANITIZE)
-        self.assertIn("message(WARNING", self.SANITIZE)
+        # Without it, a warning that is also written down for the warnings zip.
+        self.assertIn('rmp_degraded("sanitizer" "${_message}")', self.SANITIZE)
         self.assertIn('option(RMP_SANITIZE "', self.SANITIZE)
 
     def test_the_hardening_is_in_every_debug_build(self):
@@ -6154,14 +6439,14 @@ class ConfigurePlatformTest(unittest.TestCase):
         shell that ships x86_64-w64-mingw32-gcc, with the message that mingw
         only makes sense on Windows."""
         for name in self.WINDOWS_SPELLINGS:
-            for compiler in ("mingw", "msvc"):
+            for compiler in cfgmod.WINDOWS_COMPILERS:
                 with self.subTest(system=name, compiler=compiler), self.system(name), quiet():
                     cfgmod.validate(base_config(dev={"compiler": compiler, "linker": "auto"}),
                                     False)
 
     def test_and_still_refused_everywhere_else(self):
         for name in self.OTHERS:
-            for compiler in ("mingw", "msvc"):
+            for compiler in cfgmod.WINDOWS_COMPILERS:
                 with self.subTest(system=name, compiler=compiler), self.system(name):
                     with self.assertRaises(cfgmod.ConfigError), quiet():
                         cfgmod.validate(base_config(dev={"compiler": compiler,
@@ -9296,7 +9581,7 @@ class ConfigTablesTest(unittest.TestCase):
         for key, allowed in cfgmod.ALLOWED.items():
             for value in sorted(allowed):
                 with self.subTest(key=key, value=value):
-                    if key == "dev.compiler" and value in ("mingw", "msvc") and not cfgmod.on_windows():
+                    if key == "dev.compiler" and value in cfgmod.WINDOWS_COMPILERS and not cfgmod.on_windows():
                         continue    # Windows toolchains, refused elsewhere on purpose
                     self.assertTrue(self.validates(key, value), f"{key} = {value!r} is refused")
             with self.subTest(key=key, value="not-a-choice"):
@@ -13383,6 +13668,40 @@ class CiOnPushTest(unittest.TestCase):
                 with self.assertRaises(cfgmod.ConfigError) as caught, quiet():
                     cfgmod.validate(ci_config(bad), False)
                 self.assertIn("[ci] on_push", str(caught.exception))
+
+
+class GitlabPaidRunnersTest(unittest.TestCase):
+    """[ci] gitlab_paid_runners: whether the GitLab pipeline, once it is
+    generated, also builds macos and ios on GitLab's paid macOS runners. A
+    switch, false by default; nothing generates that pipeline yet, so true is
+    accepted and said to do nothing today (Omar, 2026-12-08)."""
+
+    def test_off_by_default_and_in_the_toml(self):
+        self.assertIs(cfgmod.DEFAULTS["ci"]["gitlab_paid_runners"], False)
+        self.assertRegex(toml_section("ci"), r"(?m)^gitlab_paid_runners = false$")
+
+    def test_false_says_nothing(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            cfgmod.validate(base_config(ci={"gitlab_paid_runners": False}), False)
+        self.assertNotIn("gitlab_paid_runners", err.getvalue())
+
+    def test_true_is_accepted_and_says_it_does_nothing_yet(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            cfgmod.validate(base_config(ci={"gitlab_paid_runners": True}), False)
+        self.assertIn("[ci] gitlab_paid_runners = true does nothing yet", err.getvalue())
+        self.assertIn("macos and ios", err.getvalue())
+
+    def test_anything_but_a_switch_is_refused(self):
+        for bad in ("true", "false", "yes", "", 1, 0, None, ["macos"], {"macos": True}):
+            with self.subTest(value=bad):
+                with self.assertRaises(cfgmod.ConfigError) as caught, quiet():
+                    cfgmod.validate(base_config(ci={"gitlab_paid_runners": bad}), False)
+                said = str(caught.exception)
+                self.assertIn("[ci] gitlab_paid_runners", said)
+                self.assertIn("is a switch: true or false", said)
+                self.assertIn("paid macOS runners", said)
 
 
 class CiRiscv64Test(unittest.TestCase):

@@ -6,8 +6,8 @@ ledger, that red becomes background noise and the one week it means something
 gets ignored along with the rest.
 
 An entry here means: **seen, understood, not acting yet.** The canary still
-runs the check and still reports it, but it is marked `known` and the autofix
-agent leaves it alone.
+runs the check and still reports it, but it is marked `known` and does not
+raise the alarm again.
 
 ## Format
 

@@ -66,9 +66,8 @@ xwin                      0.10.0
 wine                      9.0
 # Runner images and host toolchains. These live here rather than in the
 # workflow YAML for two reasons: the weekly canary overrides them with floating
-# values to find out what is about to break, and the autofix agent can only
-# push changes to files that are NOT under .github/workflows — GITHUB_TOKEN is
-# refused there without the `workflows` permission.
+# values to find out what is about to break, and a bump is one line here that
+# versions_check.sh holds every workflow to.
 macos_runner              macos-26
 xcode                     26.6
 ninja_mac                 1.13.2

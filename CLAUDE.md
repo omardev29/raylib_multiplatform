@@ -376,7 +376,14 @@ here so that nobody "fixes" one back.
   old `cmake_minimum_required()` at our floor on CMake 4 and later. What CI
   ships never degrades in silence: `RMP_REQUIRE_PROTOCOLS=1` there makes a
   missing display protocol an error (`ReleaseDegradesTest`,
-  `UpxThatCannotBeHadTest`, `LinuxProtocolsTest`).
+  `UpxThatCannotBeHadTest`, `LinuxProtocolsTest`). And a degradation is
+  written down as well as said: `rmp_degraded()` (`cmake/degraded.cmake`)
+  puts one line in the tree's `rmp-degraded.txt`, `upx_pack.sh` one in
+  `build/warnings/`, every job that ships a target uploads them, and the
+  `warnings` job of `ci.yml` zips them -- the `warnings` artifact, a `.txt`
+  per target -- and names each target that degraded on the run's page
+  (`tools/build_warnings.py`, `WarningsZipTest`). A compiler's warnings are
+  not in it: only what the build left out.
 - **`[linux] protocol` names the display protocols a desktop Linux binary
   speaks** (Omar, 2026-12-08), replacing `[linux] wayland`: `["x11"]` by
   default, `["x11", "wayland"]` for both (GLFW picks at startup), `["wayland"]`
@@ -410,7 +417,9 @@ here so that nobody "fixes" one back.
   known_hosts -- never trusted on sight (`DeployHereTest`,
   `DeploySshConfigTest`). Wired and tested against stand-ins: no real server
   has received one yet. Moving CI itself off GitHub (scripts out of the YAML,
-  a GitLab pipeline) is planned, not done.
+  a GitLab pipeline) is planned, not done; `[ci] gitlab_paid_runners` (false
+  by default) already says whether that pipeline will build macos and ios on
+  GitLab's paid macOS runners, and until it exists, true says it does nothing.
 - **`rmp package` makes here what a release ships** (Omar, 2026-10-31):
   desktop, windows, web and android (signed with the developer's upload key,
   from the four `ANDROID_KEY*` variables). The web and Android jobs run it and
@@ -772,14 +781,20 @@ here so that nobody "fixes" one back.
   `NoDockerHubImageTest` reads every `image:`, `container:`, `uses: docker://`
   and `docker`/`podman` run/pull/create (a `$VAR` followed to where the file
   sets it), and an image from elsewhere needs an `ALLOWED` entry that says why.
-  **The canary's `future` job is exempt from both** (Omar, 2026-12-08): each
-  week it builds the framework, a game `rmp new` makes and its tests in
-  Fedora rawhide, Arch and Debian sid, with what they ship that week, the
-  newest CMake from PyPI and Python with every `DeprecationWarning` an error,
-  so a toolchain that will break the build is seen years before a player's
-  machine has it. What it tests is what those distributions publish, so it
-  installs it at job time and pulls their images (its `ALLOWED` entries);
-  nothing depends on it, and triage does not wait for it (`FutureCanaryTest`).
+  **The canary's `future` jobs are exempt from both** (Omar, 2026-12-08): each
+  week they build the framework, a game `rmp new` makes and its tests in
+  Fedora rawhide, Arch and Debian sid, on the newest Windows runner (Visual
+  Studio's cl and clang-cl, LLVM's newest clang, MSYS2's newest gcc) and the
+  newest macOS runner (its newest Xcode, Homebrew's LLVM), and with the newest
+  emsdk, the newest CMake and Python with every `DeprecationWarning` an
+  error -- each in configurations of the `.toml` that reach the edges: every
+  `[dev] compiler` of its platform, every `[windows]`, `[linux]` and `[web]`
+  backend, Wayland alone, mold, lld, tcc (`.github/scripts/future_config.py`
+  sets them and reads them back). A toolchain that will break the build is
+  seen years before a player's machine has it. What they test is what those
+  projects publish, so they install it at job time and pull the
+  distributions' images (their `ALLOWED` entries); nothing depends on them,
+  and triage does not wait for them (`FutureCanaryTest`).
 - **Test exhaustively, to the point of paranoia. Assume nothing.** Anything
   that can be tested is tested, and the test asserts what actually happened and
   not that a command exited 0 — this repository has shipped a job that went

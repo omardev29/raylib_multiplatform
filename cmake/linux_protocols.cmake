@@ -17,6 +17,8 @@
 # Sets GLFW_BUILD_X11 and GLFW_BUILD_WAYLAND in the cache, and
 # RMP_LINUX_PROTOCOLS_BUILT to the list it kept.
 
+include("${CMAKE_CURRENT_LIST_DIR}/degraded.cmake")
+
 set(_rmp_wanted "${TEMPLATE_LINUX_PROTOCOLS}")
 if(_rmp_wanted STREQUAL "")
   set(_rmp_wanted x11)
@@ -98,7 +100,7 @@ foreach(_protocol IN LISTS _rmp_wanted)
   if("$ENV{RMP_REQUIRE_PROTOCOLS}" STREQUAL "1")
     message(FATAL_ERROR "${_rmp_said}\nRMP_REQUIRE_PROTOCOLS=1: a binary without ${_rmp_name} is not built here. Install them.")
   endif()
-  message(WARNING "${_rmp_said}\n"
+  rmp_degraded("display protocol" "${_rmp_said}\n"
     "The game is built WITHOUT ${_rmp_name}: ${_rmp_loss}.\n"
     "Install them and configure again to put it back, or take \"${_protocol}\" out of [linux] protocol to say so.")
 endforeach()
