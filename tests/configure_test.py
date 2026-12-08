@@ -5775,6 +5775,68 @@ class WindowsClangRuntimeTest(unittest.TestCase):
     def test_no_link_line_names_nothing(self):
         self.assertEqual(self.read(""), ([], ""))
 
+    def test_a_per_target_runtime_folder_has_its_dll_found(self):
+        lib = self.runtime("clang_rt.asan_dynamic.lib", "clang_rt.asan_dynamic-x86_64.dll")
+        _, dll = self.read(f'"lld-link" "{lib}/clang_rt.asan_dynamic.lib"')
+        self.assertEqual(dll, f"{lib}/clang_rt.asan_dynamic-x86_64.dll")
+
+    def ask(self, clang_cl: bool) -> tuple[list[str], str, str]:
+        """_rmp_windows_clang_link() run by CMake against a stand-in driver
+        that answers -### the way clang-cl 22 does (ASan's DLL, its static
+        thunk under /MT) and fails anything else. Returns the options, the DLL
+        and the arguments the driver was given."""
+        text = (REPO / "cmake" / "sanitize.cmake").read_text()
+        ask = re.search(r"^function\(_rmp_windows_clang_link .*?^endfunction\(\)$", text,
+                        re.M | re.S).group(0)
+        lib = self.runtime("clang_rt.asan_dynamic-x86_64.lib", "clang_rt.asan_dynamic-x86_64.dll",
+                           "clang_rt.asan_static_runtime_thunk-x86_64.lib")
+        driver = self.root / "clang-cl"
+        driver.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$@" > "{self.root}/argv"\n'
+            'for a in "$@"; do [ "$a" = "-###" ] && hashes=1; done\n'
+            '[ -n "$hashes" ] || { echo "lld-link: error: could not open ask.obj" >&2; exit 1; }\n'
+            'echo "clang version 22.1.3" >&2\n'
+            f'echo \'"/opt/llvm/bin/lld-link" "-out:ask.exe" "-incremental:no" '
+            f'"{lib}/clang_rt.asan_dynamic-x86_64.lib" '
+            f'"-wholearchive:{lib}/clang_rt.asan_static_runtime_thunk-x86_64.lib" '
+            f'"ask.obj"\' >&2\n')
+        driver.chmod(0o755)
+        script = self.root / "ask.cmake"
+        script.write_text(self.function + "\n" + ask + "\n" +
+                          f'set(CMAKE_CXX_COMPILER "{driver}")\n'
+                          f'set(CMAKE_BINARY_DIR "{self.root}/tree")\n'
+                          f'set(RMP_SANITIZE_CLANG_CL {"ON" if clang_cl else "OFF"})\n'
+                          '_rmp_windows_clang_link("address;undefined" _link)\n'
+                          'foreach(_one IN LISTS _link)\n'
+                          '  message(STATUS "link=[${_one}]")\n'
+                          'endforeach()\n'
+                          'message(STATUS "dll=[${RMP_SANITIZE_RUNTIME_DLL}]")\n')
+        got = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        link = re.findall(r"^-- link=\[(.*)\]$", got.stdout, re.M)
+        dll = re.search(r"^-- dll=\[(.*)\]$", got.stdout, re.M).group(1)
+        return link, dll, (self.root / "argv").read_text()
+
+    def test_the_driver_is_asked_with_hashes_and_its_answer_used(self):
+        """Seen red: "-###" unquoted is a CMake comment, so the driver was
+        asked to link, failed, and the build linked no runtime -- clang-cl 22
+        on the canary's runner: undefined symbol __asan_shadow_memory_dynamic_address."""
+        link, dll, argv = self.ask(clang_cl=True)
+        self.assertIn("-###", argv.splitlines())
+        self.assertIn("/MT", argv.splitlines())
+        self.assertIn("-fsanitize=address,undefined", argv.splitlines())
+        self.assertEqual(len(link), 2, link)
+        self.assertTrue(link[0].endswith("clang_rt.asan_dynamic-x86_64.lib"), link)
+        self.assertTrue(link[1].startswith("-wholearchive:"), link)
+        self.assertTrue(dll.endswith("clang_rt.asan_dynamic-x86_64.dll"), dll)
+
+    def test_clang_for_msvcs_abi_is_asked_too_without_cls_runtime_switch(self):
+        _, dll, argv = self.ask(clang_cl=False)
+        self.assertIn("-###", argv.splitlines())
+        self.assertNotIn("/MT", argv.splitlines())
+        self.assertTrue(dll.endswith("clang_rt.asan_dynamic-x86_64.dll"), dll)
+
 
 class ClangClTest(unittest.TestCase):
     """[dev] compiler = "clang-cl" configured for real, on Linux: clang-cl

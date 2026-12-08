@@ -121,12 +121,22 @@ function(_rmp_runtime_of_link_line line out_link out_dll)
     if(_arg MATCHES "clang_rt[.]" OR _arg MATCHES "^[-/][iI][nN][cC][lL][uU][dD][eE]:")
       list(APPEND _link "${_arg}")
     endif()
-    # The import library itself, not an option that names it (-wholearchive:).
-    if(_arg MATCHES "clang_rt[.]asan_dynamic-[^/\\]*[.]lib$"
+    # The import library itself, not an option that names it (-wholearchive:):
+    # its DLL beside it, by its own name (clang_rt.asan_dynamic-x86_64.dll) or,
+    # in a per-target runtime folder, the one ASan DLL there is.
+    if(_arg MATCHES "clang_rt[.]asan_dynamic(-[^/\\]*)?[.]lib$"
        AND NOT _arg MATCHES "^[-/][A-Za-z_]+:")
       string(REGEX REPLACE "[.]lib$" ".dll" _candidate "${_arg}")
       file(TO_CMAKE_PATH "${_candidate}" _candidate)
-      if(EXISTS "${_candidate}")
+      if(NOT EXISTS "${_candidate}")
+        get_filename_component(_folder "${_candidate}" DIRECTORY)
+        file(GLOB _candidate "${_folder}/clang_rt.asan_dynamic*.dll")
+        list(LENGTH _candidate _count)
+        if(NOT _count EQUAL 1)
+          set(_candidate "")
+        endif()
+      endif()
+      if(_candidate AND EXISTS "${_candidate}")
         set(_dll "${_candidate}")
       endif()
     endif()
@@ -149,7 +159,9 @@ function(_rmp_windows_clang_link names out_link)
   if(RMP_SANITIZE_CLANG_CL)
     list(APPEND _cmd /MT)
   endif()
-  execute_process(COMMAND ${_cmd} -fuse-ld=lld -fsanitize=${_joined} "${_ask}" -###
+  # "-###" quoted: unquoted, CMake reads # as a comment, and the driver was
+  # asked to link instead of to say how (WindowsClangRuntimeTest).
+  execute_process(COMMAND ${_cmd} -fuse-ld=lld -fsanitize=${_joined} "${_ask}" "-###"
                   OUTPUT_VARIABLE _said ERROR_VARIABLE _said RESULT_VARIABLE _code)
   set(_line "")
   string(REPLACE "\n" ";" _lines "${_said}")
