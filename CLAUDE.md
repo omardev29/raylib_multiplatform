@@ -176,7 +176,7 @@ name -- a game made before the rename keeps the framework it was made with,
 which reads its own. What only runs in the framework's repository is guarded by its name
 (`github.repository == 'omardev29/rmp'`: the canary, the deep campaign); what
 tells the framework from a game is a file, `tests/configure_test.py`
-(`rmp --mode`), never the name.
+(`python3 tools/rmp.py --mode`), never the name.
 
 ## The rule that outranks the others
 
