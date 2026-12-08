@@ -501,7 +501,7 @@ jobs:
           LLVM: ${{ matrix.llvm }}
         run: |
           set -euo pipefail
-          newest=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          newest=$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -1)
           sudo xcode-select -s "$newest/Contents/Developer"
           xcodebuild -version
           brew update

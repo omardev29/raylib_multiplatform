@@ -60,7 +60,9 @@ def apply(source: str, section: str, key: str, text: str) -> str:
 
 
 def configure(toml: Path, assignments: list[str]) -> None:
-    text = toml.read_text(encoding="utf-8", newline="")
+    # open(), not Path.read_text(newline=), which is Python 3.13's: the floor is 3.11.
+    with open(toml, encoding="utf-8", newline="") as f:
+        text = f.read()
     wanted = []
     for assignment in assignments:
         section, key, value_text, value = parse(assignment)
@@ -73,7 +75,8 @@ def configure(toml: Path, assignments: list[str]) -> None:
             table = table[part]
         if table.get(key) != value:
             raise Refused(f"[{section}] {key} reads back as {table.get(key)!r}, not {value!r}")
-    toml.write_text(text, encoding="utf-8", newline="")
+    with open(toml, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
     for section, key, value in wanted:
         print(f"[{section}] {key} = {value!r}")
 
