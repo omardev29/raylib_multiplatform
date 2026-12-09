@@ -32,8 +32,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 import coverage_report as report  # noqa: E402
 
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
-NOWHERE = Path("/nonexistent/raylib-build-image.json")
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
+NOWHERE = Path("/nonexistent/rmp-image-build.json")
 
 
 def tools_or_skip(case: unittest.TestCase):

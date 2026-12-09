@@ -8,25 +8,25 @@ The block below is **machine-readable and enforced**. `tools/versions_check.sh`
 parses it and fails CI if any of these values disagrees with the file that
 actually controls it (`raymob/app/build.gradle`, `gradle-wrapper.properties`,
 the workflow's image pin) — or, inside a container job, with
-`/etc/raylib-build-image.json` from the running build image. Documentation that
+`/etc/rmp-image-build.json` from the running build image. Documentation that
 CI checks is documentation that stays true.
 
 ```versions
 # key                     value
-build_image_digest        sha256:6fb4255df4a9731744c42fddb9a10d5f123c234890c922ef213a228c22c61ce0
+build_image_digest        sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
 # The Alpine musl-x64-run starts the musl binary on: ghcr.io/omardev29/
-# raylib-run-alpine, built from alpine/ in the image repository (Alpine 3.20.10
+# rmp-image-run-alpine, built from alpine/ in the image repository (Alpine 3.20.10
 # by digest, Xvfb, Mesa, the X libraries GLFW opens), amd64 only. Pinned here
 # and in _linux.yml's musl-x64-run; versions_check.sh fails if they disagree.
-run_alpine_digest         sha256:5823e1e4fa870083781977cfa30878c4c88f913a9dc0cd19b47a3f82ac409841
+run_alpine_digest         sha256:687d44b094789a5229128e1beca9527ee58eadec789ceffa55ba67951a273d37
 # The image linux-riscv64-glibc is built and started in on a RISC-V board
-# (RISE's or Cloud-V's, [ci] riscv64): ghcr.io/omardev29/raylib-build-riscv64,
+# (RISE's or Cloud-V's, [ci] riscv64): ghcr.io/omardev29/rmp-image-build-riscv64,
 # built from riscv64/ in the image repository ON RISE (Ubuntu 24.04 riscv64 at
 # build_image_digest's apt snapshot, CMake from source, Xvfb and llvmpipe; no
-# UPX), riscv64 only. Published by raylib-build-image's run 43703362366.
+# UPX), riscv64 only. Published by rmp-image's run 43703362366.
 # Pinned here and in ci.yml's config job; versions_check.sh fails if they
 # disagree.
-build_riscv64_digest      sha256:c3946112f78f4ac57f5793e38881a5f033aa5ad615e5be9deae9adc353ee620f
+build_riscv64_digest      sha256:274040a40eaa7053872150bfda229181c0831b9e194f526d2aff507ee4e69804
 android_platform          android-36
 android_build_tools       36.0.0
 android_ndk               28.2.13676358
@@ -112,7 +112,7 @@ zig_sha256_aarch64        ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b
 clang_format              22.1.8
 clang_tidy                22.1.8
 # The build image's OWN toolchain. These are rows rather than prose because
-# /etc/raylib-build-image.json bakes the same numbers into the image, and a
+# /etc/rmp-image-build.json bakes the same numbers into the image, and a
 # number nobody compares is a number that drifts: the manifest section of
 # versions_check.sh used to check the five android_* keys and nothing else,
 # so zig, upx, cmake, ninja and emscripten could all move under the jobs
@@ -159,7 +159,7 @@ sha256_cjson              5dbda89922a5a3970a9a701341190ac805fc2a0c9ffe16a735cd6b
 | raymob — patch (detach) | GetEnv first | `helper.c` `AttachCurrentThread`/`DetachCurrentThread` attached and detached unconditionally. raylib's game loop runs on a thread the VM attached for the life of the process: attaching it again is a no-op, but detaching it is not — it detaches for real, invalidating every local reference the frame above holds. They keep a per-thread depth now and detach only a thread this code attached, only when the outermost pair unwinds. `GetCacheDir()` went through the raw `vm` calls and bypassed all of it; it uses the helpers now. **Re-apply when bumping raymob.** |
 | raymob — patch (JNI discipline) | three helpers | `helper.c` gains `RaymobExceptionCheck`, `RaymobGetMethod` and `RaymobGetObjectField` (declared in `raymob.h`), and `display.c`, `soft_keyboard.c`, `vibrator.c`, `callback.c` and `admob.c` go through them. Upstream passed whatever `GetMethodID`/`GetFieldID` returned straight into `CallVoidMethod`/`GetObjectField`/`SetBooleanField`, and checked no `Call*Method` for a pending exception. Both are aborts, not failures: a NULL jfieldID is `JNI DETECTED ERROR IN APPLICATION`, and a pending exception kills the VM at the next JNI call made from any file at all. It is reachable in a release AAB, where R8 renames anything `proguard-rules.pro` does not keep. Gated by `RaymobJniDisciplineTest` in `tests/configure_test.py`. **Re-apply when bumping raymob.** |
 | raymob — patch (onKeyUp) | one word | `raymob/app/src/main/java/com/raylib/raymob/NativeLoader.java`'s `onKeyUp` override returned `super.onKeyDown(...)`. Releasing the hardware BACK button sent `NativeActivity` a second down and never an up, so anything pairing them (the back-to-exit gesture, key repeat state) was left holding a key that had been released. **Re-apply when bumping raymob.** |
-| Build image | digest above | `ghcr.io/omardev29/raylib-build@sha256:…`, built from the [raylib-build-image](https://github.com/omardev29/raylib-build-image) repo. Digest, never `:latest`. |
+| Build image | digest above | `ghcr.io/omardev29/rmp-image-build@sha256:…`, built from the [rmp-image](https://github.com/omardev29/rmp-image) repo. Digest, never `:latest`. |
 | Ubuntu / apt (in image) | snapshot `20260801T000000Z` | Every apt source points at `snapshot.ubuntu.com`, so package resolution is frozen in time. |
 | CMake / Ninja / Emscripten (in image) | 3.30.3 / 1.12.1 / 3.1.61 | Downloaded with hard-coded sha256; emsdk fetched by commit, not tag. |
 | tcc / MinGW-w64 / lld / xwin / Wine (in image) | 0.9.28rc at `e23dabed` / GCC 13 / 18.1.3 / 0.10.0 / 9.0 | tcc built from one commit of its repository; xwin's release tarball by sha256 per architecture; the rest from the image's apt snapshot. Microsoft's CRT and SDK are never in the image: xwin downloads them on the developer's machine, once they accept the licence. |

@@ -71,7 +71,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -262,7 +262,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -434,7 +434,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -564,7 +564,7 @@ jobs:
     # Alpine is entered with `docker run` for the commands that matter.
     #
     # THE ALPINE IS OURS, and the job downloads nothing. RUN_IMAGE is
-    # ghcr.io/omardev29/raylib-run-alpine, built by the raylib-build-image
+    # ghcr.io/omardev29/rmp-image-run-alpine, built by the rmp-image
     # repository (alpine/, alpine-image.yaml): Alpine 3.20.10 pinned by digest,
     # plus exactly what an Alpine desktop needs to start the shipped binary --
     # Xvfb and xvfb-run, Mesa with llvmpipe, and the X libraries GLFW opens --
@@ -582,7 +582,7 @@ jobs:
       contents: read
       packages: read
     env:
-      RUN_IMAGE: 'ghcr.io/omardev29/raylib-run-alpine@sha256:5823e1e4fa870083781977cfa30878c4c88f913a9dc0cd19b47a3f82ac409841'
+      RUN_IMAGE: 'ghcr.io/omardev29/rmp-image-run-alpine@sha256:687d44b094789a5229128e1beca9527ee58eadec789ceffa55ba67951a273d37'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -606,14 +606,14 @@ jobs:
           # pull error that reads like a registry outage.
           case "${RUN_IMAGE##*@sha256:}" in
             *[!0]*) ;;
-            *) echo "FAIL: RUN_IMAGE is the placeholder digest. Publish raylib-run-alpine"
-               echo "      (raylib-build-image, alpine-image.yaml) and pin the digest from its"
+            *) echo "FAIL: RUN_IMAGE is the placeholder digest. Publish rmp-image-run-alpine"
+               echo "      (rmp-image, alpine-image.yaml) and pin the digest from its"
                echo "      run summary here and as run_alpine_digest in thirdparty/FROZEN_VERSIONS.md."
                exit 1 ;;
           esac
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull -q "$RUN_IMAGE"
-          docker run --rm --network none "$RUN_IMAGE" cat /etc/raylib-run-alpine.json
+          docker run --rm --network none "$RUN_IMAGE" cat /etc/rmp-image-run-alpine.json
 
       # WHAT IT NEEDS, read out of the binary, because the boot below can no
       # longer say it: the Alpine it boots on carries X and Mesa for the
@@ -728,7 +728,7 @@ jobs:
   #              (https://cloud-v.co/github-riscv-runner): the native way for a
   #              private repository, a game's, which RISE's offer does not cover.
   # The steps run on the board and enter the riscv64 build image
-  # (ghcr.io/omardev29/raylib-build-riscv64, by digest) with `docker run`
+  # (ghcr.io/omardev29/rmp-image-build-riscv64, by digest) with `docker run`
   # for everything that builds, packs or starts the game, with no network: the
   # image is Ubuntu 24.04 riscv64 at the build image's apt snapshot, so its gcc
   # 13 and glibc are the cross toolchain's and both paths make the same binary
@@ -777,11 +777,11 @@ jobs:
           command -v docker > /dev/null \
             || { echo "FAIL: this board has no Docker, and every step runs in the riscv64 build image"; exit 1; }
           case "$PIN" in
-            ghcr.io/omardev29/raylib-build-riscv64@sha256:*) ;;
+            ghcr.io/omardev29/rmp-image-build-riscv64@sha256:*) ;;
             *) echo "FAIL: the riscv64 image is not pinned by digest: [$PIN]"; exit 1 ;;
           esac
           docker pull -q "${{ inputs.riscv64_image }}"
-          docker run --rm --init --network none "${{ inputs.riscv64_image }}" cat /etc/raylib-build-riscv64.json
+          docker run --rm --init --network none "${{ inputs.riscv64_image }}" cat /etc/rmp-image-build-riscv64.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -927,7 +927,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       # Said where it is read: a fallback that ships in silence would hide the
       # day a board found a bug QEMU cannot.
@@ -1157,7 +1157,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -1512,7 +1512,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 

@@ -24,7 +24,7 @@ if [ -z "$IMAGE_DIGEST" ]; then
     echo "dev_shell: no build_image_digest in thirdparty/FROZEN_VERSIONS.md" >&2
     exit 1
 fi
-IMAGE="ghcr.io/omardev29/raylib-build@${IMAGE_DIGEST}"
+IMAGE="ghcr.io/omardev29/rmp-image-build@${IMAGE_DIGEST}"
 
 if ! command -v docker >/dev/null 2>&1; then
     echo "dev_shell: docker is not installed." >&2

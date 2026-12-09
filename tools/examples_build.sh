@@ -96,7 +96,7 @@ fi
 # What says this is the pinned build image; tools/versions_check.sh reads it
 # too. The e2e goldens are compared exactly, so one compiler, one libm and one
 # renderer draw them and check them: this image's.
-IMAGE_MANIFEST=/etc/raylib-build-image.json
+IMAGE_MANIFEST=/etc/rmp-image-build.json
 # Refused before the build, which takes minutes. The driver refuses it too,
 # and it is the one that would write.
 if [ "${RMP_E2E_UPDATE:-}" = "1" ] && [ ! -r "$IMAGE_MANIFEST" ]; then

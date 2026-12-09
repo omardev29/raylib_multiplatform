@@ -62,7 +62,7 @@ Things that are easy to get wrong here, each learnt the hard way:
 
 - **A new public header** needs three things before it is pushed: its line in
   `tools/header_budget.txt`, measured INSIDE the pinned image (`podman run --rm
-  --init -v "$PWD":/work -w /work ghcr.io/omardev29/raylib-build@<digest> python3
+  --init -v "$PWD":/work -w /work ghcr.io/omardev29/rmp-image-build@<digest> python3
   tools/header_cost.py`; the `lines` column), a row in README's namespace table
   and an entry in TECHNICAL's tree. The configure tests fail on the last two;
   the budget gate fails on a missing line everywhere now. And it is an API

@@ -97,7 +97,7 @@ constexpr float STEP = 1.0f / 60;
 constexpr std::uint64_t SEED = 1;
 // What says this is the pinned build image: tools/versions_check.sh reads the
 // same file.
-constexpr std::string_view IMAGE_MANIFEST = "/etc/raylib-build-image.json";
+constexpr std::string_view IMAGE_MANIFEST = "/etc/rmp-image-build.json";
 
 enum class Mode { REPORT, COMPARE, UPDATE };
 

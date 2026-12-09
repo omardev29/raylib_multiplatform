@@ -50,7 +50,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TOOLS = REPO / "tools"
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
 
 # Every tools/*_check.sh, and where it is seen red: "here" (a class of this
 # file whose SCRIPT is it), or "<test file>::<class>: why there".

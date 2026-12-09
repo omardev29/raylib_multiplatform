@@ -74,7 +74,7 @@ fi
 # it is there, and its absence is a failure: a skip there would be a release
 # job that read nothing and said ok.
 if ! command -v objdump > /dev/null 2>&1; then
-  if [ -f /etc/raylib-build-image.json ]; then
+  if [ -f /etc/rmp-image-build.json ]; then
     echo "FAIL: objdump is not installed, inside the build image: this check reads"
     echo "      nothing without it. The image ships binutils."
     exit 1

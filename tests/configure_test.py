@@ -175,7 +175,7 @@ def quiet():
         yield
 
 
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
 
 
 def require_yaml(case):
@@ -1083,7 +1083,7 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
     def setUp(self):
         if shutil.which("bash") is None or shutil.which("sha256sum") is None:
             self.skipTest("bash and sha256sum")
-        if Path("/etc/raylib-build-image.json").is_file():
+        if Path("/etc/rmp-image-build.json").is_file():
             self.skipTest("inside the image a missing UPX is drift, and fails by design")
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -2471,7 +2471,7 @@ OLD_MUSL_RUN = """  musl-x64-run:
             "/app/${{ inputs.project_name }}" 2>&1); then RC=0; else RC=$?; fi
 """
 
-RUN_IMAGE_RE = re.compile(r"ghcr\.io/omardev29/raylib-run-alpine@sha256:[0-9a-f]{64}")
+RUN_IMAGE_RE = re.compile(r"ghcr\.io/omardev29/rmp-image-run-alpine@sha256:[0-9a-f]{64}")
 
 
 def without_comments(text: str) -> str:
@@ -2620,14 +2620,14 @@ class NoDockerHubImageTest(unittest.TestCase):
         everything."""
         images = {(p.name, how, image) for p in WORKFLOW_DIR.glob("*.yml")
                   for _, how, image in workflow_images(p.read_text(encoding="utf-8"))}
-        build = "ghcr.io/omardev29/raylib-build@sha256:"
+        build = "ghcr.io/omardev29/rmp-image-build@sha256:"
         self.assertIn(("_linux.yml", "image:", "${{ inputs.build_image }}"), images)
         self.assertIn(("ci.yml", "image:", "${{ needs.config.outputs.build_image }}"), images)
         self.assertIn(("_linux.yml", "docker run", "${{ inputs.build_image }}"), images)
         self.assertTrue(any(n == "web-backends.yml" and i.startswith(build)
                             for n, _, i in images))
         musl = {i for n, how, i in images if n == "_linux.yml" and how == "docker run"
-                and "raylib-run-alpine" in i}
+                and "rmp-image-run-alpine" in i}
         self.assertEqual(len(musl), 1, images)
         self.assertRegex(musl.pop(), RUN_IMAGE_RE)
 
@@ -2658,7 +2658,7 @@ class NoDockerHubImageTest(unittest.TestCase):
 
     def test_ours_and_the_build_image_pass(self):
         ok = ("    container:\n      image: ${{ inputs.build_image }}\n"
-              "    env:\n      IMG: 'ghcr.io/omardev29/raylib-run-alpine@sha256:" + "b" * 64 + "'\n"
+              "    env:\n      IMG: 'ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "b" * 64 + "'\n"
               "        run: |\n          docker run --rm --init --network none \\\n"
               "            -v \"$PWD/x:/app:ro\" -w / -e A=1 \\\n            \"$IMG\" \\\n"
               "            timeout 180 xvfb-run game\n"
@@ -2668,7 +2668,7 @@ class NoDockerHubImageTest(unittest.TestCase):
         self.assertEqual(self.offenders("x.yml", ok), [])
         self.assertEqual([i for _, _, i in workflow_images(ok)],
                          ["${{ inputs.build_image }}",
-                          "ghcr.io/omardev29/raylib-run-alpine@sha256:" + "b" * 64,
+                          "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "b" * 64,
                           "${{ inputs.build_image }}"])
 
     def test_an_allowed_image_passes_and_no_entry_is_dead(self):
@@ -2686,7 +2686,7 @@ class NoDockerHubImageTest(unittest.TestCase):
 
 
 class MuslRunImageTest(unittest.TestCase):
-    """musl-x64-run starts the musl binaries on raylib-run-alpine, our image,
+    """musl-x64-run starts the musl binaries on rmp-image-run-alpine, our image,
     by digest -- the digest thirdparty/FROZEN_VERSIONS.md declares -- and
     installs nothing and pulls nothing else. What the headless build needs is
     read out of it first, because the image carries X and Mesa now and a boot
@@ -2700,8 +2700,8 @@ class MuslRunImageTest(unittest.TestCase):
         code = without_comments(block)
         image = re.search(r"^      RUN_IMAGE: '(.*)'$", block, re.M)
         if not image or not RUN_IMAGE_RE.fullmatch(image.group(1)):
-            wrong.append("RUN_IMAGE is not raylib-run-alpine by digest")
-        # Docker Hub's alpine, by tag or digest -- not raylib-run-alpine@.
+            wrong.append("RUN_IMAGE is not rmp-image-run-alpine by digest")
+        # Docker Hub's alpine, by tag or digest -- not rmp-image-run-alpine@.
         if re.search(r"(?<![\w./-])alpine[@:]", code):
             wrong.append("it names Docker Hub's alpine")
         for bad in ("docker.io", "apk "):
@@ -2728,18 +2728,18 @@ class MuslRunImageTest(unittest.TestCase):
             path = Path(tmp) / "_linux.yml"
             path.write_text("jobs:\n" + OLD_MUSL_RUN)
             wrong = self.wrong_with(job_block(path, "musl-x64-run"))
-        self.assertIn("RUN_IMAGE is not raylib-run-alpine by digest", wrong)
+        self.assertIn("RUN_IMAGE is not rmp-image-run-alpine by digest", wrong)
         self.assertIn("it names Docker Hub's alpine", wrong)
         self.assertIn("it names apk", wrong)
         self.assertTrue(any(w.startswith("a docker run with a network") for w in wrong), wrong)
 
     def test_its_digest_is_the_frozen_one(self):
         block = job_block(self.LINUX, "musl-x64-run")
-        pinned = re.search(r"raylib-run-alpine@(sha256:[0-9a-f]{64})", block).group(1)
+        pinned = re.search(r"rmp-image-run-alpine@(sha256:[0-9a-f]{64})", block).group(1)
         self.assertEqual(pinned, cfgmod.frozen_versions()["run_alpine_digest"])
         # And nowhere else: one place in the workflows, one in the frozen block.
         everywhere = [p.name for p in WORKFLOW_DIR.glob("*.yml")
-                      if "raylib-run-alpine" in without_comments(p.read_text())]
+                      if "rmp-image-run-alpine" in without_comments(p.read_text())]
         self.assertEqual(everywhere, ["_linux.yml"])
 
     def test_what_it_needs_is_read_before_it_boots(self):
@@ -2775,17 +2775,17 @@ class MuslRunImageTest(unittest.TestCase):
         stop the job at its first step, with what to do, and pull nothing."""
         if sys.platform == "win32":
             self.skipTest("the step is bash")
-        zeros = "ghcr.io/omardev29/raylib-run-alpine@sha256:" + "0" * 64
+        zeros = "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "0" * 64
         code, out, asked = self.run_manifest_step(zeros)
         self.assertNotEqual(code, 0, out)
         self.assertIn("RUN_IMAGE is the placeholder digest", out)
         self.assertIn("run_alpine_digest", out)
         self.assertEqual(asked, "")
-        real = "ghcr.io/omardev29/raylib-run-alpine@sha256:" + "0" * 63 + "1"
+        real = "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "0" * 63 + "1"
         code, out, asked = self.run_manifest_step(real)
         self.assertEqual(code, 0, out)
         self.assertIn(f"pull -q {real}", asked)
-        self.assertIn(f"run --rm --network none {real} cat /etc/raylib-run-alpine.json", asked)
+        self.assertIn(f"run --rm --network none {real} cat /etc/rmp-image-run-alpine.json", asked)
 
 
 class VersionsCheckRunImageTest(unittest.TestCase):
@@ -2844,12 +2844,12 @@ class VersionsCheckRunImageTest(unittest.TestCase):
                                                            self.frozen(), other),
                                        "DRIFT run image digest"),
             "two digests": (lambda r: (r / ".github/workflows/x.yml").write_text(
-                                "x: ghcr.io/omardev29/raylib-run-alpine@" + other + "\n"),
+                                "x: ghcr.io/omardev29/rmp-image-run-alpine@" + other + "\n"),
                             "DRIFT run image               workflows disagree"),
-            "none": (lambda r: self.edit(r, workflow, "raylib-run-alpine@", "raylib-run-x@"),
-                     "DRIFT run image               no digest-pinned raylib-run-alpine"),
+            "none": (lambda r: self.edit(r, workflow, "rmp-image-run-alpine@", "raylib-run-x@"),
+                     "DRIFT run image               no digest-pinned rmp-image-run-alpine"),
             ":latest": (lambda r: (r / ".github/workflows/x.yml").write_text(
-                            "x: ghcr.io/omardev29/raylib-run-alpine:latest\n"),
+                            "x: ghcr.io/omardev29/rmp-image-run-alpine:latest\n"),
                         "DRIFT run image               a :latest reference"),
             "the key is gone": (lambda r: self.edit(r, "thirdparty/FROZEN_VERSIONS.md",
                                                     "run_alpine_digest", "run_alpine_gone"),
@@ -2866,7 +2866,7 @@ class VersionsCheckRunImageTest(unittest.TestCase):
         if sys.platform == "win32":
             self.skipTest("versions_check.sh is bash")
         _code, out = self.run_on(lambda r: (r / ".github/workflows/canary.yml").write_text(
-            "x: ghcr.io/omardev29/raylib-run-alpine:latest\n"))
+            "x: ghcr.io/omardev29/rmp-image-run-alpine:latest\n"))
         self.assertNotIn("DRIFT run image", out)
 
     def test_the_placeholder_is_said_and_a_real_digest_is_not(self):
@@ -13782,7 +13782,7 @@ jobs:
         has no reason to lose python3-yaml again, but the difference between a
         skip and a failure is the difference between a gate and a habit."""
         text = (REPO / "tools" / "workflow_check.sh").read_text()
-        self.assertIn("/etc/raylib-build-image.json", text)
+        self.assertIn("/etc/rmp-image-build.json", text)
         self.assertIn("FAIL: PyYAML is missing INSIDE the build image", text)
 
 

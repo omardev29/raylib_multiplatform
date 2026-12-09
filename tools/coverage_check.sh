@@ -143,7 +143,7 @@ bash tools/test_locales.sh build/test-locales
 export LOCPATH="$PWD/build/test-locales"
 # Inside the image the numbers are the gate, so the tests that skip where they
 # cannot run may not skip there: a skipped test is lines that did not run.
-if [ -f /etc/raylib-build-image.json ]; then
+if [ -f /etc/rmp-image-build.json ]; then
   export RMP_REQUIRE_TEST_LOCALES=1 RMP_REQUIRE_AUDIO_DEVICE=1
 fi
 run() {  # name, the line that says it passed, arguments...

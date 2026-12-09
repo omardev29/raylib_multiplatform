@@ -1420,7 +1420,7 @@ class DeepWorkflowTest(unittest.TestCase):
         try:
             import yaml
         except ImportError:
-            if Path("/etc/raylib-build-image.json").is_file():
+            if Path("/etc/rmp-image-build.json").is_file():
                 self.fail("PyYAML is missing inside the build image")
             self.skipTest("PyYAML not installed (it ships in the build image)")
         text = (REPO / ".github" / "workflows" / "deep.yml").read_text()

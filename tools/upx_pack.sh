@@ -90,7 +90,7 @@ fi
 # image ships upx at the pin, and a Linux job downloads nothing. Silently
 # fetching 2 MB off GitHub in the middle of a release leg is exactly the single
 # point of failure the image was built to remove.
-if [ -r /etc/raylib-build-image.json ] && [ -z "${UPX:-}" ]; then
+if [ -r /etc/rmp-image-build.json ] && [ -z "${UPX:-}" ]; then
   HAVE="no upx at all"
   if command -v upx > /dev/null 2>&1; then HAVE=$(upx --version 2>/dev/null | head -1); fi
   echo "FAIL: inside the build image, but its upx is not the pinned $VERSION."

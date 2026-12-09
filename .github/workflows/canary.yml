@@ -99,7 +99,7 @@ jobs:
             echo "targets=$(python3 tools/configure.py --print-targets)"
             echo "families=${ALL_FAMILIES}"
             echo "bsd_matrix=$(python3 tools/configure.py --print-matrix bsd)"
-            echo "build_image=ghcr.io/omardev29/raylib-build:${IMAGE_TAG}"
+            echo "build_image=ghcr.io/omardev29/rmp-image-build:${IMAGE_TAG}"
             # The frozen block verbatim, for the pins the canary keeps pinned.
             python3 tools/configure.py --print-pins
           } >> "$GITHUB_OUTPUT"
