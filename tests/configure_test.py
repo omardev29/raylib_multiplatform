@@ -6549,6 +6549,68 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "/entry:main /nodefaultlib")
         for line in defines:
             self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line)
 
+    def test_clang_cl_is_not_handed_cls_utf8(self):
+        # clang-cl's literals are UTF-8 without it; the flag is cl's alone.
+        flags = [line for line in self.ninja.splitlines() if line.startswith("  FLAGS = ")]
+        self.assertTrue(flags)
+        for line in flags:
+            self.assertNotIn("/utf-8", line)
+
+
+class MsvcUtf8Test(unittest.TestCase):
+    """cl reads a source file and writes its string literals in the machine's
+    code page unless /utf-8 says UTF-8, so a [window] title with an accent --
+    UTF-8 in rmp/generated/config.h -- reached the .exe as other bytes, and a
+    capital I with an acute as "?" on a Western code page (Omar, 2026-12-09:
+    the .toml's title is what the window says). Only the canary's msvc job
+    compiles with cl; this holds the pieces it relies on, and compiles
+    app.cpp's guard red under a charset that is not UTF-8."""
+
+    CMAKE = (REPO / "CMakeLists.txt").read_text()
+
+    def test_cl_and_only_cl_gets_it_before_raylib_is_added(self):
+        line = ('add_compile_options("$<$<COMPILE_LANG_AND_ID:C,MSVC>:/utf-8>"\n'
+                '                      "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>")')
+        self.assertEqual(self.CMAKE.count(line), 1)
+        block = self.CMAKE[self.CMAKE.index("if(RMP_MSVC_ABI)"):self.CMAKE.index("elseif(MINGW)")]
+        self.assertIn(line, block)
+        self.assertLess(self.CMAKE.index(line), self.CMAKE.index("add_subdirectory(thirdparty/raylib)"))
+        # Never bare: clang's GNU driver is RMP_MSVC_ABI too.
+        self.assertEqual(self.CMAKE.count("/utf-8>"), 2)
+
+    def test_the_msvc_pass_over_the_examples_reads_utf8(self):
+        workflow = (REPO / ".github" / "workflows" / "_windows.yml").read_text()
+        passes = [line for line in workflow.splitlines() if re.search(r"&\s*cl\b.*/Zs", line)]
+        self.assertTrue(passes)
+        for line in passes:
+            self.assertIn(" /utf-8 ", line)
+
+    def guard(self) -> str:
+        app = (REPO / "src" / "rmp" / "app" / "app.cpp").read_text()
+        found = re.search(r'^static_assert\(\s*sizeof\("\\u00CD"\).*?\);$', app, re.S | re.M)
+        self.assertIsNotNone(found, "app.cpp has no guard that literals are UTF-8")
+        self.assertIn("/utf-8", found.group(0))
+        return found.group(0)
+
+    def test_the_guard_compiles_red_where_literals_are_not_utf8(self):
+        compiler = shutil.which("g++")
+        if compiler is None:
+            if IN_BUILD_IMAGE:
+                raise AssertionError("the build image has g++: this cannot skip there")
+            self.skipTest("needs g++, the one compiler whose literals can be another charset")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "guard.cpp"
+            source.write_text(self.guard() + "\n")
+            ok = subprocess.run([compiler, "-std=c++20", "-fsyntax-only", str(source)],
+                                capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            # What cl does without /utf-8 on a Western machine.
+            red = subprocess.run([compiler, "-std=c++20", "-fsyntax-only",
+                                  "-fexec-charset=ISO-8859-1", str(source)],
+                                 capture_output=True, text=True)
+            self.assertNotEqual(red.returncode, 0)
+            self.assertIn("cl needs /utf-8", red.stderr)
+
 
 class MacosAutoLinkerTest(unittest.TestCase):
     """[dev] linker = "auto" keeps Apple's ld on macOS, as the .toml says it
@@ -6738,6 +6800,15 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT
             self.assertTrue(defines, kind)
             for line in defines:
                 self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line, kind)
+
+    def test_clang_is_not_handed_cls_utf8(self):
+        # clang reads and writes UTF-8 already, and its own driver would take
+        # /utf-8 for a file to compile: the flag is cl's alone.
+        for kind in ("release", "debug"):
+            flags = [line for line in self.ninja[kind].splitlines() if line.startswith("  FLAGS = ")]
+            self.assertTrue(flags, kind)
+            for line in flags:
+                self.assertNotIn("/utf-8", line, kind)
 
     def test_a_game_in_c_is_not_asked_for_libm(self):
         # Microsoft's runtime has the maths in it; `m.lib` is a link error.

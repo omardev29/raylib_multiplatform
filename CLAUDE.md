@@ -933,7 +933,14 @@ here so that nobody "fixes" one back.
   executable; both went unsanitized in silence until the canary's Windows
   jobs showed it (Omar, 2026-12-08: `WindowsClangRuntimeTest`, `ClangClTest`).
   The builds for Microsoft's ABI define `_CRT_SECURE_NO_WARNINGS` (Omar,
-  2026-12-08): `fopen` and `getenv` are what every other runtime has.
+  2026-12-08): `fopen` and `getenv` are what every other runtime has. And cl
+  compiles with `/utf-8` (Omar, 2026-12-09): without it cl reads a source and
+  writes its literals in the machine's code page, and a `[window] title` with
+  an accent reached the .exe as other bytes ("?" for a capital I with an
+  acute, on a Western one). cl alone -- clang and clang-cl are UTF-8
+  already, and clang's own driver takes `/utf-8` for a file -- and
+  `src/rmp/app/app.cpp` refuses to compile where a literal is not UTF-8
+  (`MsvcUtf8Test`).
   LSan suppressions (`cmake/sanitizer_hooks.c`) name only system `lib*.so`
   files seen leaking in a real run -- never our code -- and today there are
   none. Every target built from our sources gets `rmp_apply_warnings`
@@ -1434,7 +1441,17 @@ Each of these was a real bug, found by reproducing rather than by reading.
   because nothing depends on that job and the binary is already built and
   uploaded when it starts; and Mesa needs **`LIBGL_ALWAYS_SOFTWARE=1`**, not
   `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast`, which left EGL saying only "Failed
-  to initialize EGL device".
+  to initialize EGL device". And the runner has a display of its own beside
+  vkms, numbered before or after it as the provider pleases (Omar,
+  2026-12-09: the job holds on any provider). On Azure, Hyper-V's was card1,
+  which raylib tries before card0, and the console drove it: the job drew
+  there and never on vkms. On AWS (from 2026-12) vkms is card1, nothing sets
+  a mode on it, and raylib's DRM backend wants a connector with an encoder:
+  "No suitable DRM connector found". `tools/vkms_display.py` finds vkms by
+  its device's name, gives its connector a mode through the framebuffer the
+  kernel made for it (its screen info put back with `FB_ACTIVATE_FORCE`; the
+  kernel keeps the mode), and every container gets that card alone, as
+  `/dev/dri/card0` (`VkmsDisplayTest`). Nothing of raylib's changes.
 - **A console's word for itself lies twice.** logind sets
   `XDG_SESSION_TYPE=tty` for an SSH login too, and `startx` keeps the console's
   `tty` inside the X session it starts -- so a display, then SSH, are asked
