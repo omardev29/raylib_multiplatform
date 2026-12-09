@@ -103,6 +103,7 @@ BUILD_DIRS = {
     "hypothesis": "tests/hypothesis_profiles.py's nightly profile: the examples Hypothesis keeps",
     "findings": "tools/finding.py: what a deep run found, before it is an issue",
     "warnings": "tools/upx_pack.sh: a target it left unpacked, for CI's warnings zip",
+    "ci": "rmp ci: what a CI job leaves for the next -- its outputs and its summary",
 }
 
 # What `rmp clean` deletes: every build, and everything generated from the
@@ -1530,6 +1531,29 @@ def examples(ctx) -> list[str]:
     return sorted(found)
 
 
+def ci_jobs(root: Path) -> list[str]:
+    """The jobs `rmp ci` runs: tools/ci/<job>.sh, but for what those scripts
+    share (lib.sh) and what runs inside a BSD VM (bsd_vm.sh, POSIX sh, called
+    by its job's step itself, in the VM)."""
+    folder = root / "tools" / "ci"
+    return sorted(p.stem for p in folder.glob("*.sh") if p.stem not in CI_NOT_JOBS) \
+        if folder.is_dir() else []
+
+
+CI_NOT_JOBS = ("lib", "bsd_vm")
+
+
+def cmd_ci(ctx, args):
+    jobs = ci_jobs(ctx.root)
+    if not args or args == ["list"]:
+        print("\n".join(jobs))
+        return OK
+    job = args[0]
+    if job not in jobs:
+        raise Refused(f"no CI job called {job!r}. These exist:\n  " + "\n  ".join(jobs))
+    return ctx.run([ctx.bash(), f"tools/ci/{job}.sh", *args[1:]], check=False).returncode
+
+
 def cmd_example(ctx, args):
     every = examples(ctx)
     if not args or args == ["list"]:
@@ -2269,6 +2293,7 @@ INCLUDE = (
     "tools/android_release_check.py", "tools/binary_check.py", "tools/build_noise.py",
     "tools/build_warnings.py",
     "tools/size_check.py", "tools/toml_check.py", "tools/vkms_display.py",
+    "tools/ci/",
     "tools/rmp.py", "tools/text_tool.py", "tools/yarn_tool.py", "tools/ink_to_yarn.py", "tools/rmp_yarnc.cpp",
     "rmp", "rmp.ps1", "rmp.cmd",
 )
@@ -3526,6 +3551,16 @@ COMMANDS = {
          ("rmp deploy 1.2.0 --ssh", "makes it here and copies it to your server"),
          ("rmp push", "first, if your last commit is not on GitHub yet")],
         cmd_deploy),
+    "ci": Command(
+        "ci JOB [ARGS]", "run one of CI's jobs here, the way CI runs it",
+        "Run one of CI's jobs here: the same script GitHub Actions and GitLab CI "
+        "call, tools/ci/JOB.sh, so a red job is reproduced on your machine -- in the "
+        "build image, for the Linux ones, as CI runs them. Each job says what it "
+        "takes; with no job, the list.",
+        [("rmp ci", "the jobs there are"),
+         ("rmp ci bsd prepare freebsd x86-64", "can this machine hold the FreeBSD VM?"),
+         ("tools/dev_shell.sh ./rmp ci ...", "a Linux job, in CI's image")],
+        cmd_ci),
     "new": Command(
         "new DIR", "make a new game in DIR",
         "Make a new game in DIR: a copy of what a game needs from this framework, "

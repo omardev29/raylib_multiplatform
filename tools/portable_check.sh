@@ -163,10 +163,14 @@ check_unless "$SED_BAD" "$SED_OK" \
 # LC_ALL=C is load-bearing: in a UTF-8 locale a bracket range is collation
 # order, not byte order, and [^ -~] then matches almost every line. With the C
 # locale it is bytes, which is the question being asked.
-non_ascii=$(awk '/shell: cpa.sh/,/^      - name: Package/' .github/workflows/_bsd.yml 2>/dev/null \
+# The script the block calls, tools/ci/bsd_vm.sh, is held to the same: it is
+# what the block used to hold, and it runs in the same VM.
+non_ascii=$( { awk '/shell: cpa.sh/,0' .github/workflows/_bsd.yml 2>/dev/null
+               sed 's/^/tools\/ci\/bsd_vm.sh: /' tools/ci/bsd_vm.sh 2>/dev/null; } \
             | LC_ALL=C grep -n '[^ -~]' || true)
 if [ -n "$non_ascii" ]; then
-    echo "  FAIL  a non-ASCII character in the cpa.sh block of .github/workflows/_bsd.yml"
+    echo "  FAIL  a non-ASCII character in the cpa.sh block of .github/workflows/_bsd.yml,"
+    echo "        or in tools/ci/bsd_vm.sh, which it runs"
     printf '%s\n' "$non_ascii" | sed 's/^/          /'
     echo "        instead: plain ASCII. Two hyphens for a dash. It does not survive"
     echo "                 the trip into the VM, and the error names the wrong line."
@@ -206,6 +210,7 @@ bsd_bytes=$(LC_ALL=C awk '
     /^      - / { step_shell = ""; if (inrun) { if (total > max) max = total; inrun = 0 } }
     /^        shell:/ { step_shell = $2 }
     /^        run: \|/ { if (step_shell == "") { inrun = 1; total = 0 } ; next }
+    /^        run: [^|]/ { if (step_shell == "") { n = length($0) - 13; if (n > max) max = n } ; next }
     inrun {
         if ($0 !~ /^[ \t]*$/ && $0 !~ /^          /) {
             if (total > max) max = total; inrun = 0; next

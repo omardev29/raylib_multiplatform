@@ -101,13 +101,14 @@ MARK_CHANGES = {"zlib", "Apache-2.0"}
 NO_NOTICE_OWED = {"CC0", "Unlicense", "WTFPL", "public-domain", "MIT-0"}
 
 # Release families, as tools/configure.py's TARGETS spells them, and the file
-# whose packaging step has to name LICENSES.txt for that family. `desktop` in a
+# that packs that family -- its workflow, or the tools/ci/ script the workflow
+# runs -- which has to name LICENSES.txt for that family. `desktop` in a
 # row's `linked` column means linux + windows + macos + bsd.
 FAMILY_FILES = {
-    "linux": ".github/workflows/_linux.yml",
+    "linux": "tools/ci/linux.sh",
     "windows": ".github/workflows/_windows.yml",
     "apple": ".github/workflows/_apple.yml",
-    "bsd": ".github/workflows/_bsd.yml",
+    "bsd": "tools/ci/bsd.sh",
     "web": ".github/workflows/_web.yml",
     "android": "raymob/app/build.gradle",
     "ios": "tools/configure.py",

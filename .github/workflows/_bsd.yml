@@ -54,248 +54,41 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # On the RUNNER, before the VM exists: none of the FreeBSD, OpenBSD or
-      # NetBSD images ship Python, so CMake inside the VM cannot generate this
-      # itself. cross-platform-actions rsyncs the workspace in before each
-      # step, so what is written here is what the VM builds with, and the
-      # CMake hook degrades to "use what is already generated".
-      - name: Generate configuration
+      # On the RUNNER, before the VM exists (tools/ci/bsd.sh): this machine can
+      # hold the VM -- cores, memory, disk, and KVM for a VM of its own
+      # architecture -- or the job fails here and says what is missing, instead
+      # of the VM taking the runner down with it; then the configuration the VM
+      # builds with, which it cannot generate without Python. The VM's size is
+      # said there, once, and read below.
+      - name: This runner can hold the VM
+        id: host
         shell: bash
-        run: python3 tools/configure.py
+        run: ./rmp ci bsd prepare "${{ matrix.os }}" "${{ matrix.arch }}"
 
       - name: Start ${{ matrix.os }} ${{ matrix.version }} (${{ matrix.arch }}) VM
-        # v1.4.0. This used to pin an untagged master commit for the AMX fix
-        # behind the NetBSD boot failures on Intel-AMX runners (issue #158);
-        # that fix shipped in v1.3.0, so we are back on a real release.
         uses: cross-platform-actions/action@24ef01df165c76df1ed2b9f9e9212e78dc2fc963  # v1.4.0
         with:
           operating_system: ${{ matrix.os }}
           version: ${{ matrix.version }}
           architecture: ${{ matrix.arch }}
-          memory: 6G
-          cpu_count: 2
+          memory: ${{ steps.host.outputs.vm_memory }}
+          cpu_count: ${{ steps.host.outputs.vm_cpus }}
 
-      # EVERY BYTE OF THE `run:` BLOCK BELOW IS CARRIED INTO THE VM, comments
-      # included, and cross-platform-actions truncates it somewhere between 4.8
-      # KB (worked) and 5.6 KB (did not) -- silently, in two different ways.
-      # tools/portable_check.sh measures it now and fails over 4096 bytes. So
-      # the prose lives HERE, as YAML, where it costs nothing:
-      #
-      #   RUNNING it, and not just building it. These five targets used to
-      #   prove only that they COMPILE, which is a much weaker claim than it
-      #   sounds: the segfault at shutdown in phase 3 -- releasing GPU handles
-      #   after CloseWindow() -- compiled perfectly on all seventeen targets and
-      #   was caught by a runtime test that only Linux had.
-      #
-      #   raylib 6.0's software renderer is what makes running possible at all:
-      #   PLATFORM=Memory rasterises into a plain buffer, so there is no GPU, no
-      #   window, no display server and nothing to install in a VM that has none
-      #   of those. It is a second build of raylib, and that is what it costs --
-      #   worth it for the difference between "it linked" and "it started, drew
-      #   a frame, and shut down cleanly".
-      #
-      #   pack_resources runs HERE and not on the runner because the packer is
-      #   built for the VM's own architecture and the workspace syncs back with
-      #   resources/resources.rres in it -- so a BSD archive ships the same one
-      #   file every other release archive ships, instead of a loose folder.
-      #
-      #   shipped_check.sh starts a release, laid out as the archive ships
-      #   it, from another folder: it has to find the resources/ next to
-      #   itself. NetBSD and OpenBSD cannot say where an executable is, and
-      #   the script checks the release says so instead.
-      #
-      #   render_check.sh is the LAST line for a reason paid for twice: the
-      #   truncation lands wherever it lands, and anything after the call can
-      #   simply not be there while the shell still exits 0. The completion
-      #   marker is written from inside the script, and the step after this one
-      #   checks for it.
-      - name: Install deps + build inside the VM
-        run: |
-          set -e
-          pwd; ls -la
-          EXTRA_CMAKE=""
-          GENERATOR="Ninja"
-          case "${{ matrix.os }}" in
-            freebsd)
-              sudo pkg install -y cmake ninja git pkgconf \
-                libX11 libXrandr libXi libXcursor libXinerama libglvnd mesa-libs ;;
-            openbsd)
-              sudo pkg_add cmake ninja git pkgconf
-              # CMake cannot auto-detect the archiver for OpenBSD's clang; set
-              # CMAKE_AR and both compiler-specific pairs. The CXX pair since the
-              # framework became a static library of LTO objects: the archive
-              # step asked for CMAKE_CXX_COMPILER_AR and got NOTFOUND.
-              EXTRA_CMAKE="-DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib \
-                -DCMAKE_C_COMPILER_AR=/usr/bin/ar -DCMAKE_C_COMPILER_RANLIB=/usr/bin/ranlib \
-                -DCMAKE_CXX_COMPILER_AR=/usr/bin/ar -DCMAKE_CXX_COMPILER_RANLIB=/usr/bin/ranlib" ;;
-            netbsd)
-              # NetBSD base has pkg_add (no pkgin by default); point it at the
-              # pkgsrc binary packages for this release/arch. The pkgsrc binaries
-              # are built against newer curl/nghttp2 than the base image ships and
-              # pkg_add refuses to upgrade installed packages in place, so drop the
-              # old curl/nghttp2 first so the new ones install cleanly. Skip git
-              # (not needed to build; sources are already synced). NOTE: pkgsrc's
-              # 'ninja' package is an IRC client, not the build tool, so build
-              # with GNU make + the "Unix Makefiles" generator instead.
-              # pkgsrc dirs use their own arch names (arm64 -> aarch64); uname -m
-              # does not match, so map explicitly.
-              case "${{ matrix.arch }}" in
-                x86-64) PKG_ARCH="amd64" ;;
-                arm64)  PKG_ARCH="aarch64" ;;
-                *)      PKG_ARCH="$(uname -m)" ;;
-              esac
-              sudo /usr/sbin/pkg_delete curl nghttp2 2>/dev/null || true
-              sudo env PKG_PATH="https://cdn.NetBSD.org/pub/pkgsrc/packages/NetBSD/$PKG_ARCH/${{ matrix.version }}/All/" \
-                /usr/sbin/pkg_add cmake pkgconf gmake
-              GENERATOR="Unix Makefiles"
-              # CMake can't auto-detect the archiver on NetBSD either; point it
-              # at the base ar/ranlib.
-              EXTRA_CMAKE="-DCMAKE_MAKE_PROGRAM=/usr/pkg/bin/gmake \
-                -DCMAKE_AR=/usr/bin/ar -DCMAKE_RANLIB=/usr/bin/ranlib \
-                -DCMAKE_C_COMPILER_AR=/usr/bin/ar -DCMAKE_C_COMPILER_RANLIB=/usr/bin/ranlib \
-                -DCMAKE_CXX_COMPILER_AR=/usr/bin/ar -DCMAKE_CXX_COMPILER_RANLIB=/usr/bin/ranlib" ;;
-          esac
-          rm -rf build
-          cmake -B build/release -G "$GENERATOR" -DCMAKE_BUILD_TYPE=Release -DPRODUCTION_BUILD=ON $EXTRA_CMAKE
-          cmake --build build/release
-          # Static test: the binary exists, is executable, and has the ELF magic
-          # (portable check with od; `file` is not always present on the BSDs).
-          BIN=build/release/${{ inputs.project_name }}
-          test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
-          test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
-          test -s "$BIN" || { echo "FAIL: $BIN empty"; exit 1; }
-          MAGIC=$(od -An -tx1 -N4 "$BIN" | tr -d ' \n')
-          [ "$MAGIC" = "7f454c46" ] || { echo "FAIL: not an ELF (magic=$MAGIC)"; exit 1; }
-          echo "PASS: static binary checks ($(wc -c < "$BIN") bytes)"
-          cmake --build build/release --target pack_resources
-          sh tools/shipped_check.sh "$GENERATOR" "$EXTRA_CMAKE" "${{ inputs.project_name }}"
-          sh tools/render_check.sh "$GENERATOR" "$EXTRA_CMAKE" "${{ inputs.project_name }}"
+      # INSIDE the VM: tools/ci/bsd_vm.sh installs, builds, packs, starts the
+      # release as it ships and renders a frame. One line, ASCII, and stdin from
+      # /dev/null: cross-platform-actions carries this block into the VM through
+      # its cpa.sh shell, which cut long scripts off in silence and mangled
+      # non-ASCII bytes, and a game reading stdin eats what follows it
+      # (tools/portable_check.sh holds the size and the bytes).
+      - name: Build, pack and run inside the VM
+        run: sh tools/ci/bsd_vm.sh "${{ matrix.os }}" "${{ matrix.arch }}" "${{ matrix.version }}" "${{ inputs.project_name }}" < /dev/null
 
-
-
-      # The VM script has to have run all the way to its last line. See the note
-      # where the marker is written: a shell that stops early and exits 0 turns
-      # this whole job into a green that proves nothing, and it has happened.
-      - name: The VM script reached its end
+      # On the runner again: the VM's script reached its end (a shell that
+      # stops early can exit 0), OpenBSD's ksh check read back, the archive
+      # packed, held to its size budget and to what rmp.toml says.
+      - name: Package, size and rmp.toml
         shell: bash
-        run: |
-          set -euo pipefail
-          if [ ! -f build/memory/.rmp-render-complete ]; then
-            echo "FAIL: the build step reported success but did not reach its last line."
-            echo "       Something stopped it early and the shell exited 0 anyway."
-            echo "       Look at the end of the previous step's output for where it stops."
-            exit 1
-          fi
-          echo "  ok    the VM script ran to completion"
-
-      # `rmp` under OpenBSD's ksh, which is its /bin/sh too: the one shell
-      # family no other job has. A step of its own, not lines in the build
-      # script above, which lives under a size limit. OpenBSD installs Python
-      # by its versioned name -- python3.12, no python3 -- which is why the
-      # launcher asks for each version by name. The loop asks for the binary,
-      # not pkg_add's status: its first version stopped at "Can't find
-      # python%3.13" as if that were a success, and installed nothing.
-      - name: rmp under ksh (OpenBSD)
-        if: matrix.os == 'openbsd'
-        run: |
-          set -e
-          for v in 3.14 3.13 3.12 3.11; do
-            sudo pkg_add -I "python%$v" || true
-            if command -v "python$v" > /dev/null; then break; fi
-          done
-          mkdir -p build/ksh
-          ls /usr/local/bin | grep '^python' > build/ksh/pythons.txt || true
-          ksh ./rmp help > build/ksh/help.txt 2>&1 || echo "exit $?" >> build/ksh/help.txt
-
-      # Read back on the runner: OpenBSD's sh has exited 0 on a syntax error,
-      # so the VM step going green proves nothing on its own.
-      - name: rmp under ksh printed its help
-        if: matrix.os == 'openbsd'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f build/ksh/help.txt || { echo "FAIL: the ksh step left no output"; exit 1; }
-          echo "pythons in the VM: $(tr '\n' ' ' < build/ksh/pythons.txt)"
-          cat build/ksh/help.txt
-          grep -q '^usage: rmp' build/ksh/help.txt || { echo "FAIL: ksh ./rmp help printed no usage"; exit 1; }
-          if grep -q '^exit ' build/ksh/help.txt; then echo "FAIL: ksh ./rmp help failed"; exit 1; fi
-          echo "PASS: rmp runs under OpenBSD's ksh"
-
-      # The cpa.sh shell syncs the VM filesystem back to the runner after each
-      # step, so build/ is available here. This step runs on the RUNNER (shell:
-      # bash overrides the job's cpa.sh default) to package + upload the artifact.
-      - name: Package BSD artifact
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN="build/release/${{ inputs.project_name }}"
-          test -f "$BIN" || { echo "FAIL: binary not synced back from VM"; exit 1; }
-          mkdir -p package/resources
-          # LICENSES.txt: the full notice of everything vendored, generated by
-          # tools/configure.py from the licence files in thirdparty/. Absent
-          # when [deploy] licenses = false, which is why this is not a hard cp.
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          # resources.rres and nothing else, the same as every other archive --
-          # or the loose files, for a game in plain C (tools/ship_resources.sh).
-          # The pack is made in the VM (see the note above the build step); if
-          # it is not here, the workspace did not sync back, and the script
-          # fails on that rather than quietly shipping a different archive.
-          sh tools/ship_resources.sh package
-          # UPX packs the copy that ships, after it is in package/. For the
-          # whole early life of this job upx rewrote build/release/<name> after
-          # the zip had been given the uncompressed copy, so [upx] did nothing
-          # at all here while reporting a percentage. Packing the copy cannot
-          # miss the zip, and leaves build/release/ the binary the linker
-          # wrote, which the size budget below reads.
-          #
-          # And no `|| true`. upx_pack.sh already exits 0 when the target is not
-          # in [upx] and when there is no published upx for this architecture --
-          # which is the normal case on the BSDs. The only things `|| true`
-          # could ever hide were a checksum mismatch and a failed `upx -t`.
-          cp "$BIN" package/
-          SHIP="package/${{ inputs.project_name }}"
-          BEFORE=$(wc -c < "$SHIP")
-          UPX_OUT=$(bash tools/upx_pack.sh "${{ matrix.target }}" "package/${{ inputs.project_name }}")
-          printf '%s\n' "$UPX_OUT"
-          AFTER=$(wc -c < "$SHIP")
-          # The gate the reported percentage was standing in for. Applicability
-          # comes from the script's own report rather than from a second copy of
-          # the rule here: it declines for three reasons (not in [upx] enabled,
-          # no published upx for this architecture, over [upx] max_size_mb) and
-          # all three say "leaving the binary alone".
-          if printf '%s' "$UPX_OUT" | grep -q "leaving the binary alone"; then
-            if [ "$AFTER" -ne "$BEFORE" ]; then
-              echo "FAIL: upx declined but the binary changed size ($BEFORE -> $AFTER)."
-              exit 1
-            fi
-            echo "  ok    upx did not apply to ${{ matrix.target }}; the binary is untouched"
-          else
-            if [ "$AFTER" -ge "$BEFORE" ]; then
-              echo "FAIL: upx ran on ${{ matrix.target }} and the binary did not shrink"
-              echo "       ($BEFORE -> $AFTER bytes). It packed the wrong file, or none."
-              exit 1
-            fi
-            echo "  ok    upx packed the binary that goes in the zip ($BEFORE -> $AFTER)"
-          fi
-          cd package && zip -r "../bsd-${{ matrix.os }}-${{ matrix.arch }}-build.zip" .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure) -- on
-      # the runner, out of the VM's script and its size limit. The measured line
-      # is printed either way, so this log is all it takes to update the file.
-      - name: Within its size budget
-        shell: bash
-        run: python3 tools/size_check.py "${{ matrix.target }}" "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        shell: bash
-        run: python3 tools/toml_check.py "${{ matrix.target }}" "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+        run: ./rmp ci bsd finish "${{ matrix.target }}" "${{ matrix.os }}" "${{ matrix.arch }}" "${{ inputs.project_name }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:

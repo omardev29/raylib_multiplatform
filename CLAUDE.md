@@ -460,6 +460,32 @@ here so that nobody "fixes" one back.
   a GitLab pipeline) is planned, not done; `[ci] gitlab_paid_runners` (false
   by default) already says whether that pipeline will build macos and ios on
   GitLab's paid macOS runners, and until it exists, true says it does nothing.
+- **CI's logic lives in `tools/ci/`, and a workflow only says where it runs**
+  (Omar, 2026-12-09). A job is `rmp ci <job> ...` -- `tools/ci/<job>.sh`, the
+  same script GitHub Actions, GitLab CI and a developer run (in the build
+  image, for the Linux ones: `tools/dev_shell.sh ./rmp ci linux release
+  linux-x64-glibc` is that job, here) -- and the YAML says the runner, the
+  image, the secrets, the artifacts and the order, with what is GitHub's or
+  GitLab's alone in their own files. `tools/ci/lib.sh` is what a job asks of
+  the service it runs on, said for each: a stage of the log (a group, a
+  section, a heading), a failure named for its stage outside it, a warning on
+  the run's page, the run's summary, an output a later job reads. The Linux
+  and BSD jobs are scripts (`linux.sh`, `bsd.sh`, and `bsd_vm.sh`, which runs
+  in the VM); the rest of the workflows follow, and then a GitLab pipeline
+  that calls the same jobs. What a workflow's step was held to, its script is
+  held to: shellcheck over `tools/ci/` in the lint job, every gate that read
+  the workflows reads the scripts they run (`job_code()`, `ci_scripts_called()`,
+  `ci_script_images()` in `tests/configure_test.py`), and a test that ran a
+  step runs the script, with stand-ins, in a `CiSandbox`.
+- **A BSD job fails, saying why, on a machine that cannot hold its VM**
+  (Omar, 2026-12-09). `rmp ci bsd prepare` asks the runner before the VM
+  exists: the VM's 2 cores and 6 GiB and 1 core and 2 GiB beside them, 8 GiB
+  free for its disk and builds, and KVM for a VM of the runner's own
+  architecture (arm64's is translated whatever the runner has). Started
+  anyway, the VM took the runner down with it -- GitHub's smaller runners for a
+  private repository died as "The runner has received a shutdown signal" -- or
+  ran for hours past the timeout. The size is said there once and the
+  workflow reads it from the step's outputs (`BsdJobTest`).
 - **`rmp package` makes here what a release ships** (Omar, 2026-10-31):
   desktop, windows, web and android (signed with the developer's upload key,
   from the four `ANDROID_KEY*` variables). The web and Android jobs run it and
@@ -1014,7 +1040,7 @@ here so that nobody "fixes" one back.
   report sink `begin_run()` installs) -- in an e2e shot too -- and a boot that
   reported one fails: `rmp test smoke`, a game's included, every boot in
   `examples_build.sh`, `render_check.sh`, `shipped_check.sh` and every boot step
-  CI runs under a frame budget (`_linux.yml`, `_windows.yml`, the iOS
+  CI runs under a frame budget (`tools/ci/linux.sh`, `_windows.yml`, the iOS
   simulator's) require `RAY_TEST_REPORTS=0` -- a game in plain C, with no
   `src/rmp/`, prints no count and is spared (`EveryBootRequiresNoReportTest`).
   The web boots with no frame budget and prints none.
@@ -1370,9 +1396,9 @@ Each of these was a real bug, found by reproducing rather than by reading.
   string` on an unplaceable line, the other landed where the script happened to
   parse, so the shell hit EOF and **exited 0** and the step passed having run
   half of itself. Anything substantial goes in a committed file —
-  `tools/render_check.sh` — which rsyncs in with the workspace, costs one line
-  in the workflow, and can be run on a laptop instead of twenty minutes at a
-  time in a VM.
+  `tools/ci/bsd_vm.sh` now, the whole of the VM's work — which rsyncs in with
+  the workspace, costs one line in the workflow, and can be run on a BSD
+  machine instead of twenty minutes at a time in a VM.
 - **A game started inside the BSD VM's script eats the rest of the script.**
   cross-platform-actions feeds the step's script to the VM's shell on STDIN,
   and raylib's headless platform (`rcore_memory.c`) polls the keyboard with a
@@ -1391,7 +1417,8 @@ Each of these was a real bug, found by reproducing rather than by reading.
   back as `sh: 83: Syntax error: Unterminated quoted string`, with a line number
   from the generated script and in a step whose real job was to build the game.
   The block that had worked for months contained zero of them. Checked by
-  `tools/portable_check.sh`.
+  `tools/portable_check.sh`, on the block and on `tools/ci/bsd_vm.sh`, which it
+  runs.
 - **macOS ships bash 3.2 and always will** (bash went GPLv3). `mapfile`,
   `readarray`, `stat -c`, `grep -P`, `readlink -f`, `nproc` and `sed -i` without
   an argument are all GNU or bash-4 only. `tools/portable_check.sh` rejects them

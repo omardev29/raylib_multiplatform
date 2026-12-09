@@ -632,8 +632,8 @@ targets — but see the Android note below before you try it there.
 
 So a file the pack cannot serve -- a song `LoadMusicStream` opens itself -- works in development,
 works on Web and Android, and is missing only in the packaged desktop builds of the first row. If you
-need one, extend the `package/` step in `.github/workflows/_linux.yml`, `_windows.yml`, `_apple.yml`
-and `_bsd.yml` to copy it alongside the pack.
+need one, extend the `package/` step in `tools/ci/linux.sh`, `.github/workflows/_windows.yml`,
+`_apple.yml` and `tools/ci/bsd.sh` to copy it alongside the pack.
 
 > The pack is also never used on **Android**, whatever you do. rres opens the container with plain
 > `fopen`, and inside an APK there is no such file — raylib reaches its assets through
@@ -1192,17 +1192,19 @@ checks it chose DRM/KMS, built `build/debug-drm` and booted.
 ### Layout
 
 One orchestrator plus one reusable workflow per platform group. `ci.yml` is the only file you
-normally read or edit.
+normally read or edit. What a job does is moving out of the YAML into `tools/ci/<job>.sh`, run as
+`rmp ci <job>` by GitHub Actions, by a GitLab pipeline and by you: the Linux and BSD jobs are there
+already, and `rmp ci` lists them.
 
 | File | What it does |
 |---|---|
 | `ci.yml` | Triggers, the fast-lane/full decision, the build-image pin, and the job graph |
-| `_linux.yml` | x64, ARM64, RISC-V (in the frozen image) |
+| `_linux.yml` | x64, ARM64, RISC-V, musl, DRM (in the frozen image): `rmp ci linux`, `tools/ci/linux.sh` |
 | `_web.yml` | Emscripten build + headless-Chromium boot/render test |
 | `_windows.yml` | x64 (native, real render test) and ARM64 (MSVC cross) |
 | `_apple.yml` | macOS universal binary + iOS xcframework, app and simulator test |
 | `_android.yml` | Debug APK + release AAB |
-| `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs |
+| `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs: `rmp ci bsd`, `tools/ci/bsd.sh` and `bsd_vm.sh` |
 | `_release.yml` | `SHA256SUMS` + GitHub Release |
 | `_itch.yml` | itch.io upload with butler |
 | `_firebase.yml` | Firebase Test Lab robo test on a real Android device |

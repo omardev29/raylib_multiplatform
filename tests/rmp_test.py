@@ -721,6 +721,52 @@ class DispatchTest(unittest.TestCase):
             self.assertIn("not inside a project", err)
 
 
+class CiTest(unittest.TestCase):
+    """`rmp ci JOB`: one of CI's jobs, run here by the script GitHub and GitLab
+    call (tools/ci/JOB.sh), its arguments handed on and its status returned."""
+
+    def project(self, tmp: str) -> Path:
+        game = fake_project(Path(tmp) / "g")
+        ci = game / "tools" / "ci"
+        ci.mkdir(parents=True)
+        (ci / "lib.sh").write_text("# shared\n")
+        (ci / "bsd_vm.sh").write_text("# runs in the VM\n")
+        (ci / "linux.sh").write_text('echo "linux $*"; exit 3\n')
+        (ci / "bsd.sh").write_text('echo "bsd $*"\n')
+        return game
+
+    def test_the_jobs_are_the_scripts_but_what_they_share_and_the_vms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, _ = call(["ci"], cwd=self.project(tmp))
+        self.assertEqual(code, 0)
+        self.assertEqual(out.split(), ["bsd", "linux"])
+
+    def test_the_frameworks_jobs(self):
+        code, out, _ = call(["ci", "list"])
+        self.assertEqual(code, 0)
+        self.assertIn("bsd", out.split())
+        self.assertNotIn("lib", out.split())
+
+    def test_a_job_gets_its_arguments_and_gives_its_status(self):
+        if sys.platform == "win32":
+            self.skipTest("the stand-in jobs are sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            game = self.project(tmp)
+            got = subprocess.run([sys.executable, str(REPO / "tools" / "rmp.py"), "ci", "linux",
+                                  "linux-x64-glibc", "two words"], cwd=game, capture_output=True,
+                                 text=True)
+        self.assertEqual(got.returncode, 3, got.stdout + got.stderr)
+        self.assertIn("linux linux-x64-glibc two words", got.stdout)
+
+    def test_an_unknown_job_is_refused_with_the_list(self):
+        with tempfile.TemporaryDirectory() as tmp, recording() as rec:
+            code, out, err = call(["ci", "lnux"], cwd=self.project(tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("no CI job called 'lnux'", out + err)
+        self.assertIn("  bsd\n  linux", out + err)
+        self.assertEqual(rec.calls, [])
+
+
 class RootTest(unittest.TestCase):
     def test_found_from_a_folder_deep_inside(self):
         self.assertEqual(rmp.find_root(REPO / "examples" / "games"), REPO)
@@ -2879,6 +2925,26 @@ def code_lines(script: str) -> str:
                      if not line.lstrip().startswith("#"))
 
 
+def ci_scripts_code(code: str, replaced: dict | None = None) -> str:
+    """The code of every tools/ci/ script `code` runs -- as `rmp ci <job>` or
+    by its path -- and of the ones they run, each once: a step's logic that
+    moved out of the workflow is still the step's. `replaced` stands a text in
+    for a script, by its path."""
+    seen, out, todo = set(), [], [code]
+    while todo:
+        text = code_lines(todo.pop())
+        for name in re.findall(r"\brmp ci ([a-z0-9_]+)", text) + \
+                re.findall(r"tools/ci/([a-z0-9_]+)\.sh", text):
+            rel = f"tools/ci/{name}.sh"
+            if rel in seen or not (REPO / rel).is_file():
+                continue
+            seen.add(rel)
+            body = (replaced or {}).get(rel) or (REPO / rel).read_text()
+            out.append(code_lines(body))
+            todo.append(body)
+    return "\n".join(out)
+
+
 def job_steps(jobs: dict, name: str):
     """(gated, code) for each step of one job of ci.yml. A job gated on the
     framework gates every step in it."""
@@ -3291,6 +3357,7 @@ class CiModeTest(unittest.TestCase):
                         continue
                     code = code_lines(str(step.get("run", "")))
                     code += " " + " ".join(str(v) for v in (step.get("with") or {}).values())
+                    code += "\n" + ci_scripts_code(code, replaced)
                     where = f"{rel}: {job_name} / {step.get('name', step.get('uses'))}"
                     if re.search(r"(?<![\w/.-])examples(?![\w/-])", code):
                         found.append(f"{where} uses examples/")
@@ -3324,17 +3391,20 @@ class CiModeTest(unittest.TestCase):
                              "        if: inputs.framework\n",
              "      - name: Examples still compile (MSVC)\n",
              "_windows.yml: x64 / Examples still compile (MSVC) uses examples/"),
-            ("_linux.yml", "if [ -f tests/fixtures/render_hash.txt ]; then",
+            ("tools/ci/linux.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
              "if true; then",
              "reads tests/fixtures/render_hash.txt without asking if it is there"),
         ]
         for name, before, after, says in cases:
             with self.subTest(workflow=name, says=says):
-                original = (WORKFLOWS / name).read_text()
+                path = (REPO / name) if "/" in name else (WORKFLOWS / name)
+                original = path.read_text()
                 self.assertEqual(original.count(before), 1)
                 found = self.offences(tracked, {name: original.replace(before, after)})
-                self.assertEqual(len(found), 1, found)
-                self.assertIn(says, found[0])
+                # A script's mistake is in every job that runs it.
+                self.assertEqual(len(found), 1 if path.parent == WORKFLOWS else 9, found)
+                for one in found:
+                    self.assertIn(says, one)
 
 
 class MachineReadableTest(unittest.TestCase):
@@ -6717,11 +6787,21 @@ class ConsoleInCiTest(unittest.TestCase):
     Seen red with the step's XDG_SESSION_TYPE taken out, and with an
     RMP_DRM=1 put in (the override would hide the detection)."""
 
-    def step(self, workflow=None):
-        jobs = (workflow or load_workflow(self, "_linux.yml"))["jobs"]
-        steps = [s for s in jobs["drm-x64-run"]["steps"] if "./rmp run" in str(s.get("run", ""))]
-        self.assertEqual(len(steps), 1, "drm-x64-run has no step that runs ./rmp run")
-        return code_lines(steps[0]["run"]), jobs["drm-x64-run"]
+    LINUX = REPO / "tools" / "ci" / "linux.sh"
+    STAGE = 'ci_stage "rmp run on a console -- chose DRM/KMS, built, booted"'
+
+    def step(self, script: str | None = None):
+        """The stage of tools/ci/linux.sh's drm_run that runs ./rmp run, and
+        the drm-x64-run job that runs it."""
+        jobs = load_workflow(self, "_linux.yml")["jobs"]
+        job = jobs["drm-x64-run"]
+        self.assertTrue(any("rmp ci linux run linux-x64-glibc-drm" in str(s.get("run", ""))
+                            for s in job["steps"]), "drm-x64-run does not run drm_run")
+        text = code_lines(script if script is not None else self.LINUX.read_text())
+        self.assertEqual(text.count(self.STAGE), 1, "drm_run has no stage that runs ./rmp run")
+        stage = text[text.index(self.STAGE):]
+        stage = stage[:stage.index('echo "PASS: rmp chose DRM/KMS on a console')]
+        return stage, job
 
     @staticmethod
     def said():
@@ -6746,10 +6826,8 @@ class ConsoleInCiTest(unittest.TestCase):
             command = self.rmp_run_command(run)
         except ValueError:
             return ["no `docker run ... ./rmp run`"]
-        # Each on the container that runs rmp, not anywhere in the step: the
-        # ldd container has --network none too.
         flags = {
-            "the build image": '"${{ inputs.build_image }}"',
+            "the build image": '"$image"',
             "the vkms card, and no other": '--device "$VKMS_CARD:/dev/dri/card0"',
             "no network": "--network none",
             "a console's session": "-e XDG_SESSION_TYPE=tty",
@@ -6759,30 +6837,24 @@ class ConsoleInCiTest(unittest.TestCase):
         found = [f"missing on the rmp container {what}: {text}" for what, text in flags.items()
                  if text not in command]
         wanted = {
-            "rmp run itself": "./rmp run < /dev/null 2>&1",
+            "rmp run itself": './rmp run > "$out" 2>&1 < /dev/null',
             "the decision, as rmp says it": decision.split(" and ")[0],
             "PLATFORM=DRM in CMake": "=== PLATFORM: DRM/KMS, no X11 and no Wayland ===",
             "the framework held to its sanitizers": (
-                'MODE=$(python3 tools/rmp.py --mode)\nif [ "$MODE" = framework ]; then\n'
-                '  echo "$OUT" | grep -qF "=== SANITIZERS: address, undefined ===" \\\n'),
-            "the folder": 'test -x "build/debug-drm/$NAME"',
-            "not the desktop's": "test ! -e build/debug ",
+                'mode=$(python3 tools/rmp.py --mode)\n  if [ "$mode" = framework ]; then\n'
+                '    grep -qF "=== SANITIZERS: address, undefined ===" "$out" \\\n'),
+            "the folder": '[ -x "build/debug-drm/$name" ]',
+            "not the desktop's": "[ ! -e build/debug ]",
             "the cache": "PLATFORM:STRING=DRM",
-            "libdrm linked": "grep -q libdrm ldd.txt",
+            "libdrm linked": "grep -q libdrm",
             "no X11 linked": "libX11|libwayland",
             "the device check": note.split(" of the terminal")[0],
             "the card it takes": rmp.CARD_TAKEN,
-            "booted": "RAY_TEST_BOOT_OK assets_failed=0 ",
-            "drew": "RAY_TEST_RENDER_OK",
-            "ended": "RAY_TEST_DONE_FRAMES",
-            "no mistake of the game's": "if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$'",
+            "every marker, and no mistake of the game's": 'ci_boot_check "$out"',
             "no sanitizer report": "ERROR: (Address|Leak)Sanitizer|runtime error:",
-            "its status": 'test "$RC" -eq 0',
+            "its status": '[ "$rc" -eq 0 ]',
         }
         found += [f"missing {what}: {text}" for what, text in wanted.items() if text not in run]
-        # A game's [dev] sanitize is [] (`rmp new`), and the step runs in
-        # every game that ships linux-x64-glibc-drm: its sanitizers are the
-        # framework's to require, and nobody else's.
         if run.count("=== SANITIZERS:") != 1:
             found.append("the sanitizers' line is required outside the framework's branch")
         for forbidden in ("RMP_DRM", "-e DISPLAY", "WAYLAND_DISPLAY", "SSH_"):
@@ -6795,70 +6867,88 @@ class ConsoleInCiTest(unittest.TestCase):
         self.assertEqual(self.problems(run), [])
         self.assertGreaterEqual(job["timeout-minutes"], 30, "a sanitized debug build needs time")
         self.assertEqual(job["needs"], "drm-x64")
+        self.assertIn("image=$(build_image)", shell_function(self.LINUX.read_text(), "drm_run"))
 
     def test_the_check_sees_what_it_is_for(self):
         run, _ = self.step()
         command = self.rmp_run_command(run)
         for broken in (run.replace("-e XDG_SESSION_TYPE=tty", ""),
                        run.replace("./rmp run", "-e RMP_DRM=1 ./rmp run"),
-                       run.replace("build/debug-drm/$NAME", "build/debug/$NAME"),
+                       run.replace("build/debug-drm/$name", "build/debug/$name"),
                        run.replace("there is no /dev/input/event*", "no input"),
                        run.replace(rmp.CARD_TAKEN, "a card"),
                        run.replace('--device "$VKMS_CARD:/dev/dri/card0"', ""),
                        run.replace('--device "$VKMS_CARD:/dev/dri/card0"', "--device /dev/dri"),
                        run.replace(command, command.replace("--network none ", "")),
-                       run.replace('if [ "$MODE" = framework ]; then', "if true; then"),
+                       run.replace('if [ "$mode" = framework ]; then', "if true; then"),
+                       run.replace('ci_boot_check "$out"', "true"),
                        run.replace("=== PLATFORM:", "=== SANITIZERS: address, undefined ===\n"
                                    "=== PLATFORM:")):
             with self.subTest():
                 self.assertNotEqual(broken, run, "the mutation did not apply")
                 self.assertNotEqual(self.problems(broken), [])
 
-    def play(self, run: str, framework: bool, sanitized: bool,
-             reports="0") -> subprocess.CompletedProcess:
-        """The step's own script, in a project of its own, with docker a
-        stand-in that prints what `rmp run` would and builds nothing: the
-        framework's output, or a game's, with or without the sanitizers, and
-        the count of the game's mistakes the framework reported (None: no
-        count, a game in plain C, with no src/rmp/)."""
+    def play(self, framework: bool, sanitized: bool, reports="0") -> subprocess.CompletedProcess:
+        """`rmp ci linux run linux-x64-glibc-drm`, all of it, in a project of
+        its own: sudo, modprobe and the vkms finder stand-ins, and a docker
+        that boots the archive on the card, fails it with none, and prints for
+        `./rmp run` what it would -- the framework's output, or a game's, with
+        or without the sanitizers, and the count of the game's mistakes the
+        framework reported (None: no count, a game in plain C, no src/rmp/)."""
         decision, note = self.said()
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         project = fake_project(tmp / "p", framework=framework)
+        shutil.copytree(REPO / "tools" / "ci", project / "tools" / "ci")
+        (project / "thirdparty").mkdir()
+        (project / "thirdparty" / "FROZEN_VERSIONS.md").write_text("build_image_digest sha256:1\n")
         if reports is not None:
             (project / "src" / "rmp").mkdir(parents=True)
-        shutil.copy(RMP_PY, project / "tools" / "rmp.py")
         build = project / "build" / "debug-drm"
         build.mkdir(parents=True)
         (build / "demo").write_text("")
         (build / "demo").chmod(0o755)
         (build / "CMakeCache.txt").write_text("PLATFORM:STRING=DRM\n")
+        artifact = project / "build" / "ci" / "linux-x64-glibc-drm"
+        artifact.mkdir(parents=True)
+        (artifact / "linux-x64-glibc-drm-build.zip").write_text("zip")
         out = tmp / "out.txt"
+        boot = ("RAY_TEST_BOOT_OK assets_failed=0 frames=10\nRAY_TEST_RENDER_OK pixels=1\n"
+                "RAY_TEST_DONE_FRAMES 10\n"
+                + ("" if reports is None else f"INFO: RAY_TEST_REPORTS={reports}\n"))
         out.write_text("\n".join([
             f"  console  {decision}",
             "-- === PLATFORM: DRM/KMS, no X11 and no Wayland ===",
             *(["-- === SANITIZERS: address, undefined ==="] if sanitized else []),
             f"  screen   the game draws on /dev/dri/card0, {rmp.CARD_TAKEN}",
-            f"  note     {note}",
-            "RAY_TEST_BOOT_OK assets_failed=0 frames=10",
-            "RAY_TEST_RENDER_OK pixels=1",
-            "RAY_TEST_DONE_FRAMES 10",
-            *([] if reports is None else [f"INFO: RAY_TEST_REPORTS={reports}"]), ""]))
+            f"  note     {note}", ""]) + boot)
+        (tmp / "boot.txt").write_text(boot)
         stubs = tmp / "bin"
         stubs.mkdir()
-        (stubs / "docker").write_text(
-            '#!/bin/sh\nfor a in "$@"; do\n'
-            '  [ "$a" = ldd ] && { echo "libdrm.so.2 => /usr/lib/libdrm.so.2"; exit 0; }\n'
-            f'done\ncat "{out}"\n')
-        (stubs / "docker").chmod(0o755)
-        (stubs / "python3").symlink_to(sys.executable)
-        script = run.replace("${{ inputs.project_name }}", "demo") \
-            .replace("${{ inputs.build_image }}", "image")
-        # VKMS_CARD is the job's: the step before writes it to $GITHUB_ENV.
-        return subprocess.run(["bash", "-c", script], cwd=project, capture_output=True, text=True,
-                              env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}",
-                                       VKMS_CARD="/dev/dri/card1"),
-                              timeout=60)
+        programs = {
+            "docker": f"""case "$*" in
+  pull*|*"--entrypoint ls"*) exit 0 ;;
+  *"--entrypoint ldd"*) echo "libdrm.so.2 => /usr/lib/libdrm.so.2"; exit 0 ;;
+  *"./rmp run"*) cat "{out}"; exit 0 ;;
+  *--device*) cat "{tmp / 'boot.txt'}"; exit 0 ;;
+  *) echo "RAY_TEST_BOOT_FAIL no window"; exit 1 ;;
+esac""",
+            "sudo": 'exec "$@"', "modinfo": "exit 0", "modprobe": "exit 0", "ls": "exit 0",
+            "unzip": 'mkdir -p "$4" && : > "$4/demo"',
+            "python3": f"""case "$1 $2" in
+  "tools/configure.py --print-name") echo demo ;;
+  "tools/rmp.py --mode") echo {"framework" if framework else "game"} ;;
+  "tools/vkms_display.py --github-env") echo "VKMS_CARD=/dev/dri/card1" >> "$3" ;;
+esac""",
+        }
+        for name, body in programs.items():
+            (stubs / name).write_text(f"#!/bin/sh\n{body}\n")
+            (stubs / name).chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GITLAB_CI")}
+        return subprocess.run(["bash", "tools/ci/linux.sh", "run", "linux-x64-glibc-drm"],
+                              cwd=project, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              env={**env, "PATH": f"{stubs}:{os.environ['PATH']}"}, timeout=60)
 
     def test_a_game_passes_and_the_framework_is_held_to_its_sanitizers(self):
         """The step runs in every game that ships linux-x64-glibc-drm, and a
@@ -6866,11 +6956,10 @@ class ConsoleInCiTest(unittest.TestCase):
         required of every project: a game's release would have failed here."""
         if os.name == "nt":
             self.skipTest("bash")
-        run, _ = self.step()
         for framework, sanitized, passes in ((True, True, True), (False, False, True),
                                              (False, True, True), (True, False, False)):
             with self.subTest(framework=framework, sanitized=sanitized):
-                got = self.play(run, framework, sanitized)
+                got = self.play(framework, sanitized)
                 said = got.stdout + got.stderr
                 self.assertEqual(got.returncode == 0, passes, said)
                 if passes:
@@ -6885,15 +6974,20 @@ class ConsoleInCiTest(unittest.TestCase):
         plain C has no framework to count. Seen red: the step passed both."""
         if os.name == "nt":
             self.skipTest("bash")
-        run, _ = self.step()
         for reports, passes in (("0", True), ("1", False), ("10", False), ("", False),
                                 (None, True)):
             with self.subTest(reports=reports):
-                got = self.play(run, True, True, reports=reports)
+                got = self.play(True, True, reports=reports)
                 self.assertEqual(got.returncode == 0, passes, got.stdout + got.stderr)
                 if not passes:
                     self.assertIn("FAIL: the framework reported a mistake in the game",
                                   got.stdout)
+
+
+def shell_function(text: str, name: str) -> str:
+    """The body of `name() {` ... `}` at the left margin of a shell script."""
+    m = re.search(rf"(?ms)^{re.escape(name)}\(\) \{{\n(.*?)^\}}$", text)
+    return m.group(1) if m else ""
 
 
 if __name__ == "__main__":

@@ -6,7 +6,10 @@
 #
 # Every one builds inside the frozen image, so the toolchain is identical to the
 # one recorded in thirdparty/FROZEN_VERSIONS.md and nothing is downloaded at job
-# time. Five are also run and must render a frame: x64 and ARM64 under xvfb,
+# time. WHAT a job does is tools/ci/linux.sh -- `rmp ci linux release TARGET`,
+# and `rmp ci linux run TARGET` for the two started outside the image -- the
+# same script GitLab's pipeline and a developer run: this file says where it
+# runs, in which image, and what it uploads. Five are also run and must render a frame: x64 and ARM64 under xvfb,
 # musl on Alpine (musl-x64-run), x64 DRM on a vkms virtual display
 # (drm-x64-run), and RISC-V under QEMU user-mode emulation in the image, there
 # being no riscv64 runner. ARM64 DRM is for hardware vkms does not resemble, so
@@ -55,6 +58,10 @@ env:
   RMP_REQUIRE_PROTOCOLS: "1"
 
 jobs:
+  # The fast lane's one Linux target: built against [linux] glibc's floor
+  # (tools/linux_build.sh), read for its glibc, its hardening and its
+  # machine, booted under Xvfb, packed, measured, and its archive started
+  # from another folder.
   x64:
     if: contains(fromJSON(inputs.targets), 'linux-x64-glibc')
     runs-on: ubuntu-24.04
@@ -66,159 +73,13 @@ jobs:
       image: ${{ inputs.build_image }}
     defaults:
       run:
-        # Container jobs default to `sh -e {0}`, which has no `pipefail`;
-        # `set -euo pipefail` dies with "Illegal option". Be explicit.
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # One step instead of configure + build, because [linux] glibc decides
-      # which compiler this uses. Empty and it is the ordinary release preset;
-      # set and it is zig cc targeting that glibc, so the binary runs on
-      # distributions older than this runner. See tools/linux_build.sh.
-      - name: Configure + build (game + rres packer)
-        run: bash tools/linux_build.sh build/release
-
-      # The floor is a claim about every machine that is NOT this one, so it has
-      # to be checked here rather than discovered by a player. The failure it
-      # prevents is "version GLIBC_2.39 not found" and nothing else.
-      - name: It runs on older distributions than this one
-        run: bash tools/glibc_check.sh build/release/${{ inputs.project_name }}
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-
-      - name: Pack resources (AES rres)
-        run: cmake --build build/release --target pack_resources
-
-      - name: Test (static) — binary exists, is x86-64 ELF, executable
-        run: |
-          set -e
-          BIN=build/release/${{ inputs.project_name }}
-          test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
-          test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
-          test -s "$BIN" || { echo "FAIL: $BIN empty"; exit 1; }
-          # Portable ELF checks with od (`file` is not installed in the image):
-          # magic 7f454c46, e_machine at offset 0x12 (x86-64 = 0x003E -> "3e00").
-          MAGIC=$(od -An -tx1 -N4 "$BIN" | tr -d ' \n')
-          [ "$MAGIC" = "7f454c46" ] || { echo "FAIL: not an ELF (magic=$MAGIC)"; exit 1; }
-          MACHINE=$(od -An -tx1 -j18 -N2 "$BIN" | tr -d ' \n')
-          [ "$MACHINE" = "3e00" ] || { echo "FAIL: not x86-64 (e_machine=$MACHINE)"; exit 1; }
-          # A shipped binary must not carry DWARF. It went unnoticed once and
-          # cost 3.7 MB of the 4.6: zig cc emits debug info for its own bundled
-          # libc and compiler-rt, and nothing in the release path took it back
-          # out. -Wl,-s in CMakeLists.txt does now; this is what notices if it
-          # ever stops, on the one job that builds natively for its own arch.
-          if objdump -h "$BIN" | grep -q '\.debug_'; then
-            echo "FAIL: release binary carries debug sections."
-            echo "      Is the -Wl,-s block still in CMakeLists.txt, and did"
-            echo "      check_linker_flag accept it? Sections found:"
-            objdump -h "$BIN" | grep '\.debug_'
-            exit 1
-          fi
-          echo "PASS: static binary checks ($(wc -c < "$BIN") bytes, stripped)"
-
-      - name: Test (runtime) — boot headless, render frames, verify pixels
-        run: |
-          set -e
-          OUT=/tmp/ray_test_out.txt
-          # Explicit 24-bit screen: the render read-back needs a real colour
-          # depth, and xvfb-run's default has changed across versions.
-          RAY_TEST_MAX_FRAMES=30 xvfb-run -a -s "-screen 0 1280x720x24" \
-            timeout 180 ./build/release/${{ inputs.project_name }} >"$OUT" 2>&1 \
-            || { echo "FAIL: game exited non-zero"; cat "$OUT"; exit 1; }
-          echo "--- captured output ---"; cat "$OUT"
-          # Non-zero texture dimensions, not just the marker: a missing asset
-          # still boots and still "renders" a background.
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-            || { echo "FAIL: boot marker missing or texture not loaded"; exit 1; }
-          # Booting proves the window and the assets are fine and nothing more.
-          # RAY_TEST_RENDER_OK is the gate that a blank frame cannot pass.
-          grep -q "RAY_TEST_RENDER_OK"   "$OUT" || { echo "FAIL: render marker missing (blank frame?)"; exit 1; }
-          grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: frame marker missing"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: runtime boot + render test"
-
-      - name: Package
-        run: |
-          mkdir -p package/resources
-          # LICENSES.txt: the full notice of everything vendored, generated by
-          # tools/configure.py from the licence files in thirdparty/. Absent
-          # when [deploy] licenses = false, which is why this is not a hard cp.
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          # UPX, if [upx] in the .toml asked for this target, on the copy that
-          # ships: build/release/ keeps the binary the linker wrote, and the
-          # size budget reads the unpacked size from it. A no-op where [upx]
-          # does not apply.
-          bash tools/upx_pack.sh linux-x64-glibc "package/${{ inputs.project_name }}"
-          sh tools/ship_resources.sh package   # the pack; loose files for a plain C game
-          cd package && zip -r ../linux-x64-glibc-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-x64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-x64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # THE ARCHIVE, unzipped, started from a folder with no resources/ in it --
-      # the way a player starts it from a file manager or a shortcut. Every boot
-      # above starts the binary from the repository root, where resources/
-      # happens to be; a release that read "./resources/" from the working
-      # directory passed all of them and loaded nothing for a player. It is
-      # also the binary that ships, so a [upx]-packed one is started here.
-      - name: The archive starts from any folder
-        run: |
-          set -euo pipefail
-          SHIP=$(mktemp -d)
-          ELSEWHERE=$(mktemp -d)
-          SRC_RMP=$PWD/src/rmp   # a game in plain C has none; asked before the cd
-          unzip -q linux-x64-glibc-build.zip -d "$SHIP"
-          OUT="$ELSEWHERE/out.txt"
-          cd "$ELSEWHERE"
-          RAY_TEST_MAX_FRAMES=10 xvfb-run -a -s "-screen 0 1280x720x24" \
-            timeout 180 "$SHIP/${{ inputs.project_name }}" >"$OUT" 2>&1 \
-            || { echo "FAIL: the unzipped game exited non-zero"; cat "$OUT"; exit 1; }
-          tail -20 "$OUT"
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-            || { echo "FAIL: started from another folder, the game did not find its resources/"; exit 1; }
-          grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: frame marker missing"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d "$SRC_RMP" ] && ! grep -q 'RAY_TEST_REPORTS=0$' "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: the archive runs from any folder"
+      - name: Build, check, start and pack linux-x64-glibc
+        run: ./rmp ci linux release linux-x64-glibc
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -246,6 +107,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # x64's job on an arm64 runner: the image is a list of both architectures.
   arm64:
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-arm64-glibc')
     runs-on: ubuntu-24.04-arm
@@ -257,135 +119,13 @@ jobs:
       image: ${{ inputs.build_image }}
     defaults:
       run:
-        # Container jobs default to `sh -e {0}`, which has no `pipefail`;
-        # `set -euo pipefail` dies with "Illegal option". Be explicit.
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Configure + build
-        run: bash tools/linux_build.sh build/release
-
-      - name: It runs on older distributions than this one
-        run: bash tools/glibc_check.sh build/release/${{ inputs.project_name }}
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-
-      - name: Pack resources (AES rres)
-        run: cmake --build build/release --target pack_resources
-
-      - name: Test (static) — binary exists, is aarch64 ELF, executable
-        run: |
-          set -e
-          BIN=build/release/${{ inputs.project_name }}
-          test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
-          test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
-          test -s "$BIN" || { echo "FAIL: $BIN empty"; exit 1; }
-          # Portable ELF checks with od: magic + e_machine (ARM64 = 0x00B7 -> "b700").
-          MAGIC=$(od -An -tx1 -N4 "$BIN" | tr -d ' \n')
-          [ "$MAGIC" = "7f454c46" ] || { echo "FAIL: not an ELF (magic=$MAGIC)"; exit 1; }
-          MACHINE=$(od -An -tx1 -j18 -N2 "$BIN" | tr -d ' \n')
-          [ "$MACHINE" = "b700" ] || { echo "FAIL: not ARM64 (e_machine=$MACHINE)"; exit 1; }
-          echo "PASS: static binary checks ($(wc -c < "$BIN") bytes)"
-
-      - name: Test (runtime) — boot headless, render frames, verify pixels
-        run: |
-          set -e
-          OUT=/tmp/ray_test_out.txt
-          RAY_TEST_MAX_FRAMES=30 xvfb-run -a -s "-screen 0 1280x720x24" \
-            timeout 180 ./build/release/${{ inputs.project_name }} >"$OUT" 2>&1 \
-            || { echo "FAIL: game exited non-zero"; cat "$OUT"; exit 1; }
-          echo "--- captured output ---"; cat "$OUT"
-          # Non-zero texture dimensions, not just the marker: a missing asset
-          # still boots and still "renders" a background.
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-            || { echo "FAIL: boot marker missing or texture not loaded"; exit 1; }
-          grep -q "RAY_TEST_RENDER_OK"   "$OUT" || { echo "FAIL: render marker missing (blank frame?)"; exit 1; }
-          grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: frame marker missing"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: runtime boot + render test"
-
-      - name: Package
-        run: |
-          mkdir -p package/resources
-          # LICENSES.txt: the full notice of everything vendored, generated by
-          # tools/configure.py from the licence files in thirdparty/. Absent
-          # when [deploy] licenses = false, which is why this is not a hard cp.
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          # UPX, if [upx] in the .toml asked for this target, on the copy that
-          # ships: build/release/ keeps the binary the linker wrote, and the
-          # size budget reads the unpacked size from it. A no-op where [upx]
-          # does not apply.
-          bash tools/upx_pack.sh linux-arm64-glibc "package/${{ inputs.project_name }}"
-          sh tools/ship_resources.sh package   # the pack; loose files for a plain C game
-          cd package && zip -r ../linux-arm64-glibc-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-arm64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-arm64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # THE ARCHIVE, unzipped, started from a folder with no resources/ in it --
-      # the way a player starts it from a file manager or a shortcut. Every boot
-      # above starts the binary from the repository root, where resources/
-      # happens to be; a release that read "./resources/" from the working
-      # directory passed all of them and loaded nothing for a player. It is
-      # also the binary that ships, so a [upx]-packed one is started here.
-      - name: The archive starts from any folder
-        run: |
-          set -euo pipefail
-          SHIP=$(mktemp -d)
-          ELSEWHERE=$(mktemp -d)
-          SRC_RMP=$PWD/src/rmp   # a game in plain C has none; asked before the cd
-          unzip -q linux-arm64-glibc-build.zip -d "$SHIP"
-          OUT="$ELSEWHERE/out.txt"
-          cd "$ELSEWHERE"
-          RAY_TEST_MAX_FRAMES=10 xvfb-run -a -s "-screen 0 1280x720x24" \
-            timeout 180 "$SHIP/${{ inputs.project_name }}" >"$OUT" 2>&1 \
-            || { echo "FAIL: the unzipped game exited non-zero"; cat "$OUT"; exit 1; }
-          tail -20 "$OUT"
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-            || { echo "FAIL: started from another folder, the game did not find its resources/"; exit 1; }
-          grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: frame marker missing"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d "$SRC_RMP" ] && ! grep -q 'RAY_TEST_REPORTS=0$' "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: the archive runs from any folder"
+      - name: Build, check, start and pack linux-arm64-glibc
+        run: ./rmp ci linux release linux-arm64-glibc
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -413,14 +153,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Alpine, and every other musl distribution -- Void musl, KISS, Chimera.
+  #
+  # A SECOND BINARY and not a flag on the first: musl and glibc are different
+  # C libraries, not versions of one, so a glibc binary does not start on
+  # Alpine and this one does not start on Debian. The philosophy behind
+  # shipping it is Omar's -- leave as few people as possible without a native
+  # binary -- and the cost is one job. It builds a headless binary too, which
+  # musl-x64-run boots on Alpine beside the archive.
   musl-x64:
-    # Alpine, and every other musl distribution -- Void musl, KISS, Chimera.
-    #
-    # A SECOND BINARY and not a flag on the first: musl and glibc are different
-    # C libraries, not versions of one, so a glibc binary does not start on
-    # Alpine and this one does not start on Debian. The philosophy behind
-    # shipping it is Omar's -- leave as few people as possible without a native
-    # binary -- and the cost is one job.
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-x64-musl')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -431,97 +172,19 @@ jobs:
       image: ${{ inputs.build_image }}
     defaults:
       run:
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # The shipping binary, and a headless one for the runtime test below. The
-      # headless build is what proves musl WORKS: the desktop one needs a
-      # display, and the software renderer needs nothing at all.
-      - name: Build (musl)
-        run: |
-          set -euo pipefail
-          RMP_LIBC=musl bash tools/linux_build.sh build/release
-          RMP_LIBC=musl bash tools/linux_build.sh build/memory -DPLATFORM=Memory
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          # --musl: its interpreter is musl's loader and the one library it
-          # names is musl's libc.so -- what musl-x64-run's Alpine has to give it.
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} --musl "build/release/${{ inputs.project_name }}"
-
-      - name: Test (static) — it is a musl binary and not a glibc one
-        run: |
-          set -euo pipefail
-          BIN=build/release/${{ inputs.project_name }}
-          test -x "$BIN" || { echo "FAIL: $BIN not built"; exit 1; }
-          # The distinguishing fact, and the one worth asserting: a musl binary
-          # asks for musl's libc.so and names no versioned GLIBC_ symbol at all.
-          if objdump -T "$BIN" | grep -q "GLIBC_"; then
-            echo "FAIL: this is linked against glibc, not musl"
-            objdump -p "$BIN" | grep NEEDED
-            exit 1
-          fi
-          echo "  needs:"; objdump -p "$BIN" | grep NEEDED | sed 's/^/    /'
-          echo "PASS: musl binary, no glibc symbols"
+      - name: Build, check, start and pack linux-x64-musl
+        run: ./rmp ci linux release linux-x64-musl
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: linux-x64-musl-headless
           path: build/memory/${{ inputs.project_name }}
           retention-days: 3
-
-      - name: Package
-        run: |
-          set -euo pipefail
-          mkdir -p package/resources
-          if [ -f cmake/generated/LICENSES.txt ]; then cp cmake/generated/LICENSES.txt package/; fi
-          cp build/release/${{ inputs.project_name }} package/
-          # LOOSE RESOURCES, and the zip says so rather than leaving the reader
-          # to compare archives. zig builds rres_pack for the musl target too,
-          # and a musl-linked packer cannot run in this glibc image -- there is
-          # no /lib/ld-musl-x86_64.so.1 here. The game falls back to loose
-          # files when there is no pack, so the archive works; it is just a
-          # different shape, and an undocumented difference is the bug.
-          cp -r resources package/
-          printf '%s\n' \
-            "resources.rres was NOT built for this archive." \
-            "linux-x64-musl is cross-compiled with zig, so the rres packer comes out" \
-            "musl-linked and cannot run on the glibc image that builds it. The loose" \
-            "files next to this note are the same assets; the game reads them when" \
-            "there is no pack. See .github/workflows/_linux.yml." \
-            > package/resources/PACK_SKIPPED.txt
-          # UPX, on the copy that ships, like every Linux job: musl-x64-run
-          # starts it from this archive on Alpine.
-          bash tools/upx_pack.sh linux-x64-musl "package/${{ inputs.project_name }}"
-          cd package && zip -r ../linux-x64-musl-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-x64-musl "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-x64-musl "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -549,31 +212,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # AND IT ACTUALLY RUNS ON ALPINE. Everything in `musl-x64` proves the binary
+  # is musl-shaped; only this proves musl was the right shape: the headless
+  # build renders the golden frame, and the archive a player downloads --
+  # packed, where [upx] packs it -- starts on an Alpine desktop and draws.
+  #
+  # ALPINE IS NOT THE JOB'S CONTAINER: the runner injects its own Node into a
+  # container job so actions/checkout and friends can run, and that Node is
+  # linked against glibc, so in a musl-only image the job dies before reaching
+  # anything of ours. The job runs on the ordinary runner and tools/ci/linux.sh
+  # enters Alpine with `docker run --init --network none`.
+  #
+  # THE ALPINE IS OURS, and the job downloads nothing: RUN_IMAGE is
+  # ghcr.io/omardev29/rmp-image-run-alpine (alpine/ in the rmp-image
+  # repository): Alpine 3.20.10 by digest, plus exactly what an Alpine desktop
+  # needs to start the shipped binary -- Xvfb, Mesa's llvmpipe and the X
+  # libraries GLFW opens -- proved at build time by drawing a triangle. The
+  # same digest is run_alpine_digest in thirdparty/FROZEN_VERSIONS.md, and
+  # versions_check.sh fails if the two disagree.
   musl-x64-run:
-    # AND IT ACTUALLY RUNS ON ALPINE. Everything in `musl` proves the binary is
-    # musl-shaped; only this proves musl was the right shape. Twice: the
-    # headless build renders the golden frame, and the archive a player
-    # downloads -- packed, where [upx] packs it -- starts on an Alpine desktop
-    # and draws.
-    #
-    # ALPINE IS NOT THE JOB'S CONTAINER, and that is not a style choice: the
-    # runner injects its own Node into a container job so that actions/checkout
-    # and friends can run, and that Node is linked against glibc. In a musl-only
-    # image it does not start, and the job dies before reaching anything of
-    # ours. So the job runs on the ordinary runner, where the actions work, and
-    # Alpine is entered with `docker run` for the commands that matter.
-    #
-    # THE ALPINE IS OURS, and the job downloads nothing. RUN_IMAGE is
-    # ghcr.io/omardev29/rmp-image-run-alpine, built by the rmp-image
-    # repository (alpine/, alpine-image.yaml): Alpine 3.20.10 pinned by digest,
-    # plus exactly what an Alpine desktop needs to start the shipped binary --
-    # Xvfb and xvfb-run, Mesa with llvmpipe, and the X libraries GLFW opens --
-    # proved at image build time by drawing a triangle on llvmpipe under
-    # xvfb-run. It is pinned here by digest, and the same digest is
-    # run_alpine_digest in thirdparty/FROZEN_VERSIONS.md; versions_check.sh
-    # fails if the two disagree. It used to be `alpine@sha256:...` from Docker
-    # Hub with an `apk add` of the desktop at job time. Every container here
-    # runs with --network none, so nothing can be fetched from inside it either.
     needs: musl-x64
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-x64-musl')
     runs-on: ubuntu-24.04
@@ -589,134 +246,15 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: linux-x64-musl-headless
-          path: musl-bin
+          path: build/ci/linux-x64-musl/build/memory
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: linux-x64-musl-build
-          path: musl-zip
+          path: build/ci/linux-x64-musl
 
-      # The Alpine and the Mesa this log is about, first, like the build
-      # image's manifest in every container job.
-      - name: Run image manifest
-        run: |
-          set -euo pipefail
-          # A digest of zeros is the placeholder that stood here before the
-          # image was first published. It fails here, saying so, and not as a
-          # pull error that reads like a registry outage.
-          case "${RUN_IMAGE##*@sha256:}" in
-            *[!0]*) ;;
-            *) echo "FAIL: RUN_IMAGE is the placeholder digest. Publish rmp-image-run-alpine"
-               echo "      (rmp-image, alpine-image.yaml) and pin the digest from its"
-               echo "      run summary here and as run_alpine_digest in thirdparty/FROZEN_VERSIONS.md."
-               exit 1 ;;
-          esac
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker pull -q "$RUN_IMAGE"
-          docker run --rm --network none "$RUN_IMAGE" cat /etc/rmp-image-run-alpine.json
-
-      # WHAT IT NEEDS, read out of the binary, because the boot below can no
-      # longer say it: the Alpine it boots on carries X and Mesa for the
-      # shipped binary, and booting in a plain Alpine was all that said "it
-      # needs nothing but musl". The headless build is statically linked --
-      # no interpreter, no DT_NEEDED -- so it asks the system for nothing at
-      # all; a glibc loader or a glibc library would fail here. (The release
-      # is dynamic, and musl-x64 reads it the same way before UPX packs it:
-      # musl's loader and libc.so, and nothing else.)
-      - name: It needs nothing but musl
-        run: python3 tools/binary_check.py elf --musl "musl-bin/${{ inputs.project_name }}"
-
-      - name: Boot and render the headless build on Alpine
-        # --init: the game is not PID 1, where a SIGTERM it has no handler for
-        # is ignored and a hang holds the job (GameContainersHaveAnInitTest).
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          chmod +x "musl-bin/${{ inputs.project_name }}"
-          # The binary is a PRODUCTION_BUILD, so it looks for ./resources/ next
-          # to itself. That layout gets assembled on the host and mounted as ONE
-          # directory, because a second -v nested underneath a :ro mount asks
-          # docker to create the mountpoint inside a read-only rootfs:
-          #   make mountpoint "/app/resources": read-only file system
-          # podman allows exactly that and docker does not, which is why the
-          # nesting survived being tested on a laptop and died on the runner.
-          cp -r resources musl-bin/resources
-          # Started from / and not from /app: a release has to find the
-          # resources/ next to itself, wherever it is started from.
-          if OUT=$(docker run --rm --init --network none \
-            -v "$PWD/musl-bin:/app:ro" \
-            -w / -e RAY_TEST_MAX_FRAMES=10 \
-            "$RUN_IMAGE" \
-            "/app/${{ inputs.project_name }}" 2>&1); then RC=0; else RC=$?; fi
-          echo "$OUT" | tail -20
-          echo "$OUT" | grep -q "RAY_TEST_BOOT_OK assets_failed=0 " \
-            || { echo "FAIL: did not boot on Alpine, or an asset failed to load"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_RENDER_OK   || { echo "FAIL: drew nothing"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_DONE_FRAMES || { echo "FAIL: died before the end"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' <<< "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' <<< "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          # And its exit status: a crash on the way out is one a player sees.
-          test "$RC" -eq 0 || { echo "FAIL: it exited with status $RC"; exit 1; }
-          # The exact frame only where there is a golden one: the framework.
-          # A game checks the boot, the pixels and the clean exit above.
-          if [ -f tests/fixtures/render_hash.txt ]; then
-            GOT=$(echo "$OUT" | grep -o "hash=[0-9a-f]*" | head -1 | cut -d= -f2)
-            WANT=$(cat tests/fixtures/render_hash.txt)
-            echo "  software-render hash=$GOT want=$WANT"
-            test "$GOT" = "$WANT" || { echo "FAIL: musl renders a different frame"; exit 1; }
-          fi
-          echo "PASS: booted and rendered on Alpine"
-
-      # THE ARCHIVE A PLAYER DOWNLOADS, unzipped and started on Alpine: the
-      # step above starts a headless build, and the binary that ships is a
-      # different one -- linked for a desktop, and packed by UPX where [upx]
-      # packs it, which the default does. A desktop program needs what an
-      # Alpine desktop has, an X server and Mesa, and RUN_IMAGE has them: this
-      # is the step that image exists for.
-      - name: The archive it ships starts on Alpine
-        run: |
-          set -euo pipefail
-          mkdir -p musl-ship
-          unzip -q musl-zip/linux-x64-musl-build.zip -d musl-ship
-          BIN="musl-ship/${{ inputs.project_name }}"
-          test -f "$BIN" || { echo "FAIL: the archive has no ${{ inputs.project_name }}"; exit 1; }
-          if grep -q -a 'UPX!' "$BIN"; then echo "  packed by UPX: $(wc -c < "$BIN") bytes"
-          else echo "  not packed ([upx] leaves linux-x64-musl alone): $(wc -c < "$BIN") bytes"; fi
-          # Started from / and not from /app, like the step above: it has to
-          # find the resources/ the archive put next to it. And its exit status
-          # is read: a crash on the way out is a crash a player sees.
-          #
-          # --init, or it hangs until the job times out. Without one, xvfb-run
-          # is the container's PID 1 -- and there Xvfb came up, the game never
-          # started (xvfb-run waits for Xvfb's SIGUSR1 to say the server is
-          # ready), and `timeout` could not end it, because busybox timeout
-          # execs what it runs and PID 1 ignores a SIGTERM it has no handler
-          # for. With an init as PID 1 it took five seconds. Found by running
-          # this very step under podman, before any runner did. The init is the
-          # engine's own (docker-init), not something the image carries.
-          if OUT=$(docker run --rm --init --network none \
-            -v "$PWD/musl-ship:/app:ro" \
-            -w / -e RAY_TEST_MAX_FRAMES=10 \
-            "$RUN_IMAGE" \
-            timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
-            "/app/${{ inputs.project_name }}" 2>&1); then RC=0; else RC=$?; fi
-          echo "$OUT" | tail -20
-          test "$RC" -eq 0 || { echo "FAIL: it exited with status $RC"; exit 1; }
-          echo "$OUT" | grep -q "RAY_TEST_BOOT_OK assets_failed=0 " \
-            || { echo "FAIL: the shipped binary did not boot on Alpine, or an asset failed to load"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_RENDER_OK   || { echo "FAIL: it drew nothing"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_DONE_FRAMES || { echo "FAIL: it died before the end"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' <<< "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' <<< "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: the archive's binary booted and rendered on Alpine"
+      - name: Start linux-x64-musl on Alpine
+        run: ./rmp ci linux run linux-x64-musl
 
   # linux-riscv64-glibc, NATIVELY, on a RISC-V board: real hardware, one board
   # per job, from the provider [ci] riscv64 names --
@@ -727,13 +265,13 @@ jobs:
   #              cores) through Cloud-V's GitHub App
   #              (https://cloud-v.co/github-riscv-runner): the native way for a
   #              private repository, a game's, which RISE's offer does not cover.
-  # The steps run on the board and enter the riscv64 build image
-  # (ghcr.io/omardev29/rmp-image-build-riscv64, by digest) with `docker run`
-  # for everything that builds, packs or starts the game, with no network: the
-  # image is Ubuntu 24.04 riscv64 at the build image's apt snapshot, so its gcc
-  # 13 and glibc are the cross toolchain's and both paths make the same binary
-  # -- one size line, one glibc floor. A board with no Docker fails the first
-  # step and says so, and the fallback ships.
+  # `tools/ci/linux.sh board` enters the riscv64 build image
+  # (ghcr.io/omardev29/rmp-image-build-riscv64, by digest) with `docker run`,
+  # with no network, and runs `release` there: the image is Ubuntu 24.04
+  # riscv64 at the build image's apt snapshot, so its gcc 13 and glibc are the
+  # cross toolchain's and both paths make the same binary -- one size line, one
+  # glibc floor. A board with no Docker fails there and says so, and the
+  # fallback ships.
   #
   # THE FALLBACK. The board is the provider's generosity, not ours to count
   # on, so this job may fail without failing the run (continue-on-error), and
@@ -762,117 +300,22 @@ jobs:
       contents: read
       packages: read
     env:
-      PIN: ${{ inputs.riscv64_image }}
-      RUNNER: ${{ inputs.riscv64 }}
+      RMP_RISCV64: ${{ inputs.riscv64 }}
     defaults:
       run:
         shell: bash
     steps:
-      - name: The machine, and the image
-        run: |
-          set -euo pipefail
-          echo "[ci] riscv64 = \"$RUNNER\""
-          uname -a
-          test "$(uname -m)" = riscv64 || { echo "FAIL: not a RISC-V runner: $(uname -m)"; exit 1; }
-          command -v docker > /dev/null \
-            || { echo "FAIL: this board has no Docker, and every step runs in the riscv64 build image"; exit 1; }
-          case "$PIN" in
-            ghcr.io/omardev29/rmp-image-build-riscv64@sha256:*) ;;
-            *) echo "FAIL: the riscv64 image is not pinned by digest: [$PIN]"; exit 1 ;;
-          esac
-          docker pull -q "${{ inputs.riscv64_image }}"
-          docker run --rm --init --network none "${{ inputs.riscv64_image }}" cat /etc/rmp-image-build-riscv64.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # Configured and built in the image, the way the cross job builds, minus
-      # the toolchain file: this IS a riscv64 machine -- so rres_pack runs here
-      # and the archive ships resources.rres, as x64's does.
-      - name: Build
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" bash -euo pipefail -c '
-            cmake -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DPRODUCTION_BUILD=ON
-            cmake --build build/release
-            cmake --build build/release --target pack_resources'
-
-      # The same floor as the cross build's, for the same reason: Ubuntu 24.04's
-      # riscv64 glibc, whose one symbol past 2.37 is __isoc23_strtol.
-      - name: The glibc it needs, the hardening, a RISC-V ELF
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" bash -euo pipefail -c '
-            bash tools/glibc_check.sh "build/release/${{ inputs.project_name }}" 2.38
-            CACHE=build/release/CMakeCache.txt
-            grep -q "^RMP_RELEASE_PIE:BOOL=" "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-            PIE=""
-            if grep -q "^RMP_RELEASE_PIE:BOOL=ON" "$CACHE"; then PIE=--pie; fi
-            python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-            MACHINE=$(od -An -tx1 -j18 -N2 "build/release/${{ inputs.project_name }}" | tr -d " \n")
-            [ "$MACHINE" = "f300" ] || { echo "FAIL: not RISC-V (e_machine=$MACHINE)"; exit 1; }'
-
-      # Packed like x64's: the binary, UPX where [upx] asks, and the resource
-      # pack -- rres_pack was built for this machine, so it runs here.
-      - name: Package
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" bash -euo pipefail -c '
-            mkdir -p package/resources
-            if [ -f cmake/generated/LICENSES.txt ]; then cp cmake/generated/LICENSES.txt package/; fi
-            cp "build/release/${{ inputs.project_name }}" package/
-            bash tools/upx_pack.sh linux-riscv64-glibc "package/${{ inputs.project_name }}"
-            sh tools/ship_resources.sh package
-            cd package && zip -r -q ../linux-riscv64-glibc-build.zip .'
-
-      - name: Within its size budget
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" \
-            python3 tools/size_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" \
-            python3 tools/toml_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # THE ARCHIVE, unzipped and started from a folder with no resources/ in
-      # it, on the board: Xvfb and Mesa's llvmpipe from the image, the binary
-      # that ships (packed, if [upx] packs it), the same markers as every other
-      # boot, and its exit status read.
-      - name: On RISC-V hardware, the archive starts from any folder
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          docker run --rm --init --network none -v "$PWD:/work:ro" -w /work "${{ inputs.riscv64_image }}" bash -euo pipefail -c '
-            SRC_RMP=$PWD/src/rmp   # a game in plain C has none; asked before the cd
-            SHIP=$(mktemp -d); ELSEWHERE=$(mktemp -d)
-            unzip -q linux-riscv64-glibc-build.zip -d "$SHIP"
-            OUT="$ELSEWHERE/out.txt"
-            cd "$ELSEWHERE"
-            if RAY_TEST_MAX_FRAMES=10 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" \
-              timeout 300 "$SHIP/${{ inputs.project_name }}" > "$OUT" 2>&1 < /dev/null; then RC=0; else RC=$?; fi
-            tail -20 "$OUT"
-            test "$RC" -ne 124 || { echo "FAIL: it did not finish within 300 s"; exit 1; }
-            test "$RC" -eq 0 || { echo "FAIL: it exited with status $RC"; exit 1; }
-            grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-              || { echo "FAIL: started from another folder, the game did not find its resources"; exit 1; }
-            grep -q "RAY_TEST_RENDER_OK" "$OUT" || { echo "FAIL: it drew nothing"; exit 1; }
-            grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: it died before the end"; exit 1; }
-            if [ -d "$SRC_RMP" ] && ! grep -q "RAY_TEST_REPORTS=0$" "$OUT"; then
-              grep -E "WARNING|RAY_TEST_REPORTS" "$OUT" || true
-              echo "FAIL: the framework reported a mistake in the game, or printed no RAY_TEST_REPORTS line"; exit 1
-            fi
-            echo "PASS: the archive booted and rendered on RISC-V hardware"'
+      # bash and not ./rmp: the board needs Docker and nothing else.
+      - name: Build, check, start and pack linux-riscv64-glibc on RISC-V
+        run: bash tools/ci/linux.sh board "${{ inputs.riscv64_image }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: linux-riscv64-glibc-build
           path: linux-riscv64-glibc-build.zip
+          overwrite: true
           retention-days: 7
 
       # What this build left out to get built: each tree's rmp-degraded.txt
@@ -901,13 +344,13 @@ jobs:
         id: shipped
         run: echo "shipped=true" >> "$GITHUB_OUTPUT"
 
+  # Cross-compiled inside the amd64 image, which ships the riscv64 X11/GL
+  # multiarch libraries, and the archive it ships started under QEMU user-mode
+  # emulation in the same image. It is the whole riscv64 job when [ci] riscv64
+  # = "cross", and the FALLBACK of the native job above when that did not
+  # succeed: failed, timed out, or never given a board -- and then it says so
+  # on the run's summary (RMP_RISCV64).
   riscv64:
-    # Cross-compiled inside the amd64 container: the image ships the riscv64
-    # X11/GL multiarch libraries. The archive it ships is started under QEMU
-    # user-mode emulation, in the same image -- see "The archive starts from
-    # any folder, under QEMU". It is the whole riscv64 job when [ci] riscv64 =
-    # "cross", and the FALLBACK of the native job above when that did not
-    # succeed: failed, timed out, or never given a board.
     needs: riscv64-native
     if: >-
       !cancelled() && inputs.full
@@ -920,194 +363,23 @@ jobs:
       packages: read
     container:
       image: ${{ inputs.build_image }}
+    env:
+      RMP_RISCV64: ${{ inputs.riscv64 }}
     defaults:
       run:
-        # Container jobs default to `sh -e {0}`, which has no `pipefail`;
-        # `set -euo pipefail` dies with "Illegal option". Be explicit.
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
-      # Said where it is read: a fallback that ships in silence would hide the
-      # day a board found a bug QEMU cannot.
-      - name: Why the cross build
-        env:
-          RUNNER: ${{ inputs.riscv64 }}
-        run: |
-          if [ "$RUNNER" != cross ]; then
-            MSG="The native riscv64-native job on $RUNNER did not ship its archive (it failed, was cancelled, or no board ran it), so the cross build under QEMU ships instead. Read the riscv64-native job's log: a failure in its build, size or boot steps is the code's, one before them is the board's."
-            echo "::warning title=linux-riscv64-glibc fell back to the cross build::$MSG"
-            echo "### linux-riscv64-glibc: cross build (fallback)" >> "$GITHUB_STEP_SUMMARY"
-            echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "[ci] riscv64 = \"$RUNNER\": the cross build is the riscv64 job."
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Configure (riscv64 toolchain)
-        run: >
-          cmake -B build/release -G Ninja
-          -DCMAKE_BUILD_TYPE=Release -DPRODUCTION_BUILD=ON
-          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-riscv64-linux.cmake
-
-      - name: Build
-        run: cmake --build build/release
-
-      # Held to its OWN floor, not [linux] glibc's. This target is
-      # cross-compiled with the image's riscv64 GNU toolchain against Ubuntu
-      # 24.04's riscv64 glibc, not with tools/linux_build.sh, so [linux] glibc
-      # does not reach it. What it needs is 2.38 (one symbol, __isoc23_strtol),
-      # and that number is in the .toml's [linux] glibc note, where a player's
-      # minimum is looked for. A test holds the two to each other: a binary
-      # that grows past it fails here, and the note changes with this line.
-      - name: The glibc it needs, against the floor the .toml gives it
-        run: bash tools/glibc_check.sh build/release/${{ inputs.project_name }} 2.38
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-
-      - name: Test (static) — binary exists, is RISC-V ELF, executable
-        run: |
-          set -e
-          BIN=build/release/${{ inputs.project_name }}
-          test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
-          test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
-          test -s "$BIN" || { echo "FAIL: $BIN empty"; exit 1; }
-          # Portable ELF checks with od: magic + e_machine (RISC-V = 0x00F3 -> "f300").
-          MAGIC=$(od -An -tx1 -N4 "$BIN" | tr -d ' \n')
-          [ "$MAGIC" = "7f454c46" ] || { echo "FAIL: not an ELF (magic=$MAGIC)"; exit 1; }
-          MACHINE=$(od -An -tx1 -j18 -N2 "$BIN" | tr -d ' \n')
-          [ "$MACHINE" = "f300" ] || { echo "FAIL: not RISC-V (e_machine=$MACHINE)"; exit 1; }
-          echo "PASS: static binary checks ($(wc -c < "$BIN") bytes)"
-
-      - name: Package
-        run: |
-          mkdir -p package/resources
-          # LICENSES.txt: the full notice of everything vendored, generated by
-          # tools/configure.py from the licence files in thirdparty/. Absent
-          # when [deploy] licenses = false, which is why this is not a hard cp.
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          # UPX, if [upx] in the .toml asked for this target, on the copy that
-          # ships: build/release/ keeps the binary the linker wrote, and the
-          # size budget reads the unpacked size from it. A no-op where [upx]
-          # does not apply.
-          bash tools/upx_pack.sh linux-riscv64-glibc "package/${{ inputs.project_name }}"
-          # LOOSE RESOURCES, said out loud in the zip. rres_pack is built for
-          # riscv64 here and cannot run on the amd64 host, so there is no pack
-          # to ship. The game reads loose files when there is none.
-          cp -r resources package/
-          printf '%s\n' \
-            "resources.rres was NOT built for this archive." \
-            "linux-riscv64-glibc is cross-compiled, so the rres packer comes out as a" \
-            "riscv64 binary and cannot run on the amd64 host that builds it. The loose" \
-            "files next to this note are the same assets; the game reads them when" \
-            "there is no pack. See .github/workflows/_linux.yml." \
-            > package/resources/PACK_SKIPPED.txt
-          cd package && zip -r ../linux-riscv64-glibc-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # THE ARCHIVE, STARTED UNDER QEMU, because there is no riscv64 runner.
-      # It is what a player downloads, unzipped and started from a folder with
-      # no resources/ in it, like x64's and arm64's: the binary that ships,
-      # packed if [upx] packs it, held to the same markers, and its exit status
-      # read.
-      #
-      # qemu-riscv64-static runs the riscv64 binary on this amd64 host, and
-      # everything the binary loads comes from the image's riscv64 multiarch
-      # packages -- the loader and glibc, the X11 libraries GLFW opens,
-      # libglvnd and Mesa -- which is why the sysroot is `-L /`. The X server
-      # is the image's own amd64 Xvfb: X is a socket, and nothing of it is
-      # emulated. The GL is riscv64 Mesa's llvmpipe, inside the emulated
-      # process, and LIBGL_ALWAYS_SOFTWARE=1 keeps Mesa from going to look for
-      # hardware.
-      #
-      # What it proves: the code, the C library and the libraries it opens
-      # work on RISC-V, and the archive is complete. What it does not: QEMU is
-      # not a RISC-V machine, with its caches and its timing.
-      #
-      # Measured in the image at c0369ec, each time in a fresh container -- so
-      # with Mesa's shader cache empty, as on a runner: 10 frames in 4.5 to
-      # 5.1 s on 4 cores and on 2 (a second start in the same container takes
-      # 1.4 to 1.8). The 120 s on the game and the 5 minutes on the step are
-      # more than twenty times that, for a runner slower than the laptop.
-      - name: The archive starts from any folder, under QEMU
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          # What it is started with, or a failure that names what is missing:
-          # never a skip. GLFW opens most of these with dlopen and carries on
-          # without one -- a missing libXrandr turns a feature off and says
-          # nothing -- so each is asked for by name (Riscv64StartsUnderQemuTest
-          # holds the list to GLFW's sources), with Mesa's GLX and rasteriser.
-          command -v qemu-riscv64-static > /dev/null \
-            || { echo "FAIL: the image has no qemu-riscv64-static"; exit 1; }
-          command -v xvfb-run > /dev/null \
-            || { echo "FAIL: the image has no xvfb-run"; exit 1; }
-          test -e /lib/ld-linux-riscv64-lp64d.so.1 \
-            || { echo "FAIL: the image has no riscv64 loader, /lib/ld-linux-riscv64-lp64d.so.1"; exit 1; }
-          RISCV=/usr/lib/riscv64-linux-gnu
-          for LIB in libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXext.so.6 libXi.so.6 \
-                     libXinerama.so.1 libXrandr.so.2 libXrender.so.1 libXxf86vm.so.1 \
-                     libGL.so.1 libGLX.so.0 libGLX_mesa.so.0 dri/swrast_dri.so; do
-            test -e "$RISCV/$LIB" || { echo "FAIL: the image has no riscv64 $LIB in $RISCV"; exit 1; }
-          done
-          SHIP=$(mktemp -d)
-          ELSEWHERE=$(mktemp -d)
-          SRC_RMP=$PWD/src/rmp   # a game in plain C has none; asked before the cd
-          unzip -q linux-riscv64-glibc-build.zip -d "$SHIP"
-          OUT="$ELSEWHERE/out.txt"
-          cd "$ELSEWHERE"
-          if RAY_TEST_MAX_FRAMES=10 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" \
-            timeout 120 qemu-riscv64-static -L / "$SHIP/${{ inputs.project_name }}" \
-            >"$OUT" 2>&1 < /dev/null; then RC=0; else RC=$?; fi
-          tail -20 "$OUT"
-          test "$RC" -ne 124 || { echo "FAIL: it did not finish within 120 s under QEMU"; exit 1; }
-          test "$RC" -eq 0 || { echo "FAIL: it exited with status $RC"; exit 1; }
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT" \
-            || { echo "FAIL: started from another folder, the game did not find its resources/"; exit 1; }
-          grep -q "RAY_TEST_RENDER_OK" "$OUT" || { echo "FAIL: it drew nothing"; exit 1; }
-          grep -q "RAY_TEST_DONE_FRAMES" "$OUT" || { echo "FAIL: it died before the end"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d "$SRC_RMP" ] && ! grep -q 'RAY_TEST_REPORTS=0$' "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: the archive's riscv64 binary booted and rendered under QEMU"
+      - name: Build, check, start and pack linux-riscv64-glibc
+        run: ./rmp ci linux release linux-riscv64-glibc
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: linux-riscv64-glibc-build
           path: linux-riscv64-glibc-build.zip
+          overwrite: true
           retention-days: 7
 
       # What this build left out to get built: each tree's rmp-degraded.txt
@@ -1134,15 +406,10 @@ jobs:
 
   # DRM/KMS: the game draws straight to the screen through the kernel, with no
   # X11 and no Wayland. A Raspberry Pi, an arcade cabinet, a kiosk, or a bare
-  # TTY.
-  #
-  # It runs when linux-x64-glibc-drm is in [targets] -- which the "all" group
-  # includes, so a default config builds it -- in the full matrix.
-  #
-  # This job builds and packages: what it proves is that the DRM backend still
-  # compiles and links, the failure that actually happens -- libdrm moving, or
-  # EGL/GBM headers going missing. drm-x64-run, below, then boots this binary
-  # on a vkms virtual display and requires a rendered frame.
+  # TTY. It runs when linux-x64-glibc-drm is in [targets] -- which the "all"
+  # group includes -- in the full matrix. This job builds and packs, and
+  # proves the DRM backend is what got linked; drm-x64-run, below, boots the
+  # archive on a vkms virtual display and requires a rendered frame.
   drm-x64:
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-x64-glibc-drm')
     runs-on: ubuntu-24.04
@@ -1154,107 +421,13 @@ jobs:
       image: ${{ inputs.build_image }}
     defaults:
       run:
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # No dependency step: libdrm, gbm, EGL and GLES are in the image. They used
-      # to be an apt-get here, which is one network failure away from taking the
-      # job down for a reason that has nothing to do with DRM.
-
-      - name: Configure
-        # The native compiler and not tools/linux_build.sh, which every other
-        # Linux target uses. zig cannot link this one: libdrm/libgbm/libEGL come
-        # from the distribution and are built against ITS glibc, so an older
-        # stub set fails on the .so ("undefined reference:
-        # __isoc23_strtol@GLIBC_2.38, referenced by /usr/lib/libdrm.so").
-        run: cmake --preset release -DRMP_TARGET_DRM=ON
-
-      - name: Build
-        run: cmake --build build/release
-
-      - name: The floor this one actually has
-        # `report`, not a gate: see the DRM note in tools/glibc_check.sh. The
-        # number belongs in the log of every run rather than in a player's
-        # error message.
-        run: bash tools/glibc_check.sh build/release/${{ inputs.project_name }} report
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-
-      - name: Test (static) — the DRM backend is really what got linked
-        run: |
-          set -euo pipefail
-          BIN="build/release/${{ inputs.project_name }}"
-          [ -x "$BIN" ] || { echo "FAIL: no binary"; exit 1; }
-          # The point of the job. Without this the build could quietly fall back
-          # to the desktop backend and the job would pass while proving nothing.
-          if ldd "$BIN" | grep -q "libdrm"; then
-            echo "PASS: linked against libdrm"
-          else
-            echo "FAIL: not linked against libdrm — did PLATFORM=DRM take effect?"
-            ldd "$BIN"
-            exit 1
-          fi
-          # And GLFW must be gone: on DRM there is no windowing system to talk to.
-          if ldd "$BIN" | grep -qE "libX11|libwayland"; then
-            echo "FAIL: still linked against a windowing system"
-            ldd "$BIN"
-            exit 1
-          fi
-          echo "PASS: no X11 and no Wayland"
-
-      # The DRM jobs build NATIVELY (`cmake --preset release -DRMP_TARGET_DRM=ON`,
-      # not tools/linux_build.sh), so rres_pack is a host binary and this can
-      # ship the same one file every other native archive ships. It used to
-      # `cp -r resources` for no stated reason while x64 and arm64 next door
-      # packed -- two archive shapes from one pipeline.
-      - name: Pack resources
-        run: cmake --build build/release --target pack_resources
-
-      - name: Package
-        run: |
-          set -euo pipefail
-          mkdir -p package/resources
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          # UPX, if [upx] in the .toml asked for this target, on the copy that
-          # ships: build/release/ keeps the binary the linker wrote, and the
-          # size budget reads the unpacked size from it. A no-op where [upx]
-          # does not apply.
-          bash tools/upx_pack.sh linux-x64-glibc-drm "package/${{ inputs.project_name }}"
-          sh tools/ship_resources.sh package   # the pack; loose files for a plain C game
-          cd package && zip -r ../linux-x64-glibc-drm-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-x64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-x64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+      - name: Build, check, start and pack linux-x64-glibc-drm
+        run: ./rmp ci linux release linux-x64-glibc-drm
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -1282,223 +455,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # DRM has no windowing system, so there is nothing for xvfb to fake: the
-  # backend talks to a card through /dev/dri, and a runner has no screen. So the
-  # kernel provides one. vkms is mainline Virtual Kernel Mode Setting -- a DRM
-  # device with a CRTC, an encoder and a connector and no hardware behind any of
-  # them -- and Mesa's kms_swrast rasterises into it on the CPU. Between the two
-  # the binary meets a real DRM/KMS stack and a real GBM surface.
-  #
-  # A bare runner rather than a container job, because modprobe needs the host's
-  # kernel and a container job has no way to reach it. The binary then runs
-  # inside the build image, handed the vkms card and no other
-  # (tools/vkms_display.py finds it), so the libraries it meets are the ones it
-  # was linked against and nothing is installed at job time.
-  #
-  # THE BINARY IS THE ONE THAT SHIPS: drm-x64's archive, unzipped, packed by
-  # UPX where [upx] packs it, which the default does. It used to be a copy
-  # uploaded before the Package step, unpacked, so that a stub that would not
-  # start could not be confused with a DRM failure -- and the packed binary a
-  # player gets was never started by anything. That second suspect is cheap
-  # to rule out: the log says whether the binary is packed, and drm-x64's
-  # build/release/ still holds the unpacked one.
+  # DRM has no windowing system, so there is nothing for Xvfb to fake: the
+  # kernel provides a display. vkms is mainline Virtual Kernel Mode Setting --
+  # a DRM device with a CRTC, an encoder and a connector and no hardware behind
+  # them. A bare runner rather than a container job, because modprobe needs
+  # the host's kernel; tools/ci/linux.sh then runs the binary inside the build
+  # image, handed the vkms card and no other (tools/vkms_display.py finds it,
+  # whatever the provider numbered it), and last runs `./rmp run` there the
+  # way somebody at a console with no desktop does. THE BINARY IS THE ONE
+  # THAT SHIPS: drm-x64's archive, unzipped, packed by UPX where [upx] packs it.
   drm-x64-run:
     needs: drm-x64
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-x64-glibc-drm')
     runs-on: ubuntu-24.04
-    # 15 for the boot, and the rest for the last step's sanitized debug build.
+    # The boot takes seconds; the rest is the last stage's sanitized debug build.
     timeout-minutes: 40
     permissions:
       contents: read
       packages: read
+    env:
+      BUILD_IMAGE: ${{ inputs.build_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           name: linux-x64-glibc-drm-build
-          path: drm-zip
+          path: build/ci/linux-x64-glibc-drm
 
-      - name: A virtual display, from the kernel
-        run: |
-          set -euo pipefail
-          echo "kernel: $(uname -r)"
-          # Printed, not assumed: if the module is not there, the failure has to
-          # say which half was at fault rather than leaving a bare exit code.
-          if ! modinfo vkms > /dev/null 2>&1; then
-            # The Azure kernel the runners boot ships a trimmed module set and
-            # vkms is not in it -- `modprobe: FATAL: Module vkms not found in
-            # directory /lib/modules/6.17.0-1022-azure`. It lives in
-            # linux-modules-extra, which is a download, and a download is the
-            # one thing the Linux jobs avoid. This job is the exception and it
-            # is a narrow one: the alternative is not testing a shipped target
-            # at all, and there is no build depending on it -- drm-x64 has
-            # already built and uploaded the binary before this job starts.
-            echo "vkms is not in the booted kernel; fetching the extra modules"
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" \
-              || { echo "FAIL: no linux-modules-extra for $(uname -r) in the archive"; exit 1; }
-          fi
-          modinfo vkms 2>&1 | head -3 || echo "  (this kernel has no vkms module)"
-          sudo modprobe vkms || { echo "FAIL: the runner kernel cannot load vkms"; exit 1; }
-          # The runner has a display of its own beside vkms, numbered before
-          # or after it as the provider pleases -- Hyper-V's was card1 on
-          # Azure, vkms is card1 on AWS -- and nothing sets a mode on vkms, so
-          # its connector has no encoder and raylib's DRM backend refuses it.
-          # tools/vkms_display.py finds vkms by its device's name, gives it a
-          # mode through its framebuffer, reads back that the connector is
-          # enabled, and puts VKMS_CARD in the job's environment: the one card
-          # every container below gets, as /dev/dri/card0, whatever the runner
-          # numbered it.
-          sudo python3 tools/vkms_display.py --github-env "$GITHUB_ENV"
-          ls -la /dev/dri
+      - name: Start linux-x64-glibc-drm on a kernel display
+        run: ./rmp ci linux run linux-x64-glibc-drm
 
-      - name: Boot and render through DRM/KMS
-        # Ten frames take seconds: a game that hangs fails here, not at the
-        # job's 40 minutes. --init so the game is not PID 1, where a SIGTERM
-        # it has no handler for is ignored (the xvfb-run caveat in CLAUDE.md).
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          # The archive as a player unzips it: the binary and resources/ next
-          # to it, which PRODUCTION_BUILD looks for. One read-only mount and
-          # not two nested ones: docker cannot create a mountpoint inside a
-          # read-only rootfs and podman can, so the nested form passes on a
-          # laptop and dies here.
-          mkdir -p drm-bin
-          unzip -q drm-zip/linux-x64-glibc-drm-build.zip -d drm-bin
-          BIN="drm-bin/${{ inputs.project_name }}"
-          test -f "$BIN" || { echo "FAIL: the archive has no ${{ inputs.project_name }}"; exit 1; }
-          if grep -q -a 'UPX!' "$BIN"; then echo "  packed by UPX: $(wc -c < "$BIN") bytes"
-          else echo "  not packed ([upx] leaves linux-x64-glibc-drm alone): $(wc -c < "$BIN") bytes"; fi
-          # What the container actually sees: vkms, as card0, and nothing
-          # else -- no render node, which is the first thing to suspect when
-          # EGL says no.
-          docker run --rm --device "$VKMS_CARD:/dev/dri/card0" --entrypoint ls \
-            "${{ inputs.build_image }}" -la /dev/dri || true
-          # Started from / and not from /app: a release has to find the
-          # resources/ next to itself, wherever it is started from.
-          if OUT=$(docker run --rm --init --device "$VKMS_CARD:/dev/dri/card0" \
-            -v "$PWD/drm-bin:/app:ro" \
-            -w / -e RAY_TEST_MAX_FRAMES=10 \
-            -e LIBGL_ALWAYS_SOFTWARE=1 \
-            -e EGL_LOG_LEVEL=debug \
-            "${{ inputs.build_image }}" \
-            "/app/${{ inputs.project_name }}" 2>&1); then RC=0; else RC=$?; fi
-          echo "$OUT" | tail -30
-          echo "$OUT" | grep -q "RAY_TEST_BOOT_OK assets_failed=0 " \
-            || { echo "FAIL: it did not boot on DRM, or an asset failed to load"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_RENDER_OK   || { echo "FAIL: it drew nothing"; exit 1; }
-          echo "$OUT" | grep -q RAY_TEST_DONE_FRAMES || { echo "FAIL: it died before the end"; exit 1; }
-          test "$RC" -eq 0 || { echo "FAIL: it exited with status $RC"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' <<< "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' <<< "$OUT" || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          # And with no card to draw on, the same binary fails its boot, and its
-          # exit status says so: it logged RAY_TEST_BOOT_FAIL and exited 0, and
-          # a step that read the status alone passed it (end_stop() in
-          # src/rmp/app/app.cpp). 1, not any failure: a crash on the way out is
-          # another bug. A game in plain C ends where its own main() says.
-          if [ -d src/rmp ]; then
-            if NOCARD=$(docker run --rm --init --network none \
-              -v "$PWD/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10 \
-              "${{ inputs.build_image }}" \
-              "/app/${{ inputs.project_name }}" 2>&1); then RC=0; else RC=$?; fi
-            tail -5 <<< "$NOCARD"
-            grep -q "RAY_TEST_BOOT_FAIL no window" <<< "$NOCARD" \
-              || { echo "FAIL: with no card, it did not say RAY_TEST_BOOT_FAIL"; exit 1; }
-            test "$RC" -eq 1 || { echo "FAIL: with no card, its boot failed and it exited with $RC, not 1"; exit 1; }
-          fi
-          echo "PASS: booted and rendered through DRM/KMS"
-
-      # rmp itself, the way somebody at a Linux console with no desktop runs it
-      # (Stage G): no DISPLAY, no WAYLAND_DISPLAY, XDG_SESSION_TYPE=tty -- what
-      # logind sets for a text login -- and `./rmp run`, which has to decide
-      # DRM/KMS on its own (no RMP_DRM: the detection is what is under test),
-      # configure and build build/debug-drm, sanitized as [dev] sanitize says
-      # (every framework Debug build is; a game's, as its .toml asks), ask
-      # /dev/dri and /dev/input before it starts the game, and start it on
-      # the vkms card. In the build image, which has every DRM
-      # header; as its root, who has nobody behind it and needs no sudo for
-      # the card. No /dev/input is handed in, so the run says the game reads
-      # only its terminal's keys -- the device check's own line, and the proof
-      # that the game was started by `rmp run` and not around it.
-      - name: rmp run on a console -- chose DRM/KMS, built, booted
-        # The sanitized debug build is most of it; a game that hangs after it
-        # fails here rather than at the job's 40 minutes. --init as above.
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          NAME="${{ inputs.project_name }}"
-          if OUT=$(docker run --rm --init --network none --device "$VKMS_CARD:/dev/dri/card0" \
-            -v "$PWD:/work" -w /work \
-            -e XDG_SESSION_TYPE=tty \
-            -e RAY_TEST_MAX_FRAMES=10 \
-            -e LIBGL_ALWAYS_SOFTWARE=1 \
-            -e RMP_REQUIRE_SANITIZERS=1 \
-            -e CMAKE_BUILD_PARALLEL_LEVEL=4 \
-            "${{ inputs.build_image }}" \
-            ./rmp run < /dev/null 2>&1); then RC=0; else RC=$?; fi
-          echo "$OUT" | tail -60
-          fail() { echo "FAIL: $*"; exit 1; }
-          echo "$OUT" | grep -qF "XDG_SESSION_TYPE=tty: building for DRM/KMS, in build/debug-drm" \
-            || fail "rmp did not decide DRM/KMS on a console"
-          echo "$OUT" | grep -qF "=== PLATFORM: DRM/KMS, no X11 and no Wayland ===" \
-            || fail "CMake did not configure PLATFORM=DRM"
-          # Sanitized as the .toml asks: the framework's [dev] sanitize is
-          # ASan and UBSan; a game's is [] unless it says otherwise, and
-          # RMP_REQUIRE_SANITIZERS=1 has already refused a build that asked
-          # for one and could not have it.
-          MODE=$(python3 tools/rmp.py --mode)
-          if [ "$MODE" = framework ]; then
-            echo "$OUT" | grep -qF "=== SANITIZERS: address, undefined ===" \
-              || fail "the framework's debug build was not sanitized"
-          fi
-          test -x "build/debug-drm/$NAME" || fail "no build/debug-drm/$NAME"
-          test ! -e build/debug || fail "the desktop's build/debug was touched"
-          grep -qx 'PLATFORM:STRING=DRM' build/debug-drm/CMakeCache.txt \
-            || fail "build/debug-drm's cache is not PLATFORM=DRM"
-          docker run --rm --network none -v "$PWD:/work" -w /work --entrypoint ldd \
-            "${{ inputs.build_image }}" "build/debug-drm/$NAME" > ldd.txt
-          grep -q libdrm ldd.txt || { cat ldd.txt; fail "not linked against libdrm"; }
-          if grep -qE "libX11|libwayland" ldd.txt; then cat ldd.txt; fail "a windowing system was linked"; fi
-          echo "$OUT" | grep -qF "there is no /dev/input/event*: the game reads the keys" \
-            || fail "rmp run did not check /dev before it started the game"
-          echo "$OUT" | grep -qF "the first card raylib tries that it can open and that has a display" \
-            || fail "rmp run did not say which card raylib takes"
-          echo "$OUT" | grep -q "RAY_TEST_BOOT_OK assets_failed=0 " \
-            || fail "it did not boot through rmp run, or an asset failed to load"
-          echo "$OUT" | grep -q RAY_TEST_RENDER_OK || fail "it drew nothing"
-          echo "$OUT" | grep -q RAY_TEST_DONE_FRAMES || fail "it died before the end"
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0$' <<< "$OUT"; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' <<< "$OUT" || true
-            fail "the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"
-          fi
-          if echo "$OUT" | grep -qE "ERROR: (Address|Leak)Sanitizer|runtime error:"; then
-            fail "a sanitizer reported the run above"
-          fi
-          test "$RC" -eq 0 || fail "rmp run exited with status $RC"
-          echo "PASS: rmp chose DRM/KMS on a console, built build/debug-drm and booted it"
-
-
+  # Built and checked, not run. drm-x64-run gets a virtual display out of the
+  # kernel with vkms, and GitHub's arm64 runners could too -- but the thing
+  # this target exists for is a Raspberry Pi, where the display pipeline is
+  # the Pi's own vc4/v3d KMS driver and Mesa's v3d, neither of which vkms and
+  # llvmpipe resemble. A green run here would say the binary starts on a
+  # virtual display, which is not the question. The hardware answers it.
+  # (There is deliberately no drm-arm64-run job.)
   drm-arm64:
-    # Built and checked, not run. drm-x64-run gets a virtual display out of the
-    # kernel with vkms, and GitHub's arm64 runners could too -- but the thing
-    # this target exists for is a Raspberry Pi, where the display pipeline is
-    # the Pi's own vc4/v3d KMS driver and Mesa's v3d, neither of which vkms and
-    # llvmpipe resemble. A green run here would say the binary starts on a
-    # virtual display, which is not the question. The hardware answers it.
-    #
-    # (There is deliberately no drm-arm64-run job. A copy of drm-x64-run's
-    # header comment used to sit at the end of this file with no job under it,
-    # describing one -- twelve lines directly contradicting the paragraph
-    # above. It is gone; this note is here so nobody restores it from a diff.)
     if: inputs.full && contains(fromJSON(inputs.targets), 'linux-arm64-glibc-drm')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -1509,108 +504,13 @@ jobs:
       image: ${{ inputs.build_image }}
     defaults:
       run:
+        # Container jobs default to `sh -e {0}`, which has no `pipefail`.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # No dependency step: libdrm, gbm, EGL and GLES are in the image. They used
-      # to be an apt-get here, which is one network failure away from taking the
-      # job down for a reason that has nothing to do with DRM.
-
-      - name: Configure
-        # The native compiler and not tools/linux_build.sh, which every other
-        # Linux target uses. zig cannot link this one: libdrm/libgbm/libEGL come
-        # from the distribution and are built against ITS glibc, so an older
-        # stub set fails on the .so ("undefined reference:
-        # __isoc23_strtol@GLIBC_2.38, referenced by /usr/lib/libdrm.so").
-        run: cmake --preset release -DRMP_TARGET_DRM=ON
-
-      - name: Build
-        run: cmake --build build/release
-
-      - name: The floor this one actually has
-        # `report`, not a gate: see the DRM note in tools/glibc_check.sh. The
-        # number belongs in the log of every run rather than in a player's
-        # error message.
-        run: bash tools/glibc_check.sh build/release/${{ inputs.project_name }} report
-
-      # The hardening CMakeLists.txt links a release with (RMP_RELEASE_PIE and
-      # the measured flags around it) read off the binary itself, before UPX
-      # packs it: RELRO, BIND_NOW, a stack that is not executable, and PIE
-      # where that option is on. A flag a toolchain ignores was never there.
-      - name: Linked hardened
-        run: |
-          set -euo pipefail
-          PIE=""
-          CACHE=build/release/CMakeCache.txt
-          # A cache that is not there would read as "PIE off", and pass.
-          grep -q '^RMP_RELEASE_PIE:BOOL=' "$CACHE" || { echo "FAIL: $CACHE says nothing of RMP_RELEASE_PIE"; exit 1; }
-          if grep -q '^RMP_RELEASE_PIE:BOOL=ON' "$CACHE"; then PIE=--pie; fi
-          python3 tools/binary_check.py elf ${PIE:+"$PIE"} "build/release/${{ inputs.project_name }}"
-
-      - name: Test (static) — an aarch64 DRM binary is really what got linked
-        run: |
-          set -euo pipefail
-          BIN="build/release/${{ inputs.project_name }}"
-          # e_machine at offset 0x12: aarch64 is 0x00B7 -> "b700" little-endian.
-          # Cheap, and it is the one thing a cross-build can get wrong silently.
-          MACHINE=$(od -An -tx1 -j18 -N2 "$BIN" | tr -d ' \n')
-          [ "$MACHINE" = "b700" ] || { echo "FAIL: not aarch64 (e_machine=$MACHINE)"; exit 1; }
-          [ -x "$BIN" ] || { echo "FAIL: no binary"; exit 1; }
-          # The point of the job. Without this the build could quietly fall back
-          # to the desktop backend and the job would pass while proving nothing.
-          if ldd "$BIN" | grep -q "libdrm"; then
-            echo "PASS: linked against libdrm"
-          else
-            echo "FAIL: not linked against libdrm — did PLATFORM=DRM take effect?"
-            ldd "$BIN"
-            exit 1
-          fi
-          # And GLFW must be gone: on DRM there is no windowing system to talk to.
-          if ldd "$BIN" | grep -qE "libX11|libwayland"; then
-            echo "FAIL: still linked against a windowing system"
-            ldd "$BIN"
-            exit 1
-          fi
-          echo "PASS: no X11 and no Wayland"
-
-      # Native aarch64 build on an arm64 runner, so the packer runs. Same
-      # archive shape as every other native target.
-      - name: Pack resources
-        run: cmake --build build/release --target pack_resources
-
-      - name: Package
-        run: |
-          set -euo pipefail
-          mkdir -p package/resources
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          # UPX, if [upx] in the .toml asked for this target, on the copy that
-          # ships: build/release/ keeps the binary the linker wrote, and the
-          # size budget reads the unpacked size from it. A no-op where [upx]
-          # does not apply.
-          bash tools/upx_pack.sh linux-arm64-glibc-drm "package/${{ inputs.project_name }}"
-          sh tools/ship_resources.sh package   # the pack; loose files for a plain C game
-          cd package && zip -r ../linux-arm64-glibc-drm-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py linux-arm64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py linux-arm64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+      - name: Build, check, start and pack linux-arm64-glibc-drm
+        run: ./rmp ci linux release linux-arm64-glibc-drm
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -1637,4 +537,3 @@ jobs:
             build/warnings/
           if-no-files-found: ignore
           retention-days: 7
-
