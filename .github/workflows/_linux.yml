@@ -183,6 +183,13 @@ jobs:
       - name: Within its size budget
         run: python3 tools/size_check.py linux-x64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-x64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
       # THE ARCHIVE, unzipped, started from a folder with no resources/ in it --
       # the way a player starts it from a file manager or a shortcut. Every boot
       # above starts the binary from the repository root, where resources/
@@ -343,6 +350,13 @@ jobs:
       - name: Within its size budget
         run: python3 tools/size_check.py linux-arm64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-arm64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
       # THE ARCHIVE, unzipped, started from a folder with no resources/ in it --
       # the way a player starts it from a file manager or a shortcut. Every boot
       # above starts the binary from the repository root, where resources/
@@ -501,6 +515,13 @@ jobs:
       # update the file.
       - name: Within its size budget
         run: python3 tools/size_check.py linux-x64-musl "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-x64-musl "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -809,6 +830,16 @@ jobs:
           docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" \
             python3 tools/size_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: |
+          set -euo pipefail
+          docker run --rm --init --network none -v "$PWD:/work" -w /work "${{ inputs.riscv64_image }}" \
+            python3 tools/toml_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
       # THE ARCHIVE, unzipped and started from a folder with no resources/ in
       # it, on the board: Xvfb and Mesa's llvmpipe from the image, the binary
       # that ships (packed, if [upx] packs it), the same markers as every other
@@ -996,6 +1027,13 @@ jobs:
       # update the file.
       - name: Within its size budget
         run: python3 tools/size_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-riscv64-glibc "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
       # THE ARCHIVE, STARTED UNDER QEMU, because there is no riscv64 runner.
       # It is what a player downloads, unzipped and started from a folder with
@@ -1210,6 +1248,13 @@ jobs:
       # update the file.
       - name: Within its size budget
         run: python3 tools/size_check.py linux-x64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-x64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -1550,6 +1595,13 @@ jobs:
       # update the file.
       - name: Within its size budget
         run: python3 tools/size_check.py linux-arm64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py linux-arm64-glibc-drm "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:

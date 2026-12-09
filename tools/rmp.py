@@ -2266,8 +2266,9 @@ INCLUDE = (
     "tools/render_check.sh", "tools/shipped_check.sh", "tools/ship_resources.sh",
     "tools/versions_check.sh",
     "tools/dev_shell.sh",
-    "tools/android_release_check.py", "tools/binary_check.py", "tools/build_warnings.py",
-    "tools/size_check.py",
+    "tools/android_release_check.py", "tools/binary_check.py", "tools/build_noise.py",
+    "tools/build_warnings.py",
+    "tools/size_check.py", "tools/toml_check.py",
     "tools/rmp.py", "tools/text_tool.py", "tools/yarn_tool.py", "tools/ink_to_yarn.py", "tools/rmp_yarnc.cpp",
     "rmp", "rmp.ps1", "rmp.cmd",
 )
@@ -3035,6 +3036,336 @@ def cmd_help(ctx_or_none, args):
 
 
 # ---------------------------------------------------------------------------
+# rmp doctor: what this machine has to build with rmp, what it lacks, and the
+# command that gets it here. It asks each tool its version and changes nothing.
+# ---------------------------------------------------------------------------
+
+# CMakeLists.txt's cmake_minimum_required(), which DoctorTest holds this to.
+CMAKE_FLOOR = (3, 30)
+
+# What install.sh calls each system's package manager, and the command it
+# prints for it; DoctorTest holds the names below to install.sh's own table,
+# so the two never tell somebody different things.
+INSTALLERS = {
+    "apt-get": "apt install", "dnf": "dnf install", "pacman": "pacman -S --needed",
+    "zypper": "zypper install", "apk": "apk add", "brew": "brew install",
+    "pkg": "pkg install", "pkg_add": "pkg_add", "pkgin": "pkgin install",
+    "winget": "winget install -e --id",
+}
+# What each need is called by each manager, when it is not the need's own name.
+PACKAGES = {
+    "git": {"winget": "Git.Git"},
+    "cmake": {"winget": "Kitware.CMake"},
+    "ninja": {"apt-get": "ninja-build", "dnf": "ninja-build", "apk": "samurai",
+              "pkgin": "ninja-build", "winget": "Ninja-build.Ninja"},
+    "cxx": {"apt-get": "g++", "dnf": "gcc-c++", "pacman": "gcc", "zypper": "gcc-c++",
+            "apk": "build-base", "brew": None, "pkg": None, "pkg_add": None, "pkgin": None,
+            "winget": "Microsoft.VisualStudio.2022.BuildTools"},
+    "x11": {"apt-get": "libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev "
+                       "libgl1-mesa-dev",
+            "dnf": "libX11-devel libXrandr-devel libXi-devel libXcursor-devel libXinerama-devel "
+                   "mesa-libGL-devel",
+            "pacman": "libx11 libxrandr libxi libxcursor libxinerama mesa",
+            "zypper": "libX11-devel libXrandr-devel libXi-devel libXcursor-devel "
+                      "libXinerama-devel Mesa-libGL-devel",
+            "apk": "libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev mesa-dev "
+                   "linux-headers",
+            "pkg": "libX11 libXrandr libXi libXcursor libXinerama libglvnd mesa-libs"},
+    "wayland": {"apt-get": "libwayland-dev libxkbcommon-dev wayland-protocols",
+                "dnf": "wayland-devel libxkbcommon-devel wayland-protocols-devel",
+                "pacman": "wayland libxkbcommon wayland-protocols",
+                "zypper": "wayland-devel libxkbcommon-devel wayland-protocols-devel",
+                "apk": "wayland-dev libxkbcommon-dev wayland-protocols",
+                "pkg": "wayland libxkbcommon wayland-protocols"},
+    "drm": {"apt-get": "libdrm-dev libgbm-dev libegl1-mesa-dev libgles2-mesa-dev",
+            "dnf": "libdrm-devel mesa-libgbm-devel mesa-libEGL-devel mesa-libGLES-devel",
+            "pacman": "libdrm mesa libglvnd",
+            "zypper": "libdrm-devel libgbm-devel Mesa-libEGL-devel Mesa-libGLESv2-devel",
+            "apk": "libdrm-dev mesa-dev linux-headers"},
+    "podman": {"winget": "RedHat.Podman"},
+    "ccache": {"winget": "Ccache.Ccache"},
+    "mold": {"brew": None, "pkg_add": None, "pkgin": None, "winget": None},
+    "lld": {"pkg_add": None, "pkgin": None, "winget": "LLVM.LLVM"},
+    "tcc": {"dnf": None, "zypper": None, "brew": None, "pkg": None, "pkg_add": None,
+            "pkgin": None, "winget": None},
+    "mingw": {"apt-get": "mingw-w64", "dnf": "mingw64-gcc-c++", "pacman": "mingw-w64-gcc",
+              "zypper": "mingw64-cross-gcc-c++", "apk": "mingw-w64-gcc", "brew": "mingw-w64",
+              "pkg": "mingw-w64", "pkg_add": None, "pkgin": None, "winget": None},
+    "wine": {"brew": None, "pkg_add": None, "pkgin": None, "winget": None},
+    "upx": {"apt-get": "upx-ucl", "winget": "UPX.UPX"},
+    "gh": {"pacman": "github-cli", "apk": "github-cli", "zypper": "gh", "winget": "GitHub.cli"},
+    "clangd": {"dnf": "clang-tools-extra", "pacman": "clang", "zypper": "clang-tools",
+               "brew": "llvm", "pkg": "llvm", "winget": "LLVM.LLVM"},
+    "clang-format": {"dnf": "clang-tools-extra", "pacman": "clang", "zypper": "clang-tools",
+                     "pkg": "llvm", "winget": "LLVM.LLVM"},
+    "rsync": {"winget": None},
+    "emsdk": dict.fromkeys(INSTALLERS),
+    "android": dict.fromkeys(INSTALLERS),
+    "xwin": dict.fromkeys(INSTALLERS),
+    "clang-cl": {"apt-get": "clang lld", "dnf": "clang lld", "pacman": "clang lld",
+                 "zypper": "clang lld", "apk": "clang lld", "brew": "llvm lld", "pkg": "llvm",
+                 "pkg_add": None, "pkgin": None, "winget": None},
+    "jdk": {"apt-get": "openjdk-17-jdk", "dnf": "java-17-openjdk-devel",
+            "pacman": "jdk17-openjdk", "zypper": "java-17-openjdk-devel", "apk": "openjdk17",
+            "brew": "openjdk@17", "pkg": "openjdk17", "winget": "Microsoft.OpenJDK.17"},
+}
+# Where to get what no package manager here has, or what is not a package.
+LINKS = {
+    "cmake": "https://cmake.org/download/ (or: pipx install cmake)",
+    "cxx": "https://visualstudio.microsoft.com/visual-cpp-build-tools/",
+    "podman": "https://podman.io/docs/installation",
+    "emsdk": "https://emscripten.org/docs/getting_started/downloads.html",
+    "android": "https://developer.android.com/studio#command-line-tools-only",
+    "xwin": "https://github.com/Jake-Shadle/xwin (rmp build windows clang-cl offers to fetch it)",
+    "gh": "https://cli.github.com",
+    "wine": "https://www.winehq.org/download",
+}
+
+
+def package_manager(system: str) -> str | None:
+    """The system's package manager, as install.sh decides it."""
+    known = {"Darwin": "brew", "FreeBSD": "pkg", "OpenBSD": "pkg_add", "NetBSD": "pkgin",
+             "Windows": "winget"}
+    if system in known:
+        return known[system]
+    if system.startswith(("MSYS_NT", "MINGW", "CYGWIN")):
+        return "winget"
+    for manager in ("apt-get", "dnf", "pacman", "zypper", "apk"):
+        if shutil.which(manager):
+            return manager
+    return None
+
+
+def install_hint(need: str, manager: str | None) -> str:
+    """The command that gets NEED here, or where to get it; "" when neither
+    is known."""
+    names = PACKAGES.get(need, {}).get(manager, need) if manager else None
+    if names:
+        root = ""
+        if manager not in ("brew", "winget"):
+            root = "sudo " if shutil.which("sudo") else "doas " if shutil.which("doas") else ""
+        return f"{root}{INSTALLERS[manager]} {names}"
+    return LINKS.get(need, "")
+
+
+def tool_version(argv: list[str]) -> str | None:
+    """The first line a tool prints when asked its version, or None when it
+    does not answer. cl prints its banner on stderr and fails on no input."""
+    try:
+        got = subprocess.run(argv, capture_output=True, text=True, timeout=20,
+                             stdin=subprocess.DEVNULL, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # The JVM says "Picked up JAVA_TOOL_OPTIONS: ..." before its version.
+    lines = [line.strip() for line in (got.stdout + "\n" + got.stderr).splitlines()
+             if line.strip() and not line.startswith("Picked up ")]
+    if not lines or (got.returncode != 0 and Path(argv[0]).stem.lower() != "cl"):
+        return None
+    return lines[0] if len(lines[0]) <= 72 else lines[0][:69] + "..."
+
+
+def first_tool(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def version_numbers(text: str) -> tuple[int, ...]:
+    found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(n) for n in found.groups() if n is not None) if found else ()
+
+
+HEADER_ROOTS = ("/usr/include", "/usr/local/include")
+
+
+def headers_present(modules: list[str], headers: list[str]) -> bool:
+    """pkg-config's answer for MODULES, or each of HEADERS in /usr/include or
+    /usr/local/include where there is no pkg-config: install.sh's test."""
+    if shutil.which("pkg-config"):
+        return subprocess.run(["pkg-config", "--exists", *modules], capture_output=True,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    return all(any(Path(root, h).is_file() for root in HEADER_ROOTS) for h in headers)
+
+
+class Finding:
+    """One line of the report: what, whether it is here, and what it is for."""
+
+    def __init__(self, name, present, detail="", need="", purpose=""):
+        self.name = name
+        self.present = present
+        self.detail = detail
+        self.need = need
+        self.purpose = purpose
+
+
+def project_protocols(root: Path | None) -> list[str]:
+    """[linux] protocol of the project rmp is in, or the default."""
+    if root is not None:
+        try:
+            import tomllib
+            with open(root / TOML, "rb") as f:
+                value = tomllib.load(f).get("linux", {}).get("protocol", ["x11"])
+            if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                return value
+        except (OSError, ValueError):
+            pass
+    return ["x11"]
+
+
+def doctor_findings(system: str, session: Session, protocols: list[str]):
+    """(required, optional): what a build here needs, and what some commands
+    or speed-ups need."""
+    windows = system == "Windows" or system.startswith(("MSYS_NT", "MINGW", "CYGWIN"))
+    required, optional = [], []
+
+    version = ".".join(str(n) for n in sys.version_info[:3])
+    required.append(Finding("Python 3.11+", sys.version_info >= (3, 11),
+                            f"{version}, {sys.executable}", "python"))
+    git = shutil.which("git")
+    required.append(Finding("git", git is not None,
+                            git and (tool_version([git, "--version"]) or git), "git"))
+    cmake = shutil.which("cmake")
+    said = tool_version([cmake, "--version"]) if cmake else None
+    floor = ".".join(str(n) for n in CMAKE_FLOOR)
+    new_enough = version_numbers(said)[:2] >= CMAKE_FLOOR if said else False
+    required.append(Finding(f"CMake {floor}+", new_enough,
+                            said if new_enough else (f"{said}: older than {floor}" if said else ""),
+                            "cmake"))
+    ninja = first_tool(("ninja", "ninja-build", "samu"))
+    required.append(Finding("Ninja", ninja is not None,
+                            ninja and f"{tool_version([ninja, '--version']) or '?'}, {ninja}",
+                            "ninja"))
+    names = ("cl", "clang++", "g++", "x86_64-w64-mingw32-g++") if windows \
+        else ("c++", "clang++", "g++")
+    cxx = first_tool(names)
+    required.append(Finding("a C++ compiler", cxx is not None,
+                            cxx and f"{tool_version([cxx] if Path(cxx).stem.lower() == 'cl' else [cxx, '--version']) or '?'}, {cxx}",
+                            "cxx"))
+    if session.drm:
+        required.append(Finding("DRM/KMS headers (libdrm, gbm, EGL, GLES)",
+                                headers_present(["libdrm", "gbm", "egl", "glesv2"],
+                                                ["xf86drm.h", "gbm.h", "EGL/egl.h",
+                                                 "GLES2/gl2.h"]), "", "drm"))
+    elif system in ("Linux", "FreeBSD"):
+        if "x11" in protocols:
+            required.append(Finding("X11 headers", headers_present(
+                ["x11", "xrandr", "xi", "xcursor", "xinerama", "gl"],
+                ["X11/Xlib.h", "X11/extensions/Xrandr.h", "X11/extensions/XInput2.h",
+                 "X11/Xcursor/Xcursor.h", "X11/extensions/Xinerama.h", "GL/gl.h"]),
+                "", "x11"))
+        if "wayland" in protocols:
+            required.append(Finding("Wayland headers and wayland-scanner", headers_present(
+                ["wayland-client", "wayland-cursor", "wayland-egl", "xkbcommon"],
+                ["wayland-client.h", "wayland-cursor.h", "wayland-egl.h",
+                 "xkbcommon/xkbcommon.h"]) and shutil.which("wayland-scanner") is not None,
+                "", "wayland"))
+
+    def tool(name, commands, need, purpose, version_flag="--version"):
+        found = first_tool(commands)
+        detail = found and f"{tool_version([found, version_flag]) or '?'}, {found}"
+        optional.append(Finding(name, found is not None, detail, need, purpose))
+
+    tool("podman or docker", ("podman", "docker"), "podman",
+         "the build image: build and test exactly as CI does (tools/dev_shell.sh)")
+    tool("ccache", ("ccache",), "ccache", "rebuilds that compile only what changed")
+    if not windows and system != "Darwin":
+        tool("mold", ("mold",), "mold", "the fastest linker, [dev] linker = \"auto\"")
+    tool("lld", ("ld.lld", "lld-link", "ld64.lld"), "lld", "a faster linker, [dev] linker")
+    if system == "Linux" and platform.machine() in ("x86_64", "AMD64"):
+        tool("tcc", ("tcc",), "tcc", "[dev] c_compiler = \"auto\": raylib's C in a second")
+    emcc = shutil.which("emcc")
+    optional.append(Finding("emsdk (Emscripten)", bool(os.environ.get("EMSDK")) and emcc is not None,
+                            emcc and f"{tool_version([emcc, '--version']) or '?'}, {emcc}",
+                            "emsdk", "rmp web: the game in a browser"))
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    ndk = sorted(Path(sdk, "ndk").glob("*")) if sdk and Path(sdk, "ndk").is_dir() else []
+    optional.append(Finding("Android SDK and NDK", bool(sdk) and bool(ndk),
+                            f"{sdk}, NDK {ndk[-1].name}" if sdk and ndk else
+                            (f"{sdk}, no NDK in it" if sdk else "ANDROID_HOME is not set"),
+                            "android", "rmp android and rmp package android"))
+    java = shutil.which("java") or (os.environ.get("JAVA_HOME") and
+                                    shutil.which("java", path=str(Path(os.environ["JAVA_HOME"], "bin"))))
+    said = tool_version([java, "-version"]) if java else None
+    new_enough = bool(said) and version_numbers(said)[:1] >= (17,)
+    optional.append(Finding("JDK 17+", new_enough,
+                            java and (f"{said}, {java}" if new_enough
+                                      else f"{said or '?'}: older than 17, {java}"),
+                            "jdk", "Gradle, for rmp android"))
+    if not windows:
+        tool("MinGW-w64", ("x86_64-w64-mingw32-g++-posix", "x86_64-w64-mingw32-g++"), "mingw",
+             "rmp build windows: the Windows .exe from here")
+        tool("clang-cl and lld-link", ("clang-cl",), "clang-cl",
+             "rmp build windows clang-cl, with Microsoft's own runtime (xwin fetches it)")
+        tool("Wine", ("wine64", "wine"), "wine", "rmp run windows: the .exe started here")
+    tool("UPX", ("upx",), "upx", "releases packed as CI packs them")
+    tool("GitHub CLI", ("gh",), "gh", "rmp push and rmp deploy to GitHub")
+    tool("clangd", ("clangd",), "clangd", "completion and diagnostics in the editor")
+    tool("clang-format", ("clang-format",), "clang-format", "rmp fmt")
+    if not windows:
+        both = shutil.which("rsync") and shutil.which("ssh")
+        optional.append(Finding("rsync and ssh", bool(both),
+                                both and f"{tool_version(['rsync', '--version']) or '?'}",
+                                "rsync", "rmp deploy --ssh"))
+    return required, optional
+
+
+def colours_on(stream) -> bool:
+    """ANSI colours: on a terminal, unless NO_COLOR says otherwise
+    (https://no-color.org); on Windows, only in a terminal that says it reads
+    them (Windows Terminal, or TERM set)."""
+    if os.environ.get("NO_COLOR") or not stream.isatty():
+        return False
+    if os.name == "nt":
+        return bool(os.environ.get("WT_SESSION") or os.environ.get("TERM"))
+    return os.environ.get("TERM") != "dumb"
+
+
+def cmd_doctor(ctx, args):
+    no_args(args)
+    system = system_name()
+    terminal = terminal_name() if system == "Linux" else None
+    session = session_of(os.environ, system, terminal)
+    required, optional = doctor_findings(system, session,
+                                         project_protocols(ctx.root if ctx else None))
+    manager = package_manager(system)
+    colour = colours_on(sys.stdout)
+
+    def paint(text: str, code: str) -> str:
+        return f"\033[{code}m{text}\033[0m" if colour else text
+
+    where = "a Linux console, DRM/KMS" if session.drm else "the desktop"
+    print(f"rmp doctor: {system}, {where}"
+          + (f", {manager}" if manager else "") + "\n")
+    for title, findings, missing_word, missing_code in (
+            ("Required, to build and run a game here", required, "MISSING", "31"),
+            ("Optional, for what the right column says", optional, "--", "33")):
+        print(title)
+        for f in findings:
+            if f.present:
+                print(f"  {paint('ok', '32'):<{7 + (9 if colour else 0)}} {f.name}"
+                      + (f"  ({f.detail})" if f.detail else ""))
+            else:
+                print(f"  {paint(missing_word, missing_code):<{7 + (9 if colour else 0)}} {f.name}"
+                      + (f"  -- {f.purpose}" if f.purpose else "")
+                      + (f"\n           {f.detail}" if f.detail else ""))
+                hint = install_hint(f.need, manager)
+                if hint:
+                    print(f"           get it: {hint}")
+                link = LINKS.get(f.need)
+                if link and link not in hint:
+                    print(f"           {link}")
+        print()
+    lacking = [f.name for f in required if not f.present]
+    if lacking:
+        print(paint(f"A build here still needs: {', '.join(lacking)}.", "31"))
+        return FAILED
+    print(paint("Everything a build needs is here.", "32"))
+    return OK
+
+
+# ---------------------------------------------------------------------------
 # Help, as data. Every command has a page; tests/rmp_test.py checks that every
 # example line on it parses as a real command line.
 # ---------------------------------------------------------------------------
@@ -3223,6 +3554,18 @@ COMMANDS = {
         [("rmp update", "prints the commit before and after"),
          ("rmp new my_game", "a new game gets the updated framework")],
         cmd_update, needs_project=False),
+    "doctor": Command(
+        "doctor", "what this machine has to build with rmp, and what it lacks",
+        "Check this machine for what a build needs -- Python, git, CMake, Ninja, a C++ "
+        "compiler and, on a Linux desktop, the display headers -- and for what some "
+        "commands or a faster build need: the build image's podman or docker, ccache, "
+        "a faster linker, emsdk for the web, the Android SDK, NDK and JDK, MinGW-w64 "
+        "and Wine for Windows, UPX, gh, clangd. What is here is green, with its "
+        "version; what is missing says what it is for and the command that installs "
+        "it here. It installs nothing, and fails only when a build cannot run.",
+        [("rmp doctor", "what is here, what is not, and how to get it"),
+         ("NO_COLOR=1 rmp doctor", "the same, without colours")],
+        cmd_doctor, needs_project=False),
     "help": Command(
         "help [command]", "this list, or one command in detail",
         "Show the commands, or one command in detail.",

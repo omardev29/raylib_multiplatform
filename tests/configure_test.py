@@ -40,6 +40,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -1173,6 +1174,488 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
         self.assertIn("it was not used", out)
         self.assertIn("ships UNPACKED", out)
         self.assertIn("is not the pinned one", self.degraded())
+
+
+class BuildNoiseTest(unittest.TestCase):
+    """tools/build_noise.py: a dependency's warning is hidden at the link and
+    refused in CI's logs; ours, and every error, are shown (Omar,
+    2026-12-08). The lines below are what CI printed: zig building its own
+    libc++ on the Linux job, GCC's link-time optimisation re-optimising
+    raylib's stb_image on the Windows job, MSVC instantiating an
+    std::optional<float> from an example's int, and zig's own definition of
+    _LIBCPP_HARDENING_MODE before ours."""
+
+    ROOT = "/__w/rmp/rmp"
+    ZIG = """\
+In file included from /opt/zig/lib/libcxx/src/chrono.cpp:17:
+In file included from /opt/zig/lib/libcxx/include/chrono:1058:
+/opt/zig/lib/libcxx/include/string:1078:80: warning: pointer is missing a nullability type specifier (_Nonnull, _Nullable, or _Null_unspecified) [-Wnullability-completeness]
+ 1078 |   _LIBCPP_HIDE_FROM_ABI basic_string(const _CharT* __s, size_type __n) {
+      |                                                                                ^
+1 warning generated."""
+    LTO = """\
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h: In function 'stbi__convert_format.part.0.constprop':
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:1788:35: warning: writing 2 bytes into a region of size 0 [-Wstringop-overflow=]
+ 1788 |          STBI__CASE(4,2) { dest[0]=stbi__compute_y(src[0],src[1],src[2]); } break;
+      |                                   ^
+In function 'stbi__malloc',
+    inlined from 'stbi__malloc_mad3' at /__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:1058:11:
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:987:12: note: at offset 12 into destination object of size 0 allocated by 'malloc'"""
+    OURS_FLAGS = """\
+In file included from <built-in>:491:
+<command line>:29:9: warning: '_LIBCPP_HARDENING_MODE' macro redefined [-Wmacro-redefined]
+   29 | #define _LIBCPP_HARDENING_MODE _LIBCPP_HARDENING_MODE_FAST
+<command line>:20:9: note: previous definition is here"""
+    OURS_TEMPLATE = """\
+C:\\VS\\VC\\Tools\\MSVC\\14.52\\include\\optional(105): warning C4244: 'initializing': conversion from '_Ty' to 'float', possible loss of data
+        with
+        [
+            _Ty=int
+        ]
+C:\\VS\\VC\\Tools\\MSVC\\14.52\\include\\optional(105): note: the template instantiation context (the oldest one first) is
+D:\\a\\rmp\\rmp\\examples\\games\\08_dungeon\\src\\look.cpp(73): note: see reference to function template instantiation 'std::optional<float>::optional<int,0>(_Ty2 &&) noexcept' being compiled"""
+    # GCC's LTO partitions print side by side: a warning's last notes can
+    # reach the log on their own, before or after another's.
+    LTO_STRAY = ("/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:987:12: note: at offset 13 "
+                 "into destination object of size 0 allocated by 'malloc'")
+    OURS_STRAY = "/__w/rmp/rmp/src/rmp/assets/texture.cpp:40:3: note: in a call to 'load'"
+    OURS_PLAIN = "/__w/rmp/rmp/src/rmp/save/save.cpp:564:13: warning: unused function 'env' [-Wunused-function]"
+    DEP_ERROR = "/__w/rmp/rmp/thirdparty/raylib/src/rcore.c:12:1: error: expected ';' before '}' token"
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("tools.build_noise", REPO / "tools" / "build_noise.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        sys.modules["tools.build_noise"] = cls.tool
+        spec.loader.exec_module(cls.tool)
+
+    def kinds(self, text: str, root: str = ROOT) -> list[str]:
+        tree = self.tool.Tree(Path(root))
+        return [self.tool.kind_of(g, tree) for g in self.tool.groups(text.splitlines())]
+
+    def test_each_kind_is_told_apart(self):
+        for text, root, want in ((self.ZIG, self.ROOT, ["dependency"]),
+                                 (self.LTO, self.ROOT, ["dependency"]),
+                                 (self.LTO_STRAY, self.ROOT, ["dependency"]),
+                                 (self.OURS_STRAY, self.ROOT, ["ours"]),
+                                 (self.OURS_FLAGS, self.ROOT, ["ours"]),
+                                 (self.OURS_TEMPLATE, "D:\\a\\rmp\\rmp", ["ours"]),
+                                 (self.OURS_PLAIN, self.ROOT, ["ours"]),
+                                 (self.DEP_ERROR, self.ROOT, ["error"]),
+                                 ("[42/101] Linking CXX executable game", self.ROOT, ["other"])):
+            with self.subTest(text=text.splitlines()[0][:60]):
+                self.assertEqual(self.kinds(text, root), want)
+
+    def test_one_log_is_cut_into_its_diagnostics(self):
+        text = "\n".join([self.ZIG, "[1/2] Building", self.LTO, self.OURS_PLAIN, self.DEP_ERROR])
+        self.assertEqual(self.kinds(text), ["dependency", "other", "dependency", "ours", "error"])
+
+    def test_a_windows_log_is_read_on_any_machine(self):
+        tree = self.tool.Tree(Path("D:\\a\\rmp\\rmp"))
+        self.assertTrue(tree.ours("D:/a/rmp/rmp/src/rmp/app/app.cpp"))
+        self.assertTrue(tree.ours("d:\\A\\rmp\\rmp\\examples\\x.cpp"))
+        self.assertFalse(tree.ours("D:/a/rmp/rmp/thirdparty/raylib/src/rcore.c"))
+        self.assertFalse(tree.ours("C:\\Program Files\\VS\\include\\optional"))
+
+    def fake_linker(self, said: str, code: int) -> list[str]:
+        tool = self.root / "linker"
+        (self.root / "said.txt").write_text(said + "\n")
+        tool.write_text(f"#!/bin/sh\ncat '{self.root}/said.txt' >&2\nexit {code}\n")
+        tool.chmod(0o755)
+        return [str(tool), "-o", "game"]
+
+    def link(self, said: str, code: int):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        out = io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with contextlib.redirect_stdout(out):
+                status = self.tool.main(["link", self.ROOT, "--", *self.fake_linker(said, code)])
+        finally:
+            os.chdir(cwd)
+        hidden = self.root / self.tool.HIDDEN_LOG
+        return status, out.getvalue(), hidden.read_text() if hidden.is_file() else ""
+
+    def test_a_link_that_works_shows_ours_and_keeps_the_rest_aside(self):
+        status, shown, hidden = self.link("\n".join([self.LTO_STRAY, self.ZIG, self.OURS_PLAIN,
+                                                     self.LTO, self.LTO_STRAY]), 0)
+        self.assertEqual(status, 0)
+        self.assertIn("unused function 'env'", shown)
+        self.assertNotIn("nullability", shown)
+        self.assertNotIn("stb_image", shown)
+        self.assertIn("nullability", hidden)
+        self.assertIn("stb_image.h:1788:35", hidden)
+        self.assertIn("# ", hidden)  # the link it came from
+
+    def test_a_link_that_fails_shows_everything(self):
+        status, shown, _ = self.link("\n".join([self.ZIG, "ld: error: undefined symbol: main"]), 1)
+        self.assertEqual(status, 1)
+        self.assertIn("nullability", shown)
+        self.assertIn("undefined symbol: main", shown)
+
+    def test_a_quiet_link_prints_nothing(self):
+        status, shown, hidden = self.link(self.ZIG, 0)
+        self.assertEqual((status, shown), (0, ""))
+        self.assertIn("nullability", hidden)
+
+    def test_check_fails_on_a_dependencys_warning_and_passes_ours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "build.log"
+            log.write_text("2026-12-08T23:52:14.2976926Z " + self.OURS_PLAIN + "\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.tool.main(["check", str(log), self.ROOT]), 0)
+            log.write_text(self.LTO + "\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.tool.main(["check", str(log), self.ROOT]), 1)
+            self.assertIn("FAIL: 1 warning(s) of a dependency", out.getvalue())
+
+    def test_every_vendored_target_is_quiet_and_every_link_goes_through_it(self):
+        cmake = (REPO / "CMakeLists.txt").read_text()
+        self.assertIn('_rmp_quiet_vendored("${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/raylib")', cmake)
+        self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/tools/build_noise.py" link', cmake)
+        self.assertIn("option(RMP_QUIET_DEPENDENCIES", cmake)
+
+
+class TomlCheckTest(unittest.TestCase):
+    """tools/toml_check.py reads each setting of rmp.toml back out of what a
+    release job ships: the backend, the display protocols, the title and the
+    modules out of a desktop binary; the backend and the memory out of the
+    web's .wasm and .js; the manifest out of the .aab; Info.plist out of the
+    .app. Every finding is seen red here, on bytes built to differ by the one
+    thing it reads."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("tools.toml_check", REPO / "tools" / "toml_check.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        sys.modules["tools.toml_check"] = cls.tool
+        spec.loader.exec_module(cls.tool)
+        cls.defaults = load_configure().DEFAULTS
+
+    def cfg(self, **changes) -> dict:
+        """The defaults, with section__key=value changes."""
+        out = json.loads(json.dumps(self.defaults))
+        for name, value in changes.items():
+            section, key = name.split("__")
+            out[section][key] = value
+        return out
+
+    def failed(self, found) -> list[str]:
+        return [sentence for holds, sentence in found if not holds]
+
+    # --- the desktop -------------------------------------------------------
+
+    def binary(self, *marks: bytes) -> bytes:
+        return b"\x7fELF padding " + b" \0".join(marks) + b"\0 end"
+
+    def test_each_backend_is_known_by_the_line_it_logs(self):
+        t, marks = self.tool, self.tool.BACKEND_MARKS
+        for target, family, cfg, want in (
+                ("linux-x64-glibc", "linux", self.cfg(), "glfw"),
+                ("linux-x64-glibc", "linux", self.cfg(linux__backend="rgfw"), "rgfw"),
+                ("linux-arm64-glibc-drm", "linux", self.cfg(linux__backend="rgfw"), "drm"),
+                ("windows-x64", "windows", self.cfg(windows__backend="win32"), "win32"),
+                ("windows-arm64", "windows", self.cfg(windows__backend="rgfw"), "rgfw"),
+                ("macos", "apple", self.cfg(linux__backend="rgfw"), "glfw"),
+                ("netbsd-x64", "bsd", self.cfg(windows__backend="win32"), "glfw")):
+            with self.subTest(target=target, want=want):
+                self.assertEqual(t.expected_backend(target, family, cfg), want)
+                self.assertEqual(self.failed(t.backend_findings(
+                    target, family, cfg, self.binary(marks[want]))), [])
+                for other in marks.keys() - {want}:
+                    wrong = self.failed(t.backend_findings(
+                        target, family, cfg, self.binary(marks[other])))
+                    self.assertEqual(len(wrong), 2, wrong)  # the one missing, the one too many
+                    both = self.failed(t.backend_findings(
+                        target, family, cfg, self.binary(marks[want], marks[other])))
+                    self.assertEqual(len(both), 1, both)
+                    self.assertIn("too", both[0])
+
+    def test_the_protocols_glfw_was_built_with(self):
+        x11, wayland = self.tool.PROTOCOL_MARKS["x11"], self.tool.PROTOCOL_MARKS["wayland"]
+        for asked, carried, bad in ((["x11"], [x11], 0),
+                                    (["x11"], [x11, wayland], 1),
+                                    (["x11", "wayland"], [x11, wayland], 0),
+                                    (["x11", "wayland"], [x11], 1),
+                                    (["wayland"], [wayland], 0),
+                                    (["wayland"], [x11], 2),
+                                    (["x11"], [], 1)):
+            with self.subTest(asked=asked, carried=carried):
+                wrong = self.failed(self.tool.protocol_findings(
+                    self.cfg(linux__protocol=asked), self.binary(*carried)))
+                self.assertEqual(len(wrong), bad, wrong)
+
+    def test_the_title_is_in_the_binary_as_utf8(self):
+        cfg = self.cfg(window__title="Café ??/ test")
+        self.assertEqual(self.failed(self.tool.title_findings(
+            cfg, self.binary("Café ??/ test".encode()))), [])
+        # What MSVC makes of a UTF-8 source read as the system's code page.
+        wrong = self.failed(self.tool.title_findings(cfg, self.binary("Café ??/ test".encode("cp1252"))))
+        self.assertEqual(len(wrong), 1)
+        self.assertIn("UTF-8", wrong[0])
+        self.assertEqual(self.tool.title_findings(self.cfg(window__title=""), b""), [])
+
+    def test_a_disabled_module_leaves_nothing_behind(self):
+        cfg = self.cfg(raylib__disabled_modules=["raudio", "rmodels"])
+        self.assertEqual(self.failed(self.tool.module_findings(
+            cfg, self.binary(b"AUDIO: no sound device on this machine"))), [])
+        wrong = self.failed(self.tool.module_findings(
+            cfg, self.binary(b"AUDIO: Device closed successfully", b"MESH: Id greater")))
+        self.assertEqual(len(wrong), 2, wrong)
+        self.assertEqual(self.tool.module_findings(self.cfg(), self.binary(b"MODEL: x")), [])
+
+    def test_upx_packs_exactly_what_the_toml_says(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            packed, plain = Path(tmp) / "packed", Path(tmp) / "plain"
+            packed.write_bytes(b"\x7fELF" + b"\0" * 100 + b"UPX!" + b"\0" * 100)
+            plain.write_bytes(b"\x7fELF" + b"\0" * 200)
+            for target, enabled, file, ok in (("linux-x64-glibc", ["linux-x64-glibc"], packed, True),
+                                              ("linux-x64-glibc", ["linux-x64-glibc"], plain, False),
+                                              ("linux-x64-glibc", [], plain, True),
+                                              ("linux-x64-glibc", [], packed, False)):
+                with self.subTest(enabled=enabled, file=file.name):
+                    found = self.tool.upx_findings(target, enabled, file)
+                    self.assertEqual(self.failed(found) == [], ok, found)
+
+    # --- the web -----------------------------------------------------------
+
+    @staticmethod
+    def uleb(value: int) -> bytes:
+        out = bytearray()
+        while True:
+            byte, value = value & 0x7F, value >> 7
+            out.append(byte | (0x80 if value else 0))
+            if not value:
+                return bytes(out)
+
+    def wasm(self, initial: int, maximum: int | None, imported: bool = False) -> bytes:
+        limits = (bytes([1]) + self.uleb(initial) + self.uleb(maximum) if maximum is not None
+                  else bytes([0]) + self.uleb(initial))
+        def section(sid: int, body: bytes) -> bytes:
+            return bytes([sid]) + self.uleb(len(body)) + body
+        def name(text: str) -> bytes:
+            return self.uleb(len(text)) + text.encode()
+        head = b"\0asm\x01\0\0\0" + section(1, b"\x01\x60\x00\x00")  # a type
+        if imported:
+            # A function first, then the memory, as Emscripten's minified imports do.
+            imports = (self.uleb(2) + name("a") + name("a") + b"\x00\x00"
+                       + name("a") + name("memory") + b"\x02" + limits)
+            return head + section(2, imports)
+        return head + section(5, self.uleb(1) + limits) + section(0, name("name") + b"x")
+
+    def test_the_memory_the_module_declares(self):
+        for args, want in (((1024, 1024), (1024, 1024)), ((2048, None), (2048, None)),
+                           ((16, 32768, True), (16, 32768)), ((1, None, True), (1, None))):
+            with self.subTest(args=args):
+                self.assertEqual(self.tool.wasm_memory(self.wasm(*args)), want)
+        for bad in (b"\x7fELF", b"\0asm\x01\0\0\0", self.wasm(1024, 1024)[:-12]):
+            with self.subTest(bad=bad[:12]), self.assertRaises(self.tool.NotReadable):
+                self.tool.wasm_memory(bad)
+
+    def test_the_web_backend_memory_and_growth(self):
+        glfw_js, glfw_wasm = self.tool.WEB_GLFW_JS, self.tool.WEB_GLFW_WASM
+        for web, wasm, js, bad in (
+                ({"backend": "glfw", "memory": 64, "grow": False}, (1024, 1024), True, 0),
+                ({"backend": "glfw", "memory": 64, "grow": False}, (1024, 1024), False, 1),
+                ({"backend": "emscripten", "memory": 64, "grow": False}, (1024, 1024), True, 1),
+                ({"backend": "emscripten", "memory": 64, "grow": False}, (1024, 1024), False, 0),
+                ({"backend": "glfw", "memory": 128, "grow": True}, (2048, 32768), True, 0),
+                ({"backend": "glfw", "memory": 128, "grow": True}, (2048, None), True, 0),
+                ({"backend": "glfw", "memory": 128, "grow": True}, (2048, 2048), True, 1),
+                ({"backend": "glfw", "memory": 128, "grow": False}, (2048, None), True, 1),
+                ({"backend": "glfw", "memory": 128, "grow": False}, (1024, 1024), True, 1)):
+            with self.subTest(web=web, wasm=wasm, js=js):
+                cfg = self.cfg(web__backend=web["backend"], web__memory=web["memory"],
+                               web__grow=web["grow"])
+                module = self.wasm(*wasm) + (glfw_wasm if js else b"")
+                wrong = self.failed(self.tool.web_findings(
+                    cfg, module, b"var x;" + (glfw_js if js else b"")))
+                self.assertEqual(len(wrong), bad, wrong)
+
+    # --- Android -----------------------------------------------------------
+
+    def ld(self, number: int, payload: bytes) -> bytes:
+        return self.uleb(number << 3 | 2) + self.uleb(len(payload)) + payload
+
+    def varint(self, number: int, value: int) -> bytes:
+        return self.uleb(number << 3) + self.uleb(value & (2**64 - 1))
+
+    def attribute(self, name: str, text: str, compiled: bytes | None = None, android=True) -> bytes:
+        out = (self.ld(1, self.tool.ANDROID_NS.encode()) if android else b"")
+        out += self.ld(2, name.encode()) + self.ld(3, text.encode())
+        if compiled is not None:
+            out += self.ld(6, compiled)
+        return self.ld(4, out)
+
+    def element(self, name: str, *parts: bytes) -> bytes:
+        return self.ld(1, self.ld(3, name.encode()) + b"".join(parts))
+
+    def child(self, node: bytes) -> bytes:
+        return self.ld(5, node)
+
+    def prim(self, field: int, value: int) -> bytes:
+        return self.ld(7, self.varint(field, value))  # Item.prim: Primitive
+
+    def manifest(self, package="com.example.raytest", min_sdk=24, gl=0x00020000,
+                 permissions=(), required=(False, False), orientation=0, compiled=True) -> bytes:
+        def value(text: str, field: int, number: int):
+            return self.prim(field, number) if compiled else None
+        children = [self.element("uses-sdk", self.attribute(
+            "minSdkVersion", str(min_sdk), value(str(min_sdk), 6, min_sdk)))]
+        children.append(self.element("uses-feature", self.attribute(
+            "glEsVersion", f"{gl:#010x}", value("", 7, gl)), self.attribute(
+            "required", "true", self.prim(8, 1) if compiled else None)))
+        children += [self.element("uses-permission", self.attribute("name", p)) for p in permissions]
+        for feature, need in zip(("android.hardware.sensor.gyroscope",
+                                  "android.hardware.sensor.accelerometer"), required):
+            children.append(self.element("uses-feature", self.attribute("name", feature),
+                                         self.attribute("required", str(need).lower(),
+                                                        self.prim(8, int(need)) if compiled else None)))
+        names = {0: "landscape", 1: "portrait", -1: "unspecified"}
+        activity = self.element("activity", self.attribute("name", ".Main"), self.attribute(
+            "screenOrientation", names[orientation], value("", 6, orientation)))
+        children.append(self.element("application", self.child(activity)))
+        return self.element("manifest", self.attribute("package", package, android=False),
+                            *(self.child(c) for c in children))
+
+    def read_manifest(self, data: bytes):
+        with tempfile.TemporaryDirectory() as tmp:
+            aab = Path(tmp) / "game.aab"
+            with zipfile.ZipFile(aab, "w") as z:
+                z.writestr("base/manifest/AndroidManifest.xml", data)
+            return self.tool.aab_manifest(aab)
+
+    def test_the_manifest_in_the_bundle(self):
+        for compiled in (True, False):
+            with self.subTest(compiled=compiled):
+                good = self.read_manifest(self.manifest(compiled=compiled))
+                self.assertEqual(self.failed(self.tool.android_findings(self.cfg(), False, good)), [])
+        for kwargs, cfg, admob, bad in (
+                ({"package": "com.other"}, {}, False, 1),
+                ({"min_sdk": 21}, {}, False, 1),
+                ({"gl": 0x00030000}, {}, False, 1),
+                ({"gl": 0x00030000}, {"android__gl_version": "ES30"}, False, 0),
+                ({"permissions": ["android.permission.INTERNET"]}, {}, False, 1),
+                ({"permissions": ["android.permission.INTERNET"]}, {}, True, 0),
+                ({}, {}, True, 1),
+                ({"required": (True, False)}, {}, False, 1),
+                ({"orientation": 1}, {}, False, 1),
+                ({"orientation": -1}, {"window__orientation": "unspecified"}, False, 0),
+                ({"orientation": 0}, {"window__orientation": "unspecified"}, False, 1)):
+            with self.subTest(kwargs=kwargs, cfg=cfg, admob=admob):
+                found = self.tool.android_findings(self.cfg(**cfg), admob,
+                                                   self.read_manifest(self.manifest(**kwargs)))
+                self.assertEqual(len(self.failed(found)), bad, self.failed(found))
+        with self.assertRaises(self.tool.NotReadable):
+            self.read_manifest(self.element("application"))
+
+    def test_a_bundle_without_a_manifest_is_unreadable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in (("empty.aab", None), ("text.aab", b"not a zip")):
+                path = Path(tmp) / name
+                if body is None:
+                    with zipfile.ZipFile(path, "w") as z:
+                        z.writestr("base/dex/classes.dex", b"")
+                else:
+                    path.write_bytes(body)
+                with self.subTest(name=name), self.assertRaises(self.tool.NotReadable):
+                    self.tool.aab_manifest(path)
+
+    # --- iOS ---------------------------------------------------------------
+
+    def test_the_info_plist_of_the_app(self):
+        good = {"CFBundleIdentifier": "com.example.raytest", "MinimumOSVersion": "15.6",
+                "UISupportedInterfaceOrientations": ["UIInterfaceOrientationLandscapeLeft",
+                                                     "UIInterfaceOrientationLandscapeRight"]}
+        self.assertEqual(self.failed(self.tool.ios_findings(self.cfg(), good)), [])
+        for change, bad in (({"CFBundleIdentifier": "com.other"}, 1),
+                            ({"MinimumOSVersion": "13.0"}, 1),
+                            ({"UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"]}, 1),
+                            ({"UISupportedInterfaceOrientations": []}, 1)):
+            with self.subTest(change=change):
+                found = self.tool.ios_findings(self.cfg(), {**good, **change})
+                self.assertEqual(len(self.failed(found)), bad)
+
+    # --- what the marks are, and who runs it -------------------------------
+
+    def test_every_mark_is_what_its_source_logs_and_nothing_else_does(self):
+        platforms = REPO / "thirdparty" / "raylib" / "src" / "platforms"
+        homes = {"glfw": "rcore_desktop_glfw.c", "rgfw": "rcore_desktop_rgfw.c",
+                 "win32": "rcore_desktop_win32.c", "drm": "rcore_drm.c"}
+        self.assertEqual(set(homes), set(self.tool.BACKEND_MARKS))
+        sources = {p.name: p.read_bytes() for p in platforms.glob("rcore_*.c")}
+        for name, mark in self.tool.BACKEND_MARKS.items():
+            with self.subTest(backend=name):
+                self.assertEqual([f for f, text in sources.items() if mark in text], [homes[name]])
+        self.assertTrue(self.tool.WEB_GLFW_WASM in sources["rcore_web.c"])
+        self.assertFalse(b"GLFW: Error" in sources["rcore_web_emscripten.c"])
+        glfw = REPO / "thirdparty" / "raylib" / "src" / "external" / "glfw" / "src"
+        for name, mark, home in (("x11", b"libX11.so.6", "x11_init.c"),
+                                 ("wayland", b"libwayland-client.so.0", "wl_init.c")):
+            self.assertEqual(self.tool.PROTOCOL_MARKS[name], mark)
+            self.assertTrue(b'"' + mark + b'"' in (glfw / home).read_bytes(), home)
+        ours = [p for d in ("src", "include") for p in (REPO / d).rglob("*")
+                if p.suffix in (".c", ".cpp", ".h")]
+        raylib_src = REPO / "thirdparty" / "raylib" / "src"
+        for module, marks in self.tool.MODULE_MARKS.items():
+            for mark in marks:
+                with self.subTest(module=module, mark=mark):
+                    self.assertTrue(b'"' + mark in (raylib_src / f"{module}.c").read_bytes(),
+                                    f"{module}.c logs nothing starting {mark!r}")
+                    elsewhere = [p.name for p in [*raylib_src.glob("*.c"), *ours]
+                                 if p.name != f"{module}.c" and b'"' + mark in p.read_bytes()]
+                    self.assertEqual(elsewhere, [])
+        configure = load_configure()
+        self.assertEqual(set(self.tool.MODULE_MARKS), configure.OPTIONAL_MODULES)
+        self.assertEqual(set(self.tool.ORIENTATION_CODES), configure.ORIENTATIONS)
+        self.assertEqual(set(self.tool.IOS_ORIENTATIONS), configure.ORIENTATIONS)
+        self.assertEqual(set(self.tool.GL_VERSION_CODES), configure.GL_VERSIONS)
+        gradle = (REPO / "raymob" / "app" / "build.gradle").read_text()
+        for version, code in self.tool.GL_VERSION_CODES.items():
+            self.assertIn(f"'{version}': '{code:#010x}'", gradle)
+        source = (REPO / "tools" / "configure.py").read_text()
+        for orientation, names in self.tool.IOS_ORIENTATIONS.items():
+            listed = re.search(rf'"{orientation}": \(?((?:\s*"[A-Za-z ]+"\s*)+)', source)
+            self.assertIsNotNone(listed, orientation)
+            self.assertEqual(set("".join(re.findall(r'"([A-Za-z ]+)"', listed.group(1))).split()), names)
+
+    def test_every_release_job_reads_what_it_ships_against_the_toml(self):
+        """Each binary a size budget holds is read against the .toml too, in
+        the same job: the size step names the target, and so must this."""
+        for workflow in sorted((REPO / ".github" / "workflows").glob("_*.yml")):
+            text = workflow.read_text()
+            sized = re.findall(r"tools/size_check\.py\s+\"?(\$\{\{ matrix\.target \}\}|[a-z0-9-]+)", text)
+            checked = re.findall(r"tools/toml_check\.py\s+\"?(\$\{\{ matrix\.target \}\}|[a-z0-9-]+)", text)
+            with self.subTest(workflow=workflow.name):
+                # iOS ships no binary a budget holds; its .app is read all the same.
+                self.assertEqual(sorted(set(sized) - {"--check-file"}), sorted(set(checked) - {"ios"}))
+        ios = (REPO / ".github" / "workflows" / "_apple.yml").read_text()
+        self.assertTrue('tools/toml_check.py ios "$APP_PATH"' in ios)
+
+    def test_main_says_which_line_was_not_kept(self):
+        cfg = self.cfg(linux__backend="rgfw")
+        families = {"linux-x64-glibc": "linux"}
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(
+                self.tool, "project", return_value=(cfg, families, ["linux-x64-glibc"], [])):
+            game = Path(tmp) / "game"
+            game.write_bytes(self.binary(self.tool.BACKEND_MARKS["rgfw"], cfg["window"]["title"].encode()))
+            for argv, status in ((["linux-x64-glibc", str(game)], 0),
+                                 (["linux-x64-glibc", str(Path(tmp) / "none")], 2),
+                                 (["windows-x64", str(game)], 2),
+                                 (["linux-x64-glibc"], 2)):
+                with self.subTest(argv=argv), contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(self.tool.main(argv), status)
+            game.write_bytes(self.binary(self.tool.BACKEND_MARKS["glfw"]))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.tool.main(["linux-x64-glibc", str(game)]), 1)
+            self.assertIn("[linux] backend asks for raylib's RGFW backend", out.getvalue())
+            self.assertIn("FAIL: linux-x64-glibc does not ship what rmp.toml says", out.getvalue())
 
 
 class WarningsZipTest(unittest.TestCase):
