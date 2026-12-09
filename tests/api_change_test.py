@@ -26,7 +26,7 @@ TOOLS = REPO / "tools"
 SCRIPT = TOOLS / "api_change.py"
 CI = REPO / ".github" / "workflows" / "ci.yml"
 TEMPLATE = REPO / ".github" / "pull_request_template.md"
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
 FRAMEWORK_GATE = "needs.config.outputs.framework == 'true'"
 
 

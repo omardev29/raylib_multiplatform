@@ -172,7 +172,7 @@ def observed(log: str) -> dict[str, str]:
     # picks up `echo "CANARY_OBSERVED xcode=$(xcodebuild ...)"` and reports the
     # version as `$(xcodebuild`. Only the real output starts the line.
     found = dict(re.findall(r"^CANARY_OBSERVED\s+([a-z_]+)=(\S+)\s*$", log, re.M))
-    # The container jobs print /etc/raylib-build-image.json, which is a superset.
+    # The container jobs print /etc/rmp-image-build.json, which is a superset.
     m = re.search(r'"android_ndk":\s*"([^"]+)"', log)
     if m:
         found.setdefault("android_ndk", m.group(1))

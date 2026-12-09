@@ -32,7 +32,7 @@ import os, pathlib, re, sys
 #
 # On a laptop without it, it stays a skip: this has to be installable-free for
 # somebody who has just cloned the repository.
-IN_IMAGE = pathlib.Path("/etc/raylib-build-image.json").is_file()
+IN_IMAGE = pathlib.Path("/etc/rmp-image-build.json").is_file()
 
 try:
     import yaml

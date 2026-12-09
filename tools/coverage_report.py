@@ -71,7 +71,7 @@ from pointer_check import Walker, documents  # noqa: E402  -- the AST reader it 
 REPO = Path(__file__).resolve().parent.parent
 FLOOR = REPO / "tools" / "coverage_floor.txt"
 UNTESTED = REPO / "tools" / "untested_api.txt"
-IMAGE_MANIFEST = Path("/etc/raylib-build-image.json")
+IMAGE_MANIFEST = Path("/etc/rmp-image-build.json")
 STALE = 2  # points over the floor that make it stale
 
 SOURCES = (".c", ".cc", ".cpp")

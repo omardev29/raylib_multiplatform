@@ -48,7 +48,7 @@ import hypothesis_profiles  # noqa: E402,F401  (first: the profile, or the skip)
 from hypothesis import example, given, settings, strategies as st  # noqa: E402
 
 REPO = hypothesis_profiles.REPO
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
 
 
 def load(name: str):

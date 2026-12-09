@@ -88,7 +88,7 @@ fi
 # pinned one, the quiet outcome is 45 MB off ziglang.org in the middle of a
 # matrix leg, which is a single point of failure no amount of sha256 fixes.
 # Fail here instead, naming both numbers, so the image gets bumped.
-if [ -r /etc/raylib-build-image.json ] && [ -z "$ZIG_BIN" ]; then
+if [ -r /etc/rmp-image-build.json ] && [ -z "$ZIG_BIN" ]; then
   HAVE="no zig at all"
   if command -v zig > /dev/null 2>&1; then HAVE=$(zig version); fi
   echo "FAIL: inside the build image, but its zig is not the pinned $VERSION."

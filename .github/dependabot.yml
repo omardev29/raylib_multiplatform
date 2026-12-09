@@ -2,7 +2,7 @@
 # known CVE". Dependabot opens the PRs; a human still decides to merge.
 #
 # Not covered here, on purpose:
-#   * The build image digest — bumped by hand from the raylib-build-image run
+#   * The build image digest — bumped by hand from the rmp-image run
 #     summary; tools/versions_check.sh is what stops it drifting silently.
 #   * Gradle/AGP/Android SDK — the versions are a compatibility *set* (AGP 8.13
 #     needs Gradle >= 8.13 and caps at API 36.1), so they get bumped together

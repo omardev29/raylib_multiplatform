@@ -121,15 +121,15 @@ jobs:
       - id: o
         env:
           # The one place the image pin lives. Bump it from the run summary of
-          # the raylib-build-image repo. Pinned by DIGEST, never by tag: a tag
+          # the rmp-image repo. Pinned by DIGEST, never by tag: a tag
           # can be moved, so `:latest` would let an unrelated rebuild silently
           # change what every Linux job compiles with.
-          PINNED_IMAGE: 'ghcr.io/omardev29/raylib-build@sha256:6fb4255df4a9731744c42fddb9a10d5f123c234890c922ef213a228c22c61ce0'
+          PINNED_IMAGE: 'ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62'
           OVERRIDE: ${{ inputs.image_digest }}
-          # The riscv64 build image (raylib-build-image's riscv64/), which only
+          # The riscv64 build image (rmp-image's riscv64/), which only
           # the native riscv64 job runs. Bumped like the one above, from the run summary
           # of that repository's riscv64-image.yaml.
-          PINNED_RISCV64_IMAGE: 'ghcr.io/omardev29/raylib-build-riscv64@sha256:c3946112f78f4ac57f5793e38881a5f033aa5ad615e5be9deae9adc353ee620f'
+          PINNED_RISCV64_IMAGE: 'ghcr.io/omardev29/rmp-image-build-riscv64@sha256:c3946112f78f4ac57f5793e38881a5f033aa5ad615e5be9deae9adc353ee620f'
           # Through the environment and never interpolated into the script: this
           # one is a free-text box on a web page, and `${{ }}` inside a `run:`
           # is string substitution before bash ever sees it.
@@ -236,7 +236,7 @@ jobs:
         shell: bash
     steps:
       - name: Build image manifest
-        run: cat /etc/raylib-build-image.json
+        run: cat /etc/rmp-image-build.json
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 

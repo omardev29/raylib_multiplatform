@@ -47,7 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BUDGET = REPO / "tools" / "header_budget.txt"
-IMAGE_MANIFEST = Path("/etc/raylib-build-image.json")
+IMAGE_MANIFEST = Path("/etc/rmp-image-build.json")
 BUDGET_TOLERANCE = 0.20
 
 INCLUDES = [

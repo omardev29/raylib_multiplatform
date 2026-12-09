@@ -10,7 +10,7 @@
 # So the docs are the source of truth here, and they are executable. The
 # ```versions block in thirdparty/FROZEN_VERSIONS.md is parsed, and every value
 # is compared against the file that actually controls it. Inside a container
-# job it is ALSO compared against /etc/raylib-build-image.json — the manifest
+# job it is ALSO compared against /etc/rmp-image-build.json — the manifest
 # baked into the running build image — which is the check that catches the
 # nastiest class of bug: Gradle asking for an SDK the image does not have.
 #
@@ -23,7 +23,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 FROZEN=thirdparty/FROZEN_VERSIONS.md
-IMAGE_MANIFEST=/etc/raylib-build-image.json
+IMAGE_MANIFEST=/etc/rmp-image-build.json
 
 fails=0
 checks=0
@@ -145,7 +145,7 @@ DIGESTS=()
 # shellcheck disable=SC2086
 while IFS= read -r _digest; do
     DIGESTS+=("$_digest")
-done < <(grep -hoE 'raylib-build@sha256:[0-9a-f]{64}' $WORKFLOWS \
+done < <(grep -hoE 'rmp-image-build@sha256:[0-9a-f]{64}' $WORKFLOWS \
           | sed 's/.*@//' | sort -u)
 if [ ${#DIGESTS[@]} -eq 0 ]; then
     echo "  DRIFT build image             no digest-pinned image found in .github/workflows/"
@@ -159,13 +159,13 @@ fi
 
 # A `:latest` reference anywhere defeats the whole point — outside the canary.
 # shellcheck disable=SC2086
-if grep -qE 'raylib-build:latest' $WORKFLOWS; then
+if grep -qE 'rmp-image-build:latest' $WORKFLOWS; then
     echo "  DRIFT build image             a :latest reference is still present (use the digest)"
     fails=$((fails + 1)); checks=$((checks + 1))
 fi
 
 echo "== Alpine run image pin (musl-x64-run) =="
-# The Alpine that musl-x64-run starts the musl binary on: raylib-run-alpine,
+# The Alpine that musl-x64-run starts the musl binary on: rmp-image-run-alpine,
 # built in the image repository from alpine/. The same two rules as the build
 # image -- one digest across the workflows, the declared one, and never
 # :latest -- over the same files, canary.yml excluded for the same reason.
@@ -173,10 +173,10 @@ RUN_DIGESTS=()
 # shellcheck disable=SC2086
 while IFS= read -r _digest; do
     RUN_DIGESTS+=("$_digest")
-done < <(grep -hoE 'raylib-run-alpine@sha256:[0-9a-f]{64}' $WORKFLOWS \
+done < <(grep -hoE 'rmp-image-run-alpine@sha256:[0-9a-f]{64}' $WORKFLOWS \
           | sed 's/.*@//' | sort -u)
 if [ ${#RUN_DIGESTS[@]} -eq 0 ]; then
-    echo "  DRIFT run image               no digest-pinned raylib-run-alpine in .github/workflows/"
+    echo "  DRIFT run image               no digest-pinned rmp-image-run-alpine in .github/workflows/"
     fails=$((fails + 1)); checks=$((checks + 1))
 elif [ ${#RUN_DIGESTS[@]} -gt 1 ]; then
     echo "  DRIFT run image               workflows disagree: ${RUN_DIGESTS[*]}"
@@ -188,29 +188,29 @@ else
     case "${RUN_DIGESTS[0]#sha256:}" in
         *[!0]*) ;;
         *) printf '  note  %-26s %s\n' "run image digest" \
-               "the placeholder: musl-x64-run fails until raylib-run-alpine is published and pinned" ;;
+               "the placeholder: musl-x64-run fails until rmp-image-run-alpine is published and pinned" ;;
     esac
 fi
 
 # shellcheck disable=SC2086
-if grep -qE 'raylib-run-alpine:latest' $WORKFLOWS; then
+if grep -qE 'rmp-image-run-alpine:latest' $WORKFLOWS; then
     echo "  DRIFT run image               a :latest reference is present (use the digest)"
     fails=$((fails + 1)); checks=$((checks + 1))
 fi
 
 echo "== riscv64 build image pin (the RISE job) =="
 # The image the linux-riscv64-glibc job builds in on a RISE RISC-V runner:
-# raylib-build-riscv64, built ON RISE in the image repository from riscv64/.
+# rmp-image-build-riscv64, built ON RISE in the image repository from riscv64/.
 # The same rules again: one digest across the workflows, the declared one, and
 # never :latest.
 RISCV_DIGESTS=()
 # shellcheck disable=SC2086
 while IFS= read -r _digest; do
     RISCV_DIGESTS+=("$_digest")
-done < <(grep -hoE 'raylib-build-riscv64@sha256:[0-9a-f]{64}' $WORKFLOWS \
+done < <(grep -hoE 'rmp-image-build-riscv64@sha256:[0-9a-f]{64}' $WORKFLOWS \
           | sed 's/.*@//' | sort -u)
 if [ ${#RISCV_DIGESTS[@]} -eq 0 ]; then
-    echo "  DRIFT riscv64 image           no digest-pinned raylib-build-riscv64 in .github/workflows/"
+    echo "  DRIFT riscv64 image           no digest-pinned rmp-image-build-riscv64 in .github/workflows/"
     fails=$((fails + 1)); checks=$((checks + 1))
 elif [ ${#RISCV_DIGESTS[@]} -gt 1 ]; then
     echo "  DRIFT riscv64 image           workflows disagree: ${RISCV_DIGESTS[*]}"
@@ -225,7 +225,7 @@ else
 fi
 
 # shellcheck disable=SC2086
-if grep -qE 'raylib-build-riscv64:latest' $WORKFLOWS; then
+if grep -qE 'rmp-image-build-riscv64:latest' $WORKFLOWS; then
     echo "  DRIFT riscv64 image           a :latest reference is present (use the digest)"
     fails=$((fails + 1)); checks=$((checks + 1))
 fi

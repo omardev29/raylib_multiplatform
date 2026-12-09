@@ -1271,11 +1271,11 @@ signature, with the command that replays it), and they are taken before anything
 ### What is pinned, and how
 
 - **Linux/Web/Android jobs run inside a frozen Docker image**, referenced by **digest**
-  (`ghcr.io/omardev29/raylib-build@sha256:…`), never by `:latest`. A tag can be moved; a digest
-  cannot. The image is built from its [own repo](https://github.com/omardev29/raylib-build-image),
+  (`ghcr.io/omardev29/rmp-image-build@sha256:…`), never by `:latest`. A tag can be moved; a digest
+  cannot. The image is built from its [own repo](https://github.com/omardev29/rmp-image),
   where the base image is digest-pinned, every apt source points at an **Ubuntu snapshot
   timestamp**, every download is sha256-verified, and emsdk is fetched by commit rather than
-  tag. Every container job prints `/etc/raylib-build-image.json` as its first step, so a
+  tag. Every container job prints `/etc/rmp-image-build.json` as its first step, so a
   failing log always states which toolchain produced it.
 - **Runner labels are pinned** (`ubuntu-24.04`, `windows-2025`, `macos-26`) — never `-latest`,
   which moves. On macOS the Xcode version is also selected explicitly, with a guard that lists
@@ -1313,7 +1313,7 @@ workflows** as `ci.yml` — not copies, which would drift — with the pins deli
 
 | Family | CI uses | The canary uses |
 |---|---|---|
-| Linux / Web / Android | image digest | `ghcr.io/omardev29/raylib-build:latest` |
+| Linux / Web / Android | image digest | `ghcr.io/omardev29/rmp-image-build:latest` |
 | Apple | `macos-26`, Xcode 26.6 | `macos-latest`, newest Xcode on the image |
 | Windows | `windows-2025`, Mesa pinned + sha256 | `windows-latest`, Mesa `latest`, **no** checksum |
 | BSD | nothing (mirrors are rolling) | nothing — it is already a canary |
@@ -1377,7 +1377,7 @@ and signature).
 | Target | How |
 |---|---|
 | Linux x64 / ARM64 | headless under `xvfb` with `RAY_TEST_MAX_FRAMES` |
-| Linux x64 musl | the shipped archive started on Alpine (`raylib-run-alpine`) under Xvfb, with no network |
+| Linux x64 musl | the shipped archive started on Alpine (`rmp-image-run-alpine`) under Xvfb, with no network |
 | Linux x64 DRM | `./rmp run` on `vkms`, a kernel display with no hardware behind it, and no X at all |
 | Linux RISC-V | the shipped archive under `qemu-riscv64-static` in the build image, on riscv64 Mesa's llvmpipe |
 | macOS, the BSDs | `tools/render_check.sh`: raylib's own software rasteriser, the BSDs in QEMU VMs |

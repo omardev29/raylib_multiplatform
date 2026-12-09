@@ -37,7 +37,7 @@ spec = importlib.util.spec_from_file_location("tools.rmp", RMP_PY)
 rmp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rmp)
 
-IN_BUILD_IMAGE = Path("/etc/raylib-build-image.json").is_file()
+IN_BUILD_IMAGE = Path("/etc/rmp-image-build.json").is_file()
 
 
 def quiet():

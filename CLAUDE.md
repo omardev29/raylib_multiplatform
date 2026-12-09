@@ -777,7 +777,7 @@ here so that nobody "fixes" one back.
     artifacts keep the full name, because they are what the user downloads.
 - **A Linux job downloads nothing. That is what the image is for.** Every
   compiler, tool and library the Linux jobs need lives in
-  `ghcr.io/omardev29/raylib-build`, pinned by digest — cmake, ninja, zig (with
+  `ghcr.io/omardev29/rmp-image-build`, pinned by digest — cmake, ninja, zig (with
   its libc++ cache already warm), upx, butler, actionlint **and shellcheck**
   (without it actionlint never reads a `run:` block and says green to
   everything; the hosted runners ship it, the image did not until 2026-09-23),
@@ -808,7 +808,7 @@ here so that nobody "fixes" one back.
   fails if they disagree. `tools/` scripts use the image's copy when it is on
   `PATH` and download only as a fallback, so they still work on a laptop.
   The same rule covers what a job STARTS a binary on: `musl-x64-run` boots the
-  musl build on `ghcr.io/omardev29/raylib-run-alpine` (`alpine/` in the image
+  musl build on `ghcr.io/omardev29/rmp-image-run-alpine` (`alpine/` in the image
   repo: Alpine 3.20.10 by digest, Xvfb, Mesa's llvmpipe and the X libraries
   GLFW opens, amd64 only, proved at build time by drawing a triangle under
   xvfb-run), never on Docker Hub's `alpine` with an `apk add` at job time, and
@@ -899,7 +899,7 @@ here so that nobody "fixes" one back.
   `"cloud-v"` a Cloud-V Milk-V Pioneer (`[self-hosted, milkv-pioneer]`,
   through Cloud-V's GitHub App) -- the native way for a private repository, a
   game's -- and `"cross"` no board. Both boards run the one `riscv64-native`
-  job inside `ghcr.io/omardev29/raylib-build-riscv64` (`riscv64/` in the image
+  job inside `ghcr.io/omardev29/rmp-image-build-riscv64` (`riscv64/` in the image
   repository, built and verified on RISE; Ubuntu 24.04 riscv64 at the build
   image's apt snapshot, so the binary is the cross build's: one size line, one
   glibc floor); a board without Docker fails its first step. It is the one job
@@ -1310,7 +1310,7 @@ Each of these was a real bug, found by reproducing rather than by reading.
   init there: five seconds instead of a job timeout. Found by running the
   workflow step itself under podman; `RunJobsStartTheShippedBinaryTest` keeps it.
   The init is the engine's own (docker-init; podman's catatonit), so
-  `raylib-run-alpine` does not carry one. A game as PID 1 is the same trap, and
+  `rmp-image-run-alpine` does not carry one. A game as PID 1 is the same trap, and
   it came back twice in one day (drm-x64-run's new steps, musl's headless
   boot), so `GameContainersHaveAnInitTest` now holds every container a
   workflow starts a game in to `--init` -- and a `podman run` typed at a
@@ -1599,7 +1599,7 @@ for the stages a game has), or in the job of its own that `StagesAgreeWithLintTe
 `xvfb-run -a ./rmp test` as CI's lint job does: with no display the desktop smoke dies in
 `CloseWindow` under ASan instead of failing with a message. The image-dependent gates (header budget, PyYAML, versions
 against the manifest) run for real only inside the pinned image: `podman run
---rm --init -v "$PWD":/work -w /work ghcr.io/omardev29/raylib-build@sha256:<digest>
+--rm --init -v "$PWD":/work -w /work ghcr.io/omardev29/rmp-image-build@sha256:<digest>
 bash tools/<x>_check.sh` is how to see what CI sees.
 CI: a push to `main` and a pull request run the fast set (a pull request the `api` job
 too), `gh workflow run ci.yml -f full=true` runs all 17
