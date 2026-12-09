@@ -1291,9 +1291,9 @@ jobs:
   #
   # A bare runner rather than a container job, because modprobe needs the host's
   # kernel and a container job has no way to reach it. The binary then runs
-  # inside the build image through `docker run --device /dev/dri`, so the
-  # libraries it meets are the ones it was linked against and nothing is
-  # installed at job time.
+  # inside the build image, handed the vkms card and no other
+  # (tools/vkms_display.py finds it), so the libraries it meets are the ones it
+  # was linked against and nothing is installed at job time.
   #
   # THE BINARY IS THE ONE THAT SHIPS: drm-x64's archive, unzipped, packed by
   # UPX where [upx] packs it, which the default does. It used to be a copy
@@ -1341,9 +1341,17 @@ jobs:
           fi
           modinfo vkms 2>&1 | head -3 || echo "  (this kernel has no vkms module)"
           sudo modprobe vkms || { echo "FAIL: the runner kernel cannot load vkms"; exit 1; }
-          # udev takes a moment to create the nodes.
-          for _ in 1 2 3 4 5; do [ -e /dev/dri/card0 ] && break; sleep 1; done
-          ls -la /dev/dri || { echo "FAIL: vkms loaded and /dev/dri is still empty"; exit 1; }
+          # The runner has a display of its own beside vkms, numbered before
+          # or after it as the provider pleases -- Hyper-V's was card1 on
+          # Azure, vkms is card1 on AWS -- and nothing sets a mode on vkms, so
+          # its connector has no encoder and raylib's DRM backend refuses it.
+          # tools/vkms_display.py finds vkms by its device's name, gives it a
+          # mode through its framebuffer, reads back that the connector is
+          # enabled, and puts VKMS_CARD in the job's environment: the one card
+          # every container below gets, as /dev/dri/card0, whatever the runner
+          # numbered it.
+          sudo python3 tools/vkms_display.py --github-env "$GITHUB_ENV"
+          ls -la /dev/dri
 
       - name: Boot and render through DRM/KMS
         # Ten frames take seconds: a game that hangs fails here, not at the
@@ -1364,13 +1372,14 @@ jobs:
           test -f "$BIN" || { echo "FAIL: the archive has no ${{ inputs.project_name }}"; exit 1; }
           if grep -q -a 'UPX!' "$BIN"; then echo "  packed by UPX: $(wc -c < "$BIN") bytes"
           else echo "  not packed ([upx] leaves linux-x64-glibc-drm alone): $(wc -c < "$BIN") bytes"; fi
-          # What the container actually sees. vkms has a card node and no
-          # render node, which is the first thing to suspect when EGL says no.
-          docker run --rm --device /dev/dri --entrypoint ls \
+          # What the container actually sees: vkms, as card0, and nothing
+          # else -- no render node, which is the first thing to suspect when
+          # EGL says no.
+          docker run --rm --device "$VKMS_CARD:/dev/dri/card0" --entrypoint ls \
             "${{ inputs.build_image }}" -la /dev/dri || true
           # Started from / and not from /app: a release has to find the
           # resources/ next to itself, wherever it is started from.
-          if OUT=$(docker run --rm --init --device /dev/dri \
+          if OUT=$(docker run --rm --init --device "$VKMS_CARD:/dev/dri/card0" \
             -v "$PWD/drm-bin:/app:ro" \
             -w / -e RAY_TEST_MAX_FRAMES=10 \
             -e LIBGL_ALWAYS_SOFTWARE=1 \
@@ -1425,7 +1434,7 @@ jobs:
         run: |
           set -euo pipefail
           NAME="${{ inputs.project_name }}"
-          if OUT=$(docker run --rm --init --network none --device /dev/dri \
+          if OUT=$(docker run --rm --init --network none --device "$VKMS_CARD:/dev/dri/card0" \
             -v "$PWD:/work" -w /work \
             -e XDG_SESSION_TYPE=tty \
             -e RAY_TEST_MAX_FRAMES=10 \
