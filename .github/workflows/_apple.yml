@@ -275,6 +275,13 @@ jobs:
       - name: Within its size budget
         run: python3 tools/size_check.py macos "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
 
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py macos "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: macos-build
@@ -424,6 +431,12 @@ jobs:
           echo "APP_PATH=$APP"   >> "$GITHUB_ENV"
           echo "BUNDLE_ID=$BUNDLE_ID" >> "$GITHUB_ENV"
           echo "PASS: iOS artifact checks ($APP)"
+
+      # What rmp.toml says, read back out of the .app's Info.plist as Xcode
+      # wrote it (tools/toml_check.py): [ios] bundle_id and deployment_target,
+      # and [window] orientation.
+      - name: The app is what rmp.toml says
+        run: python3 tools/toml_check.py ios "$APP_PATH"
 
       # Runtime coverage. Until now iOS only proved a Mach-O file existed on
       # disk — the app was never once started. The simulator on these runners is

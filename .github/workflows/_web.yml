@@ -102,6 +102,13 @@ jobs:
       - name: Within its size budget
         run: python3 tools/size_check.py web "build/web/${{ inputs.project_name }}.wasm"
 
+      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
+      # the backend, the display protocols, the title, the modules left out
+      # and UPX. A setting a step between the .toml and the binary dropped
+      # still builds and boots; only this sees it.
+      - name: The binary is what rmp.toml says
+        run: python3 tools/toml_check.py web "build/web/${{ inputs.project_name }}.wasm"
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: web-build

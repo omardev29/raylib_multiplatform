@@ -405,6 +405,17 @@ here so that nobody "fixes" one back.
   hidden. The Linux, Windows and web jobs keep their build's log and
   `build_noise.py check` fails a dependency's warning that reached it
   (`BuildNoiseTest`).
+- **What `rmp.toml` says is what ships, read out of it** (Omar, 2026-12-08).
+  Every job that ships a target runs `tools/toml_check.py` on what it ships:
+  the backend raylib was built against (each known by the line it logs when
+  it starts), a desktop Linux GLFW build's display protocols (the library GLFW
+  opens for each), the title in UTF-8, the modules `[raylib]
+  disabled_modules` left out, UPX on the copy in the archive; the web's
+  backend (Emscripten's GLFW shim), memory and growth out of the `.wasm`;
+  the manifest in the `.aab` (aapt2's protocol buffers); the `.app`'s
+  Info.plist. A red one is a bug in the step that dropped the setting, never
+  in the `.toml`. `TomlCheckTest` holds every mark to the source that writes
+  it and every release job to a step.
 - **`rmp doctor` says what this machine has and what it lacks** (Omar,
   2026-12-08): what a build needs (Python, git, CMake, Ninja, a C++
   compiler, a Linux desktop's display headers) and what some commands or a
