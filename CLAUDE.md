@@ -405,6 +405,14 @@ here so that nobody "fixes" one back.
   hidden. The Linux, Windows and web jobs keep their build's log and
   `build_noise.py check` fails a dependency's warning that reached it
   (`BuildNoiseTest`).
+- **`rmp doctor` says what this machine has and what it lacks** (Omar,
+  2026-12-08): what a build needs (Python, git, CMake, Ninja, a C++
+  compiler, a Linux desktop's display headers) and what some commands or a
+  faster build need (podman or docker, ccache, mold, lld, tcc, emsdk, the
+  Android SDK, NDK and JDK, MinGW-w64, clang-cl, Wine, UPX, gh, clangd,
+  clang-format, rsync and ssh), green with its version where it is, and where
+  it is not, what it is for and this machine's command to install it. It
+  installs nothing, and fails only when a build cannot run (`DoctorTest`).
 - **`[linux] protocol` names the display protocols a desktop Linux binary
   speaks** (Omar, 2026-12-08), replacing `[linux] wayland`: `["x11"]` by
   default, `["x11", "wayland"]` for both (GLFW picks at startup), `["wayland"]`
