@@ -514,8 +514,11 @@ vkms() {
   # its device's name, gives it a mode through its framebuffer, reads back
   # that the connector is enabled, and names the card: the one every
   # container below gets, as /dev/dri/card0.
-  local found
-  found=$(mktemp)
+  # Written by root into the workspace, not /tmp: a file of this user's in a
+  # sticky folder is one root may not open to write (fs.protected_regular).
+  local found=build/ci/vkms.env
+  mkdir -p build/ci
+  rm -f "$found"
   sudo python3 tools/vkms_display.py --github-env "$found"
   VKMS_CARD=$(sed -n 's/^VKMS_CARD=//p' "$found" | tail -1)
   [ -n "$VKMS_CARD" ] || ci_fail "tools/vkms_display.py named no card"

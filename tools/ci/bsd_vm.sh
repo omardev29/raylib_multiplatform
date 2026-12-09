@@ -17,9 +17,10 @@
 # It installs what the build needs, builds the release, checks that it is an
 # ELF, makes the resource pack with a packer built for this machine, starts
 # the release laid out as the archive ships it (tools/shipped_check.sh), and
-# last renders a frame with raylib's software renderer (tools/render_check.sh),
+# renders a frame with raylib's software renderer (tools/render_check.sh),
 # whose last act writes the marker `rmp ci bsd finish` looks for: anything
-# that stops this early and exits 0 is caught there.
+# that stops this early and exits 0 is caught there. On OpenBSD it then runs
+# `rmp` under ksh, whose output finish reads too.
 
 set -e
 OS=${1:?usage: bsd_vm.sh OS ARCH VERSION NAME}
@@ -69,24 +70,6 @@ esac
 
 rm -rf build
 
-# `rmp` under OpenBSD's ksh, which is its /bin/sh too: the one shell family no
-# other job has. OpenBSD installs Python by its versioned name -- python3.12,
-# no python3 -- which is why the launcher asks for each version by name. The
-# loop asks for the binary, not pkg_add's status: its first version stopped at
-# "Can't find python%3.13" as if that were a success. Read back on the runner
-# by `rmp ci bsd finish`.
-if [ "$OS" = openbsd ]; then
-  for v in 3.14 3.13 3.12 3.11; do
-    sudo pkg_add -I "python%$v" < /dev/null || true
-    if command -v "python$v" > /dev/null; then break; fi
-  done
-  mkdir -p build/ksh
-  for p in /usr/local/bin/python*; do
-    if [ -e "$p" ]; then basename "$p"; fi
-  done > build/ksh/pythons.txt
-  ksh ./rmp help > build/ksh/help.txt 2>&1 < /dev/null || echo "exit $?" >> build/ksh/help.txt
-fi
-
 # shellcheck disable=SC2086  # EXTRA_CMAKE is a list of flags, split on purpose
 cmake -B build/release -G "$GENERATOR" -DCMAKE_BUILD_TYPE=Release -DPRODUCTION_BUILD=ON $EXTRA_CMAKE
 cmake --build build/release
@@ -106,5 +89,27 @@ echo "PASS: static binary checks ($(wc -c < "$BIN") bytes)"
 # other archive ships.
 cmake --build build/release --target pack_resources
 sh tools/shipped_check.sh "$GENERATOR" "$EXTRA_CMAKE" "$NAME" < /dev/null
-# The LAST line, and the one that writes the marker.
+# The last build, and the one that writes the marker.
 sh tools/render_check.sh "$GENERATOR" "$EXTRA_CMAKE" "$NAME" < /dev/null
+
+# `rmp` under OpenBSD's ksh, which is its /bin/sh too: the one shell family no
+# other job has. AFTER the builds, and that is not a choice: it installs
+# Python, and with Python in the VM the CMake hook runs tools/configure.py
+# there, which refuses the framework's [dev] sanitize on OpenBSD (its clang has
+# no AddressSanitizer). render_check.sh's marker says the builds ran;
+# `rmp ci bsd finish` reads this one's output, and fails when it is not
+# there. OpenBSD installs Python by its versioned name -- python3.12, no
+# python3 -- which is why the launcher asks for each version by name. The loop
+# asks for the binary, not pkg_add's status: its first version stopped at
+# "Can't find python%3.13" as if that were a success.
+if [ "$OS" = openbsd ]; then
+  for v in 3.14 3.13 3.12 3.11; do
+    sudo pkg_add -I "python%$v" < /dev/null || true
+    if command -v "python$v" > /dev/null; then break; fi
+  done
+  mkdir -p build/ksh
+  for p in /usr/local/bin/python*; do
+    if [ -e "$p" ]; then basename "$p"; fi
+  done > build/ksh/pythons.txt
+  ksh ./rmp help > build/ksh/help.txt 2>&1 < /dev/null || echo "exit $?" >> build/ksh/help.txt
+fi

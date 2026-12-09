@@ -8386,6 +8386,11 @@ class ConfigureDrmTargetTest(unittest.TestCase):
         # vkms and nothing else, whatever number the runner gave it: the
         # runner's own display was card1 on Azure, and raylib took it.
         self.assertIn('sudo python3 tools/vkms_display.py --github-env "$found"', block)
+        # Where root writes the card's name: not a file of the runner's in
+        # /tmp, which root may not open to write (fs.protected_regular) --
+        # PermissionError, run 48411535259.
+        self.assertIn("local found=build/ci/vkms.env\n", block)
+        self.assertNotIn("found=$(mktemp)", block)
         self.assertEqual(block.count('--device "$VKMS_CARD:/dev/dri/card0"'), 3, block)
         self.assertNotIn("--device /dev/dri", block)
         # Every marker: ci_boot_check (CiLibTest), after the boot and after
@@ -13112,14 +13117,25 @@ class BsdInlineScriptSizeTest(unittest.TestCase):
         self.assertIn(f"BSD_LIMIT={self.LIMIT}", text,
                       "the script and this test have to agree on the number")
 
-    def test_the_last_line_of_the_vm_script_is_the_render_check(self):
-        """Anything after it can simply not be there: the truncation lands
-        where it lands, and the completion marker is written from inside
-        render_check.sh so there is nothing after the call to lose."""
+    def test_the_last_build_of_the_vm_script_is_the_render_check(self):
+        """Its completion marker is written from inside render_check.sh, so a
+        script that stopped early and exited 0 is caught by `rmp ci bsd
+        finish`. After it only OpenBSD's ksh check, which installs Python --
+        with Python in the VM the CMake hook runs configure.py there, which
+        refuses the framework's sanitizers on OpenBSD: seen red on run
+        48411535259 with the check first -- and whose output finish requires
+        on its own (BsdJobTest)."""
         code = [l for l in self.VM_SCRIPT.read_text().splitlines()
                 if l.strip() and not l.lstrip().startswith("#")]
-        self.assertIn("tools/render_check.sh", code[-1])
-        self.assertIn("tools/shipped_check.sh", code[-2])
+        render = next(i for i, l in enumerate(code) if "tools/render_check.sh" in l)
+        self.assertIn("tools/shipped_check.sh", code[render - 1])
+        self.assertEqual(code[render + 1], 'if [ "$OS" = openbsd ]; then')
+        self.assertEqual(code[-1], "fi")
+        tail = "\n".join(code[render + 1:])
+        for builds in ("cmake ", "make ", "render_check", "shipped_check"):
+            self.assertNotIn(builds, tail)
+        # And no Python is installed before the builds.
+        self.assertEqual([l for l in code[:render] if "python" in l], [])
 
 
 class ShellPatternCheckTest(unittest.TestCase):
