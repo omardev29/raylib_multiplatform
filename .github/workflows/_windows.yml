@@ -111,8 +111,16 @@ jobs:
           Write-Host "compiler: $cxx"
           & $cxx --version | Select-Object -First 1
 
+      # The log is read for a dependency's warning that got through
+      # (tools/build_noise.py): vendored code builds with /w and -w, and its
+      # link-time warnings are kept out of the log at the link.
       - name: Build
-        run: cmake --build --preset release
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cmake --build --preset release 2>&1 | Tee-Object -FilePath build-release.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_noise.py check build-release.log
+          exit $LASTEXITCODE
 
       # The examples job builds every example with the image's clang. This one
       # covers the compiler most likely to disagree, and it exists for one
@@ -690,8 +698,16 @@ jobs:
       - name: Configure
         run: cmake --preset release
 
+      # The log is read for a dependency's warning that got through
+      # (tools/build_noise.py): vendored code builds with /w and -w, and its
+      # link-time warnings are kept out of the log at the link.
       - name: Build
-        run: cmake --build --preset release
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          cmake --build --preset release 2>&1 | Tee-Object -FilePath build-release.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_noise.py check build-release.log
+          exit $LASTEXITCODE
 
       - name: Test (static) — .exe exists, is a PE, targets ARM64
         run: |

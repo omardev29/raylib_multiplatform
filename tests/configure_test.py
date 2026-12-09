@@ -1175,6 +1175,150 @@ class UpxThatCannotBeHadTest(unittest.TestCase):
         self.assertIn("is not the pinned one", self.degraded())
 
 
+class BuildNoiseTest(unittest.TestCase):
+    """tools/build_noise.py: a dependency's warning is hidden at the link and
+    refused in CI's logs; ours, and every error, are shown (Omar,
+    2026-12-08). The lines below are what CI printed: zig building its own
+    libc++ on the Linux job, GCC's link-time optimisation re-optimising
+    raylib's stb_image on the Windows job, MSVC instantiating an
+    std::optional<float> from an example's int, and zig's own definition of
+    _LIBCPP_HARDENING_MODE before ours."""
+
+    ROOT = "/__w/rmp/rmp"
+    ZIG = """\
+In file included from /opt/zig/lib/libcxx/src/chrono.cpp:17:
+In file included from /opt/zig/lib/libcxx/include/chrono:1058:
+/opt/zig/lib/libcxx/include/string:1078:80: warning: pointer is missing a nullability type specifier (_Nonnull, _Nullable, or _Null_unspecified) [-Wnullability-completeness]
+ 1078 |   _LIBCPP_HIDE_FROM_ABI basic_string(const _CharT* __s, size_type __n) {
+      |                                                                                ^
+1 warning generated."""
+    LTO = """\
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h: In function 'stbi__convert_format.part.0.constprop':
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:1788:35: warning: writing 2 bytes into a region of size 0 [-Wstringop-overflow=]
+ 1788 |          STBI__CASE(4,2) { dest[0]=stbi__compute_y(src[0],src[1],src[2]); } break;
+      |                                   ^
+In function 'stbi__malloc',
+    inlined from 'stbi__malloc_mad3' at /__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:1058:11:
+/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:987:12: note: at offset 12 into destination object of size 0 allocated by 'malloc'"""
+    OURS_FLAGS = """\
+In file included from <built-in>:491:
+<command line>:29:9: warning: '_LIBCPP_HARDENING_MODE' macro redefined [-Wmacro-redefined]
+   29 | #define _LIBCPP_HARDENING_MODE _LIBCPP_HARDENING_MODE_FAST
+<command line>:20:9: note: previous definition is here"""
+    OURS_TEMPLATE = """\
+C:\\VS\\VC\\Tools\\MSVC\\14.52\\include\\optional(105): warning C4244: 'initializing': conversion from '_Ty' to 'float', possible loss of data
+        with
+        [
+            _Ty=int
+        ]
+C:\\VS\\VC\\Tools\\MSVC\\14.52\\include\\optional(105): note: the template instantiation context (the oldest one first) is
+D:\\a\\rmp\\rmp\\examples\\games\\08_dungeon\\src\\look.cpp(73): note: see reference to function template instantiation 'std::optional<float>::optional<int,0>(_Ty2 &&) noexcept' being compiled"""
+    # GCC's LTO partitions print side by side: a warning's last notes can
+    # reach the log on their own, before or after another's.
+    LTO_STRAY = ("/__w/rmp/rmp/thirdparty/raylib/src/external/stb_image.h:987:12: note: at offset 13 "
+                 "into destination object of size 0 allocated by 'malloc'")
+    OURS_STRAY = "/__w/rmp/rmp/src/rmp/assets/texture.cpp:40:3: note: in a call to 'load'"
+    OURS_PLAIN = "/__w/rmp/rmp/src/rmp/save/save.cpp:564:13: warning: unused function 'env' [-Wunused-function]"
+    DEP_ERROR = "/__w/rmp/rmp/thirdparty/raylib/src/rcore.c:12:1: error: expected ';' before '}' token"
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("tools.build_noise", REPO / "tools" / "build_noise.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        sys.modules["tools.build_noise"] = cls.tool
+        spec.loader.exec_module(cls.tool)
+
+    def kinds(self, text: str, root: str = ROOT) -> list[str]:
+        tree = self.tool.Tree(Path(root))
+        return [self.tool.kind_of(g, tree) for g in self.tool.groups(text.splitlines())]
+
+    def test_each_kind_is_told_apart(self):
+        for text, root, want in ((self.ZIG, self.ROOT, ["dependency"]),
+                                 (self.LTO, self.ROOT, ["dependency"]),
+                                 (self.LTO_STRAY, self.ROOT, ["dependency"]),
+                                 (self.OURS_STRAY, self.ROOT, ["ours"]),
+                                 (self.OURS_FLAGS, self.ROOT, ["ours"]),
+                                 (self.OURS_TEMPLATE, "D:\\a\\rmp\\rmp", ["ours"]),
+                                 (self.OURS_PLAIN, self.ROOT, ["ours"]),
+                                 (self.DEP_ERROR, self.ROOT, ["error"]),
+                                 ("[42/101] Linking CXX executable game", self.ROOT, ["other"])):
+            with self.subTest(text=text.splitlines()[0][:60]):
+                self.assertEqual(self.kinds(text, root), want)
+
+    def test_one_log_is_cut_into_its_diagnostics(self):
+        text = "\n".join([self.ZIG, "[1/2] Building", self.LTO, self.OURS_PLAIN, self.DEP_ERROR])
+        self.assertEqual(self.kinds(text), ["dependency", "other", "dependency", "ours", "error"])
+
+    def test_a_windows_log_is_read_on_any_machine(self):
+        tree = self.tool.Tree(Path("D:\\a\\rmp\\rmp"))
+        self.assertTrue(tree.ours("D:/a/rmp/rmp/src/rmp/app/app.cpp"))
+        self.assertTrue(tree.ours("d:\\A\\rmp\\rmp\\examples\\x.cpp"))
+        self.assertFalse(tree.ours("D:/a/rmp/rmp/thirdparty/raylib/src/rcore.c"))
+        self.assertFalse(tree.ours("C:\\Program Files\\VS\\include\\optional"))
+
+    def fake_linker(self, said: str, code: int) -> list[str]:
+        tool = self.root / "linker"
+        (self.root / "said.txt").write_text(said + "\n")
+        tool.write_text(f"#!/bin/sh\ncat '{self.root}/said.txt' >&2\nexit {code}\n")
+        tool.chmod(0o755)
+        return [str(tool), "-o", "game"]
+
+    def link(self, said: str, code: int):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        out = io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with contextlib.redirect_stdout(out):
+                status = self.tool.main(["link", self.ROOT, "--", *self.fake_linker(said, code)])
+        finally:
+            os.chdir(cwd)
+        hidden = self.root / self.tool.HIDDEN_LOG
+        return status, out.getvalue(), hidden.read_text() if hidden.is_file() else ""
+
+    def test_a_link_that_works_shows_ours_and_keeps_the_rest_aside(self):
+        status, shown, hidden = self.link("\n".join([self.LTO_STRAY, self.ZIG, self.OURS_PLAIN,
+                                                     self.LTO, self.LTO_STRAY]), 0)
+        self.assertEqual(status, 0)
+        self.assertIn("unused function 'env'", shown)
+        self.assertNotIn("nullability", shown)
+        self.assertNotIn("stb_image", shown)
+        self.assertIn("nullability", hidden)
+        self.assertIn("stb_image.h:1788:35", hidden)
+        self.assertIn("# ", hidden)  # the link it came from
+
+    def test_a_link_that_fails_shows_everything(self):
+        status, shown, _ = self.link("\n".join([self.ZIG, "ld: error: undefined symbol: main"]), 1)
+        self.assertEqual(status, 1)
+        self.assertIn("nullability", shown)
+        self.assertIn("undefined symbol: main", shown)
+
+    def test_a_quiet_link_prints_nothing(self):
+        status, shown, hidden = self.link(self.ZIG, 0)
+        self.assertEqual((status, shown), (0, ""))
+        self.assertIn("nullability", hidden)
+
+    def test_check_fails_on_a_dependencys_warning_and_passes_ours(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "build.log"
+            log.write_text("2026-12-08T23:52:14.2976926Z " + self.OURS_PLAIN + "\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.tool.main(["check", str(log), self.ROOT]), 0)
+            log.write_text(self.LTO + "\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.tool.main(["check", str(log), self.ROOT]), 1)
+            self.assertIn("FAIL: 1 warning(s) of a dependency", out.getvalue())
+
+    def test_every_vendored_target_is_quiet_and_every_link_goes_through_it(self):
+        cmake = (REPO / "CMakeLists.txt").read_text()
+        self.assertIn('_rmp_quiet_vendored("${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/raylib")', cmake)
+        self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/tools/build_noise.py" link', cmake)
+        self.assertIn("option(RMP_QUIET_DEPENDENCIES", cmake)
+
+
 class WarningsZipTest(unittest.TestCase):
     """CI zips what every target's build left out to get built -- a .txt per
     target -- and names on the run's page each target that degraded (Omar,

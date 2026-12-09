@@ -561,7 +561,8 @@ std::string env(const char *name) {
     return utf8_of(_wgetenv(wide_name.c_str()));
 }
 #else
-std::string env(const char *name) {
+// The web's user_folder() is a mount, and reads no variable: unused there.
+[[maybe_unused]] std::string env(const char *name) {
     const char *value = std::getenv(name);
     return value != nullptr ? std::string(value) : std::string();
 }

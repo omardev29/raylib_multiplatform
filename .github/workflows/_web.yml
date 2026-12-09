@@ -45,8 +45,13 @@ jobs:
       - name: Configure
         run: cmake --preset web
 
+      # The log is read for a dependency's warning that got through
+      # (tools/build_noise.py).
       - name: Build
-        run: cmake --build --preset web
+        run: |
+          set -o pipefail
+          cmake --build --preset web 2>&1 | tee build-web.log
+          python3 tools/build_noise.py check build-web.log
 
       - name: Test (static) — web artifacts exist and are non-empty
         run: |

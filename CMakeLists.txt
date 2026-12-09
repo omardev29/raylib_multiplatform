@@ -125,6 +125,24 @@ project(${TEMPLATE_PROJECT_NAME})
 # rmp_degraded(), which also writes it down for CI's warnings zip.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/degraded.cmake")
 
+# A dependency's warnings are not shown unless they are errors (Omar,
+# 2026-12-08). A vendored target compiles with -w (below, where raylib is
+# added); what -w cannot reach is said at the link -- GCC's LTO re-optimising
+# raylib's stb_image, zig building its own libc++ -- so every link goes
+# through tools/build_noise.py, which prints all of a failed link and, of one
+# that worked, all but the warnings whose every place is a dependency's; those
+# go to rmp-hidden-warnings.log in the tree. -DRMP_QUIET_DEPENDENCIES=OFF
+# shows everything. A machine with no Python (the BSD VMs) links as before.
+option(RMP_QUIET_DEPENDENCIES "Hide dependencies' warnings at the link" ON)
+if(RMP_QUIET_DEPENDENCIES AND TEMPLATE_PYTHON)
+  foreach(_lang C CXX)
+    if(NOT CMAKE_${_lang}_LINKER_LAUNCHER)
+      set(CMAKE_${_lang}_LINKER_LAUNCHER "${TEMPLATE_PYTHON}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tools/build_noise.py" link "${CMAKE_CURRENT_SOURCE_DIR}" --)
+    endif()
+  endforeach()
+endif()
+
 # The compilers this build uses, exactly, in every configure's output -- so a
 # log, a CI job's included, always says which C and C++ compiler and which
 # linker made what it reports on.
@@ -332,10 +350,29 @@ endif()
 # -Werror=... survives this. -w inhibits warnings, not errors, so raylib's own
 # -Werror=pointer-arith and -Werror=implicit-function-declaration still stop
 # the build if they ever fire. Silence is not the same as permission.
-if(MSVC)
-  target_compile_options(raylib PRIVATE /w)
-else()
-  target_compile_options(raylib PRIVATE -w)
+#
+# Every target under thirdparty/, not raylib alone: GLFW is a target of its
+# own inside raylib's tree, and so is whatever a vendored project adds next.
+function(_rmp_quiet_vendored dir)
+  get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_target IN LISTS _targets)
+    get_target_property(_type ${_target} TYPE)
+    if(_type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+      if(MSVC)
+        target_compile_options(${_target} PRIVATE /w)
+      else()
+        target_compile_options(${_target} PRIVATE -w)
+      endif()
+    endif()
+  endforeach()
+  get_property(_dirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_sub IN LISTS _dirs)
+    _rmp_quiet_vendored("${_sub}")
+  endforeach()
+endfunction()
+_rmp_quiet_vendored("${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/raylib")
+if(NOT PRODUCTION_BUILD)
+  _rmp_quiet_vendored("${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/raymob")
 endif()
 
 # --- what every target of ours is compiled with ------------------------------
@@ -562,8 +599,11 @@ if(PRODUCTION_BUILD AND NOT RMP_MSVC_ABI AND NOT EMSCRIPTEN AND NOT ANDROID AND 
         "a buffer overrun on the stack is not caught before the function returns through it")
     endif()
     # Bounds checks in the C++ library: libstdc++'s and libc++'s cheap ones.
-    # Each is a define the other library ignores.
-    list(APPEND RMP_RELEASE_CXX_FLAGS -D_GLIBCXX_ASSERTIONS
+    # Each is a define the other library ignores. zig c++ already defines
+    # _LIBCPP_HARDENING_MODE on its own command line, ahead of ours, so ours
+    # redefined it -- the same value in the end, and a -Wmacro-redefined in
+    # each of the 62 files of the Linux release. -U first: one definition.
+    list(APPEND RMP_RELEASE_CXX_FLAGS -D_GLIBCXX_ASSERTIONS -U_LIBCPP_HARDENING_MODE
          -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST)
     list(APPEND _said "C++ library bounds checks")
   endif()

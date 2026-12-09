@@ -393,6 +393,18 @@ here so that nobody "fixes" one back.
   per target -- and names each target that degraded on the run's page
   (`tools/build_warnings.py`, `WarningsZipTest`). A compiler's warnings are
   not in it: only what the build left out.
+- **A dependency's warnings are not shown, unless they are errors** (Omar,
+  2026-12-08). Every target under `thirdparty/raylib` and `thirdparty/raymob`
+  compiles with `-w` (`/w`), and CMake runs every link through
+  `tools/build_noise.py link` (`RMP_QUIET_DEPENDENCIES`, on by default; the
+  BSD VMs, with no Python, link as before): a failed link prints all it said,
+  one that worked all but the warnings whose every place is `thirdparty/` or
+  outside the tree -- GCC's LTO on stb_image, zig building its libc++ --
+  which go to `rmp-hidden-warnings.log` beside the build. A warning or a note
+  that names our code anywhere is ours and is shown, and an error is never
+  hidden. The Linux, Windows and web jobs keep their build's log and
+  `build_noise.py check` fails a dependency's warning that reached it
+  (`BuildNoiseTest`).
 - **`[linux] protocol` names the display protocols a desktop Linux binary
   speaks** (Omar, 2026-12-08), replacing `[linux] wayland`: `["x11"]` by
   default, `["x11", "wayland"]` for both (GLFW picks at startup), `["wayland"]`
