@@ -45,6 +45,17 @@
 #error "RMP_PRODUCTION_BUILD is not defined: the build system has to pass it (0 or 1)"
 #endif
 
+// The window's title is the .toml's, and every text the game writes is UTF-8,
+// so a string literal has to reach the binary as UTF-8. gcc and clang store it
+// so; cl stores it in the machine's code page unless it is told /utf-8
+// (CMakeLists.txt), and a title's "\u00CD" came out as one byte -- or as "?",
+// where the code page has no such letter. The escape is used, not the letter,
+// so this asks what the compiler writes and not how this file was read.
+static_assert(
+    sizeof("\u00CD") == 3 && static_cast<unsigned char>("\u00CD"[0]) == 0xC3 &&
+        static_cast<unsigned char>("\u00CD"[1]) == 0x8D,
+    "string literals are not UTF-8: cl needs /utf-8, which CMakeLists.txt gives it");
+
 // The other half of the entry-point guard in rmp/app.h. Referencing the symbol
 // here is what turns a program with no RMP_GAME and no RMP_ENTRY_POINT into a
 // link error that names the thing you forgot, instead of "undefined reference

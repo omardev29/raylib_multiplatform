@@ -3866,6 +3866,149 @@ class AFailedBootFailsTheRunTest(unittest.TestCase):
                 self.assertNotEqual(self.problems(app, linux.replace(old, new, 1)), [])
 
 
+class VkmsDisplayTest(unittest.TestCase):
+    """tools/vkms_display.py: drm-x64-run's vkms, found by what it is on any
+    provider, given a mode, and named for the containers. Seen red on AWS
+    (2026-12-09): vkms was card1, raylib took it before card0 and found its
+    connector without an encoder; on Azure card1 had been Hyper-V's display,
+    and the job had never drawn on vkms at all. Each layout below is one of
+    those runners, made of files."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("tools.vkms_display",
+                                                      REPO / "tools" / "vkms_display.py")
+        cls.tool = importlib.util.module_from_spec(spec)
+        sys.modules["tools.vkms_display"] = cls.tool
+        spec.loader.exec_module(cls.tool)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.sys, self.dev = self.root / "sys", self.root / "dev"
+        (self.dev / "dri").mkdir(parents=True)
+        self.calls = []
+
+    def card(self, n: int, device: str, enabled: bool, fb: int | None = None,
+             fb_name: str = "", link_fb: bool = True) -> None:
+        dev_dir = self.sys / "devices" / device
+        dev_dir.mkdir(parents=True, exist_ok=True)
+        card = self.sys / "class" / "drm" / f"card{n}"
+        card.mkdir(parents=True)
+        (card / "device").symlink_to(dev_dir)
+        conn = card.parent / f"card{n}-Virtual-1"
+        conn.mkdir()
+        (conn / "status").write_text("connected\n")
+        (conn / "enabled").write_text("enabled\n" if enabled else "disabled\n")
+        (conn / "modes").write_text("1024x768\n800x600\n")
+        (self.dev / "dri" / f"card{n}").write_text("")
+        if fb is not None:
+            graphics = self.sys / "class" / "graphics" / f"fb{fb}"
+            graphics.mkdir(parents=True)
+            if link_fb:
+                (graphics / "device").symlink_to(dev_dir)
+            (graphics / "name").write_text(fb_name + "\n")
+            (self.dev / f"fb{fb}").write_bytes(b"")
+
+    def ioctl(self, enables: int | None = None, fails: bool = False):
+        """A stand-in for fcntl.ioctl on a framebuffer: GET fills the screen
+        info, PUT records it and -- as the kernel does -- enables the card's
+        connector."""
+        def call(fd, request, buf):
+            if fails:
+                raise OSError(22, "Invalid argument")
+            self.calls.append((request, bytes(buf)))
+            if request == self.tool.FBIOGET_VSCREENINFO:
+                buf[:8] = (1024).to_bytes(4, sys.byteorder) + (768).to_bytes(4, sys.byteorder)
+            elif enables is not None:
+                (self.sys / "class" / "drm" / f"card{enables}-Virtual-1" / "enabled").write_text(
+                    "enabled\n")
+            return 0
+        return call
+
+    def run_tool(self, ioctl=None, sleep=lambda s: None, wait=1.0):
+        env = self.root / "github_env"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = self.tool.run(self.sys, self.dev, env, ioctl or self.ioctl(), sleep, wait)
+        return status, out.getvalue(), env.read_text() if env.exists() else ""
+
+    def test_azure_vkms_is_card0_beside_hyper_v(self):
+        self.card(0, "platform/vkms", enabled=False, fb=1, fb_name="vkmsdrmfb")
+        self.card(1, "VMBUS:00/5620e0c7-8062-4dce-aeb7-520c7ef76171", enabled=True, fb=0,
+                  fb_name="hyperv_drmdrmfb")
+        status, out, env = self.run_tool(self.ioctl(enables=0))
+        self.assertEqual(status, 0, out)
+        self.assertEqual(env, f"VKMS_CARD={self.dev}/dri/card0\n")
+        self.assertIn(f"set a mode through {self.dev}/fb1", out)
+        self.assertIn("PASS: vkms is", out)
+        self.assertIn("Virtual-1 enabled at 1024x768", out)
+        # The screen info read and put back as it was, FB_ACTIVATE_FORCE on.
+        (get, _), (put, info) = self.calls
+        self.assertEqual((get, put), (self.tool.FBIOGET_VSCREENINFO, self.tool.FBIOPUT_VSCREENINFO))
+        self.assertEqual(len(info), 160)
+        self.assertEqual(int.from_bytes(info[84:88], sys.byteorder), 128)
+        self.assertEqual(int.from_bytes(info[0:4], sys.byteorder), 1024)
+
+    def test_aws_vkms_is_card1_a_faux_device(self):
+        self.card(0, "pci0000:00/0000:00:03.0", enabled=True, fb=0, fb_name="simpledrmdrmfb")
+        self.card(1, "faux/vkms", enabled=False, fb=1, fb_name="vkmsdrmfb")
+        status, out, env = self.run_tool(self.ioctl(enables=1))
+        self.assertEqual(status, 0, out)
+        self.assertEqual(env, f"VKMS_CARD={self.dev}/dri/card1\n")
+        self.assertIn("card0: 0000:00:03.0; Virtual-1 connected, enabled", out)
+        self.assertIn("card1: vkms; Virtual-1 connected, enabled", out)
+
+    def test_a_vkms_with_a_mode_already_is_left_alone(self):
+        self.card(0, "platform/vkms", enabled=True, fb=0)
+        status, out, env = self.run_tool()
+        self.assertEqual((status, self.calls), (0, []), out)
+        self.assertEqual(env, f"VKMS_CARD={self.dev}/dri/card0\n")
+
+    def test_its_framebuffer_is_found_by_name_when_its_device_link_says_nothing(self):
+        self.card(0, "platform/vkms", enabled=False, fb=3, fb_name="vkmsdrmfb", link_fb=False)
+        status, out, _ = self.run_tool(self.ioctl(enables=0))
+        self.assertEqual(status, 0, out)
+        self.assertIn(f"{self.dev}/fb3", out)
+
+    def test_it_waits_for_udev_to_make_the_card(self):
+        made = []
+
+        def sleep(_):
+            if not made:
+                made.append(1)
+                self.card(2, "platform/vkms", enabled=True)
+        status, out, env = self.run_tool(sleep=sleep, wait=5)
+        self.assertEqual(status, 0, out)
+        self.assertEqual(env, f"VKMS_CARD={self.dev}/dri/card2\n")
+
+    def test_each_way_it_cannot_and_what_it_says(self):
+        cases = {
+            "no vkms": (lambda: self.card(0, "pci0000:00/0000:00:03.0", enabled=True), None,
+                        "no DRM card is it"),
+            "no framebuffer": (lambda: self.card(1, "faux/vkms", enabled=False), None,
+                               "no fbdev emulation"),
+            "the ioctl refused": (lambda: self.card(1, "faux/vkms", enabled=False, fb=1),
+                                  self.ioctl(fails=True), "took no mode: Invalid argument"),
+            "no encoder after it": (lambda: self.card(1, "faux/vkms", enabled=False, fb=1),
+                                    self.ioctl(enables=None), "still without an encoder"),
+        }
+        for what, (make, ioctl, said) in cases.items():
+            with self.subTest(what=what):
+                self.setUp()
+                make()
+                status, out, env = self.run_tool(ioctl)
+                self.assertEqual(status, 1, out)
+                self.assertIn(said, out)
+                self.assertEqual(env, "")
+
+    def test_no_card_at_all_says_so(self):
+        status, out, _ = self.run_tool()
+        self.assertEqual(status, 1)
+        self.assertIn("(none)", out)
+
+
 class StretchModesAgreeTest(unittest.TestCase):
     """RMP_WINDOW_STRETCH is a number, and stretch.cpp casts it to
     rmp::app::Stretch: the generator's order IS the enum's. A mode added to one
@@ -6406,6 +6549,68 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT "/entry:main /nodefaultlib")
         for line in defines:
             self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line)
 
+    def test_clang_cl_is_not_handed_cls_utf8(self):
+        # clang-cl's literals are UTF-8 without it; the flag is cl's alone.
+        flags = [line for line in self.ninja.splitlines() if line.startswith("  FLAGS = ")]
+        self.assertTrue(flags)
+        for line in flags:
+            self.assertNotIn("/utf-8", line)
+
+
+class MsvcUtf8Test(unittest.TestCase):
+    """cl reads a source file and writes its string literals in the machine's
+    code page unless /utf-8 says UTF-8, so a [window] title with an accent --
+    UTF-8 in rmp/generated/config.h -- reached the .exe as other bytes, and a
+    capital I with an acute as "?" on a Western code page (Omar, 2026-12-09:
+    the .toml's title is what the window says). Only the canary's msvc job
+    compiles with cl; this holds the pieces it relies on, and compiles
+    app.cpp's guard red under a charset that is not UTF-8."""
+
+    CMAKE = (REPO / "CMakeLists.txt").read_text()
+
+    def test_cl_and_only_cl_gets_it_before_raylib_is_added(self):
+        line = ('add_compile_options("$<$<COMPILE_LANG_AND_ID:C,MSVC>:/utf-8>"\n'
+                '                      "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>")')
+        self.assertEqual(self.CMAKE.count(line), 1)
+        block = self.CMAKE[self.CMAKE.index("if(RMP_MSVC_ABI)"):self.CMAKE.index("elseif(MINGW)")]
+        self.assertIn(line, block)
+        self.assertLess(self.CMAKE.index(line), self.CMAKE.index("add_subdirectory(thirdparty/raylib)"))
+        # Never bare: clang's GNU driver is RMP_MSVC_ABI too.
+        self.assertEqual(self.CMAKE.count("/utf-8>"), 2)
+
+    def test_the_msvc_pass_over_the_examples_reads_utf8(self):
+        workflow = (REPO / ".github" / "workflows" / "_windows.yml").read_text()
+        passes = [line for line in workflow.splitlines() if re.search(r"&\s*cl\b.*/Zs", line)]
+        self.assertTrue(passes)
+        for line in passes:
+            self.assertIn(" /utf-8 ", line)
+
+    def guard(self) -> str:
+        app = (REPO / "src" / "rmp" / "app" / "app.cpp").read_text()
+        found = re.search(r'^static_assert\(\s*sizeof\("\\u00CD"\).*?\);$', app, re.S | re.M)
+        self.assertIsNotNone(found, "app.cpp has no guard that literals are UTF-8")
+        self.assertIn("/utf-8", found.group(0))
+        return found.group(0)
+
+    def test_the_guard_compiles_red_where_literals_are_not_utf8(self):
+        compiler = shutil.which("g++")
+        if compiler is None:
+            if IN_BUILD_IMAGE:
+                raise AssertionError("the build image has g++: this cannot skip there")
+            self.skipTest("needs g++, the one compiler whose literals can be another charset")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "guard.cpp"
+            source.write_text(self.guard() + "\n")
+            ok = subprocess.run([compiler, "-std=c++20", "-fsyntax-only", str(source)],
+                                capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            # What cl does without /utf-8 on a Western machine.
+            red = subprocess.run([compiler, "-std=c++20", "-fsyntax-only",
+                                  "-fexec-charset=ISO-8859-1", str(source)],
+                                 capture_output=True, text=True)
+            self.assertNotEqual(red.returncode, 0)
+            self.assertIn("cl needs /utf-8", red.stderr)
+
 
 class MacosAutoLinkerTest(unittest.TestCase):
     """[dev] linker = "auto" keeps Apple's ld on macOS, as the .toml says it
@@ -6595,6 +6800,15 @@ set(CMAKE_EXE_LINKER_FLAGS_INIT
             self.assertTrue(defines, kind)
             for line in defines:
                 self.assertIn("-D_CRT_SECURE_NO_WARNINGS", line, kind)
+
+    def test_clang_is_not_handed_cls_utf8(self):
+        # clang reads and writes UTF-8 already, and its own driver would take
+        # /utf-8 for a file to compile: the flag is cl's alone.
+        for kind in ("release", "debug"):
+            flags = [line for line in self.ninja[kind].splitlines() if line.startswith("  FLAGS = ")]
+            self.assertTrue(flags, kind)
+            for line in flags:
+                self.assertNotIn("/utf-8", line, kind)
 
     def test_a_game_in_c_is_not_asked_for_libm(self):
         # Microsoft's runtime has the maths in it; `m.lib` is a link error.
@@ -7900,7 +8114,11 @@ class ConfigureDrmTargetTest(unittest.TestCase):
         self.assertIn("\n  drm-x64-run:", workflow)
         block = re.split(r"\n  \S", workflow.split("\n  drm-x64-run:", 1)[1], maxsplit=1)[0]
         self.assertIn("modprobe vkms", block)
-        self.assertIn("--device /dev/dri", block)
+        # vkms and nothing else, whatever number the runner gave it: the
+        # runner's own display was card1 on Azure, and raylib took it.
+        self.assertIn("sudo python3 tools/vkms_display.py --github-env \"$GITHUB_ENV\"", block)
+        self.assertEqual(block.count('--device "$VKMS_CARD:/dev/dri/card0"'), 3, block)
+        self.assertNotIn("--device /dev/dri", block)
         for marker in ("RAY_TEST_BOOT_OK", "RAY_TEST_RENDER_OK", "RAY_TEST_DONE_FRAMES"):
             with self.subTest(marker=marker):
                 self.assertIn(marker, block)

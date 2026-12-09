@@ -6750,7 +6750,7 @@ class ConsoleInCiTest(unittest.TestCase):
         # ldd container has --network none too.
         flags = {
             "the build image": '"${{ inputs.build_image }}"',
-            "the card": "--device /dev/dri",
+            "the vkms card, and no other": '--device "$VKMS_CARD:/dev/dri/card0"',
             "no network": "--network none",
             "a console's session": "-e XDG_SESSION_TYPE=tty",
             "ten frames": "-e RAY_TEST_MAX_FRAMES=10",
@@ -6804,7 +6804,8 @@ class ConsoleInCiTest(unittest.TestCase):
                        run.replace("build/debug-drm/$NAME", "build/debug/$NAME"),
                        run.replace("there is no /dev/input/event*", "no input"),
                        run.replace(rmp.CARD_TAKEN, "a card"),
-                       run.replace("--device /dev/dri", ""),
+                       run.replace('--device "$VKMS_CARD:/dev/dri/card0"', ""),
+                       run.replace('--device "$VKMS_CARD:/dev/dri/card0"', "--device /dev/dri"),
                        run.replace(command, command.replace("--network none ", "")),
                        run.replace('if [ "$MODE" = framework ]; then', "if true; then"),
                        run.replace("=== PLATFORM:", "=== SANITIZERS: address, undefined ===\n"
@@ -6853,8 +6854,10 @@ class ConsoleInCiTest(unittest.TestCase):
         (stubs / "python3").symlink_to(sys.executable)
         script = run.replace("${{ inputs.project_name }}", "demo") \
             .replace("${{ inputs.build_image }}", "image")
+        # VKMS_CARD is the job's: the step before writes it to $GITHUB_ENV.
         return subprocess.run(["bash", "-c", script], cwd=project, capture_output=True, text=True,
-                              env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}"),
+                              env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}",
+                                       VKMS_CARD="/dev/dri/card1"),
                               timeout=60)
 
     def test_a_game_passes_and_the_framework_is_held_to_its_sanitizers(self):

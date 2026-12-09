@@ -2268,7 +2268,7 @@ INCLUDE = (
     "tools/dev_shell.sh",
     "tools/android_release_check.py", "tools/binary_check.py", "tools/build_noise.py",
     "tools/build_warnings.py",
-    "tools/size_check.py", "tools/toml_check.py",
+    "tools/size_check.py", "tools/toml_check.py", "tools/vkms_display.py",
     "tools/rmp.py", "tools/text_tool.py", "tools/yarn_tool.py", "tools/ink_to_yarn.py", "tools/rmp_yarnc.cpp",
     "rmp", "rmp.ps1", "rmp.cmd",
 )

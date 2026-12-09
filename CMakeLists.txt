@@ -237,6 +237,17 @@ if(RMP_MSVC_ABI)
   # call, 20 warnings in a Debug build of the demo; cl says it at /W3, which
   # this build does not ask of it. Omar, 2026-12-08.
   add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+  # cl reads a source file in the machine's code page, and writes its string
+  # literals in that code page too, unless /utf-8 says both are UTF-8: a
+  # [window] title with an accent -- written in UTF-8 into
+  # rmp/generated/config.h -- reached the .exe as other bytes, and a capital I
+  # with an acute (UTF-8 C3 8D) as "?" on a Western code page, which has no
+  # character at 0x8D. raylib and Windows read the title as UTF-8. Only cl: clang-cl and clang already read
+  # and write UTF-8, and clang's own driver would take /utf-8 for a file. On
+  # every target, raylib included, since it is added below. src/rmp/app/app.cpp
+  # refuses to compile where a literal is not UTF-8. Omar, 2026-12-09.
+  add_compile_options("$<$<COMPILE_LANG_AND_ID:C,MSVC>:/utf-8>"
+                      "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>")
 elseif(MINGW)
   add_link_options(-static)
 endif()
