@@ -560,7 +560,7 @@ class TotalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.toml = Path(cls._tmp.name) / "raylib_multiplatform.toml"
+        cls.toml = Path(cls._tmp.name) / "rmp.toml"
 
     @classmethod
     def tearDownClass(cls):
@@ -1125,7 +1125,7 @@ class ReadersTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.toml = Path(cls._tmp.name) / "raylib_multiplatform.toml"
+        cls.toml = Path(cls._tmp.name) / "rmp.toml"
 
     @classmethod
     def tearDownClass(cls):
@@ -1396,7 +1396,7 @@ class CommentsTest(Scratch):
     @given(documents())
     def test_each_name_has_the_comment_written_for_it(self, document):
         text, owed = document
-        path = self.fresh() / "raylib_multiplatform.toml"
+        path = self.fresh() / "rmp.toml"
         path.write_text(text, encoding="utf-8")
         self.assertEqual(configure.toml_comments(path), owed, text)
 
@@ -1498,7 +1498,7 @@ class GeneratedTest(Scratch):
         rows, notices = [], {}
         for i, kind in enumerate(draw(st.lists(st.sampled_from(
                 ["file", "file", "part-of", "upstream", "missing"]), max_size=4))):
-            name = "raylib_multiplatform" if draw(st.booleans()) and i == 0 else f"dep{i}"
+            name = "rmp" if draw(st.booleans()) and i == 0 else f"dep{i}"
             licences = draw(st.sampled_from(["MIT", "zlib", "MIT|Apache-2.0"]))
             elect = "-" if "|" not in licences else draw(st.sampled_from(licences.split("|")))
             evidence = {"file": "file", "missing": "file", "part-of": "part-of:dep0",
@@ -1548,7 +1548,7 @@ class GeneratedTest(Scratch):
                 continue
             at = lines.index(heading)
             mark = ("The framework this game is built on: src/rmp/ and include/rmp/ in the source."
-                    if row["name"] == "raylib_multiplatform" else
+                    if row["name"] == "rmp" else
                     f"MODIFIED for this build. See thirdparty/{Path(row['path']).name}/PATCHES.md "
                     "in the source." if row["modified"] == "yes" else
                     f"PARTIAL copy. See thirdparty/{Path(row['path']).name}/PATCHES.md in the "
@@ -1561,7 +1561,7 @@ class GeneratedTest(Scratch):
 
     @given(TOML_TEXT)
     def test_a_toml_that_does_not_parse_is_refused_saying_so(self, text):
-        toml = self.fresh() / "raylib_multiplatform.toml"
+        toml = self.fresh() / "rmp.toml"
         toml.write_text(text, encoding="utf-8")
         try:
             tomllib.loads(text)
@@ -1578,14 +1578,14 @@ class GeneratedTest(Scratch):
 
     @given(st.just(None))
     def test_no_toml_is_the_defaults_and_a_warning(self, _):
-        gone = self.fresh() / "raylib_multiplatform.toml"
+        gone = self.fresh() / "rmp.toml"
         err = io.StringIO()
         with mock.patch.object(configure, "TOML", gone), contextlib.redirect_stderr(err):
             cfg = configure.load_config()
         self.assertEqual(cfg, configure.DEFAULTS)
         cfg["window"]["title"] = "changed"
         self.assertNotEqual(configure.DEFAULTS["window"]["title"], "changed", "a copy, not DEFAULTS")
-        self.assertIn("raylib_multiplatform.toml not found", err.getvalue())
+        self.assertIn("rmp.toml not found", err.getvalue())
 
     @given(changed_configs())
     def test_print_defines_is_the_header_as_a_table(self, cfg):

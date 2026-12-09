@@ -38,7 +38,7 @@ def frozen() -> dict[str, str]:
 
 
 def fetch(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": "raylib-multiplatform-canary"})
+    req = urllib.request.Request(url, headers={"User-Agent": "rmp-canary"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         return r.read().decode("utf-8", errors="replace")
 

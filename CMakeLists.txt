@@ -29,7 +29,7 @@ unset(_rmp_build_root)
 unset(_rmp_binary_dir)
 
 # --- Project configuration --------------------------------------------------
-# raylib_multiplatform.toml is the single source of truth for the project's
+# rmp.toml is the single source of truth for the project's
 # identity. tools/configure.py turns it into the files below plus the Gradle
 # properties and the XcodeGen spec; none of that is committed, so it cannot
 # drift. This has to run before project(), because the project name comes out
@@ -73,7 +73,7 @@ option(RMP_BUILD_EXAMPLES "Build every example under examples/ as an executable"
 # RMP_DEV_TOOLCHAIN=OFF is for a build that has to choose its own compiler:
 # tools/sanitize_check.sh, which needs a compiler with a sanitizer runtime and
 # in the CI image that is gcc, whatever [dev] says.
-option(RMP_DEV_TOOLCHAIN "Apply [dev] compiler from raylib_multiplatform.toml to development builds" ON)
+option(RMP_DEV_TOOLCHAIN "Apply [dev] compiler from rmp.toml to development builds" ON)
 if(NOT PRODUCTION_BUILD AND RMP_DEV_TOOLCHAIN)
   include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/generated/dev_toolchain.cmake" OPTIONAL)
 elseif(DEFINED RMP_DEV_COMPILER)
@@ -96,7 +96,7 @@ elseif(DEFINED RMP_DEV_COMPILER)
   # release build is worth less than no release build at all.
   message(FATAL_ERROR
     "This build directory was configured with [dev] compiler "
-    "(${RMP_DEV_COMPILER}, from raylib_multiplatform.toml), and the compiler "
+    "(${RMP_DEV_COMPILER}, from rmp.toml), and the compiler "
     "stays in its cache. A release build must not inherit it, nor one with "
     "RMP_DEV_TOOLCHAIN=OFF: CI builds with the platform default.\n"
     "  A release has a folder of its own: `cmake --preset release` "

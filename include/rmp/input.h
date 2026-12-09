@@ -212,7 +212,7 @@ bool pointer_released();
 // ---------------------------------------------------------------------------
 
 // The dead zone below which a stick reads as zero. From [input] deadzone in
-// raylib_multiplatform.toml; set it here to change it at runtime, clamped to
+// rmp.toml; set it here to change it at runtime, clamped to
 // 0..0.95 so a slider cannot switch the sticks off. NaN changes nothing, and
 // is said once.
 float deadzone();

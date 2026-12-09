@@ -9,7 +9,7 @@
 # hardware and tells you whether it survives a cold start on a real GPU driver,
 # which is the one thing CI cannot otherwise check.
 #
-# Configure it in raylib_multiplatform.toml:
+# Configure it in rmp.toml:
 #   [deploy.firebase] project_id   the GCP project id
 #   [deploy.firebase] device       optional; Google retires device models
 # and on the repository:

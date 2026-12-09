@@ -5,7 +5,7 @@ have already cost time once.
 
 ## Where you are
 
-This is the framework's own repository, `raylib_multiplatform`. It is usually
+This is the framework's own repository, `rmp`. It is usually
 checked out inside `project_raylib/`, the repository of plans and docs, whose
 CLAUDE.md imports this one and adds the map of the repositories beside it --
 among them `../next_architecture/` (where the framework is going, and the
@@ -39,7 +39,7 @@ Many agents work on this repository at once -- in the cloud, at any hour -- and
   on the plan's cards):
   - **An API change**: any change to a public header under `include/`, a
     comment included, or to a key of the `.toml` -- a key or a default of
-    `DEFAULTS` in `tools/configure.py`, a key of `raylib_multiplatform.toml`.
+    `DEFAULTS` in `tools/configure.py`, a key of `rmp.toml`.
     The `api` job (`tools/api_change.py`) labels the pull request `api-change`
     and fails until it also carries `api-approved`, which only Omar adds -- it
     reads who added it. An agent never adds or removes `api-approved`; the pull
@@ -164,10 +164,19 @@ Everything it adds on top of raylib lives under `rmp::`: `rmp::app`,
 `rmp::assets`, `rmp::Tilemap`, `rmp::Camera`, `rmp::audio`, `rmp::save` with
 `rmp::Value`, `rmp::random`, `rmp::ads`. **There is no
 umbrella header**: one header per module under `include/rmp/`, and a game
-includes only the ones it uses. One config file, `raylib_multiplatform.toml`,
+includes only the ones it uses. One config file, `rmp.toml`,
 which generates the CMake, Gradle and Xcode inputs so they cannot drift out of
 sync with it. The framework is compiled once into the `rmp` library; the game
 and every example link it.
+
+**Its name is rmp** (Omar, 2026-12-08): the repository is `omardev29/rmp`,
+renamed from `raylib_multiplatform`, and the config file is `rmp.toml`,
+renamed from `raylib_multiplatform.toml`, with nothing that reads the old
+name -- a game made before the rename keeps the framework it was made with,
+which reads its own. What only runs in the framework's repository is guarded by its name
+(`github.repository == 'omardev29/rmp'`: the canary, the deep campaign); what
+tells the framework from a game is a file, `tests/configure_test.py`
+(`python3 tools/rmp.py --mode`), never the name.
 
 ## The rule that outranks the others
 
@@ -676,7 +685,7 @@ here so that nobody "fixes" one back.
 - **Only interrupt him** for a serious problem, an architectural decision, or
   something wrong with GitHub. Otherwise execute the whole plan.
 - **Write to Omar in Spanish.** Code, comments and docs are in English.
-- The canary workflow must only ever run on `omardev29/raylib_multiplatform`.
+- The canary workflow must only ever run on `omardev29/rmp`.
 - **A new header has to be a part of the framework you can name.** `rmp::ui`,
   `rmp::assets`, `rmp::input` — a module the user can decide to use or not.
   Anything else goes into a header that already exists. Splitting is what makes

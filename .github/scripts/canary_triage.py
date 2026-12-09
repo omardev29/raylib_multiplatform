@@ -83,7 +83,7 @@ def api(path: str) -> dict | list:
         f"{API}{path}",
         headers={"Authorization": f"Bearer {TOKEN}",
                  "Accept": "application/vnd.github+json",
-                 "User-Agent": "raylib-multiplatform-canary"})
+                 "User-Agent": "rmp-canary"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.load(r)
 
@@ -114,7 +114,7 @@ def job_log(job_id: int) -> str:
     req = urllib.request.Request(
         f"{API}/repos/{REPO}/actions/jobs/{job_id}/logs",
         headers={"Authorization": f"Bearer {TOKEN}",
-                 "User-Agent": "raylib-multiplatform-canary"})
+                 "User-Agent": "rmp-canary"})
     try:
         try:
             with opener.open(req, timeout=120) as r:
@@ -122,7 +122,7 @@ def job_log(job_id: int) -> str:
         except _Redirect as redir:
             # Deliberately no Authorization header here.
             plain = urllib.request.Request(
-                redir.url, headers={"User-Agent": "raylib-multiplatform-canary"})
+                redir.url, headers={"User-Agent": "rmp-canary"})
             with urllib.request.urlopen(plain, timeout=120) as r:
                 raw = r.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:

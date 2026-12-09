@@ -5,7 +5,7 @@
 // rmp::assets, no scenes, no entry-point macro. What you keep is everything
 // the framework does *around* your code, which is the part that is hard to
 // reproduce: the build targets, the pinned toolchains, the icons and
-// identifiers generated from raylib_multiplatform.toml, the release pipeline.
+// identifiers generated from rmp.toml, the release pipeline.
 //
 // To use it, in a game made with `rmp new`, from the game's folder:
 //
@@ -59,7 +59,7 @@
 // ===========================================================================
 
 #include <raylib.h>
-#include <rmp/config.h> // [window] from raylib_multiplatform.toml, as #defines
+#include <rmp/config.h> // [window] from rmp.toml, as #defines
 #include <smoke_test.h> // the CI hooks: no-ops unless RAY_TEST_MAX_FRAMES is set
 
 // RMP_RESOURCES_PATH is defined by CMake, not by us: an absolute path to

@@ -117,7 +117,7 @@ class CheckTest(unittest.TestCase):
     TOML = '[lang]\nlanguages = ["en", "es", "ru"]\n'
 
     def problems(self, table: str, toml: str = TOML, extra=None):
-        files = {"raylib_multiplatform.toml": toml, "resources/lang.tsv": table}
+        files = {"rmp.toml": toml, "resources/lang.tsv": table}
         files.update(extra or {})
         with tree(files) as tmp:
             return text_tool.check(Path(tmp))
@@ -189,7 +189,7 @@ class CheckTest(unittest.TestCase):
         import io
         import contextlib
         import os
-        with tree({"raylib_multiplatform.toml": self.TOML,
+        with tree({"rmp.toml": self.TOML,
                    "resources/lang.tsv": "key\tcontext\ten\nPlay\t\tPlay\n"}) as tmp:
             old = os.getcwd()
             os.chdir(tmp)

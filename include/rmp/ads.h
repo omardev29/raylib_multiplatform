@@ -4,7 +4,7 @@
 //
 // Real calls on Android, no-ops everywhere else, so ad code compiles on every
 // target without a single #ifdef. And when [android.admob] enabled =
-// false in raylib_multiplatform.toml, the Google Mobile Ads SDK is not in the
+// false in rmp.toml, the Google Mobile Ads SDK is not in the
 // build at all and these still compile and still do nothing.
 //
 // The chain behind them: thirdparty/raymob/admob.c (JNI) -> NativeLoader.java

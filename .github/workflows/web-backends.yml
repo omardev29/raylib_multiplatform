@@ -24,7 +24,7 @@ on:
       - 'thirdparty/raylib/cmake/LibraryConfigurations.cmake'
       - 'CMakeLists.txt'
       - 'tools/configure.py'
-      - 'raylib_multiplatform.toml'
+      - 'rmp.toml'
       - '.github/workflows/web-backends.yml'
 
 permissions:
@@ -73,7 +73,7 @@ jobs:
           python3 - <<'PY'
           import pathlib, re, os
           want = os.environ["BACKEND"]
-          p = pathlib.Path("raylib_multiplatform.toml")
+          p = pathlib.Path("rmp.toml")
           lines = p.read_text().splitlines()
           section = None
           changed = False

@@ -62,7 +62,7 @@ jobs:
   # There is no workflow-level `if`, so the guard lives here and every other job
   # depends on it: a skipped `needs` skips the lot.
   config:
-    if: github.repository == 'omardev29/raylib_multiplatform'
+    if: github.repository == 'omardev29/rmp'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -622,7 +622,7 @@ jobs:
   # often enough that ignoring that would hide real breakage.
   triage:
     needs: [config, linux, web, android, windows, apple, bsd]
-    if: always() && github.repository == 'omardev29/raylib_multiplatform' &&
+    if: always() && github.repository == 'omardev29/rmp' &&
         (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15

@@ -44,7 +44,7 @@ namespace rmp::audio {
 
 // The three volumes a settings screen offers, and what they multiply.
 // MASTER scales everything; MUSIC and SFX scale their own on top of it. The
-// starting values come from [audio] in raylib_multiplatform.toml.
+// starting values come from [audio] in rmp.toml.
 enum class Bus { MASTER, MUSIC, SFX };
 
 // How one play() sounds. Declaration order is the order they are written in,

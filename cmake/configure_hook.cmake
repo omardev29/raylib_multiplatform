@@ -1,5 +1,5 @@
 # Run tools/configure.py, so `cmake --preset debug` is the only command a user
-# ever needs after editing raylib_multiplatform.toml.
+# ever needs after editing rmp.toml.
 #
 # This is included BEFORE project(), because the project name itself comes out
 # of the generated file. That constrains what is available: CMAKE_SYSTEM_NAME,
@@ -20,7 +20,7 @@ set(_tpl_generated "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generated/project.cmake")
 # Re-run CMake when the config changes. Honoured by Ninja and Makefiles, which
 # is every generator this project uses.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/raylib_multiplatform.toml")
+  "${CMAKE_CURRENT_SOURCE_DIR}/rmp.toml")
 
 # TEMPLATE_PYTHON: the first Python on PATH that can import tomllib, or "".
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_python.cmake")
@@ -48,12 +48,12 @@ elseif(EXISTS "${_tpl_generated}")
   # there and correct.
   message(WARNING
     "no usable Python 3.11+ found; building with the previously generated "
-    "configuration in cmake/generated/. Edits to raylib_multiplatform.toml "
+    "configuration in cmake/generated/. Edits to rmp.toml "
     "will NOT be picked up.")
 else()
   message(FATAL_ERROR
     "no usable Python 3.11+ found and nothing has been generated yet.\n"
-    "raylib_multiplatform.toml has to be turned into build files before this "
+    "rmp.toml has to be turned into build files before this "
     "project can configure.\n"
     "Install Python 3.11 or newer, or run this once on a machine that has it:\n"
     "    python3 tools/configure.py")

@@ -1385,7 +1385,7 @@ def deep_workflow_problems(workflow: dict, script_text: str) -> list[str]:
     out = []
     jobs = workflow.get("jobs") or {}
     on = workflow.get("on", workflow.get(True)) or {}  # YAML 1.1 reads `on` as True
-    guard = "github.repository == 'omardev29/raylib_multiplatform'"
+    guard = "github.repository == 'omardev29/rmp'"
     if " ".join(str(jobs.get("plan", {}).get("if", "")).split()) != guard:
         out.append(f"the plan job is not guarded by {guard}")
     for name, job in jobs.items():
@@ -1433,7 +1433,7 @@ class DeepWorkflowTest(unittest.TestCase):
     def test_the_check_sees_each_mistake(self):
         yaml, text = self.load()
         cases = [
-            ("    if: github.repository == 'omardev29/raylib_multiplatform'\n", "",
+            ("    if: github.repository == 'omardev29/rmp'\n", "",
              "the plan job is not guarded"),
             ("    if: always() && needs.plan.result == 'success'\n", "    if: always()\n",
              "job report runs always(), past a skipped plan"),

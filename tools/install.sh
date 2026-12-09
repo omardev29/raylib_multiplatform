@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh: install rmp, the one command of raylib_multiplatform.
+# install.sh: install rmp -- the framework and its one command.
 #
 #   curl -fsSL https://omardev29.github.io/rmp-docs/install.sh | sh    Linux, macOS
 #   wget -qO- https://omardev29.github.io/rmp-docs/install.sh | sh     Linux without curl
@@ -38,7 +38,7 @@
 # shellcheck disable=SC2217
 
 main() {
-    url=https://github.com/omardev29/raylib_multiplatform
+    url=https://github.com/omardev29/rmp
     source=${RMP_INSTALL_SOURCE:-$url}
     branch=${RMP_INSTALL_BRANCH:-main}
 

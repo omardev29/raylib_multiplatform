@@ -292,9 +292,9 @@ def write_tsv(rows: list[list[str]]) -> str:
 
 
 def read_toml_lang(root: Path) -> dict:
-    """[lang] of the game's raylib_multiplatform.toml, with its defaults."""
+    """[lang] of the game's rmp.toml, with its defaults."""
     lang = {"default": "en", "file": "lang.tsv", "folder": "lang", "languages": []}
-    toml = root / "raylib_multiplatform.toml"
+    toml = root / "rmp.toml"
     if toml.is_file():
         try:
             import tomllib

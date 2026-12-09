@@ -1,4 +1,4 @@
-# raylib_multiplatform — project configuration
+# rmp — project configuration
 #
 # This file and your game's own code -- its scenes and objects under src/ --
 # are what a game writes; src/rmp/ and include/rmp/ are the framework's.

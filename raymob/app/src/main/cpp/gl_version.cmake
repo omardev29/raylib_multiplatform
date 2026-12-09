@@ -29,6 +29,6 @@ function(rmp_android_gl GL_VERSION OUT_OPENGL OUT_GLES OUT_DEFINE)
   else()
     message(FATAL_ERROR
       "GL_VERSION='${GL_VERSION}': the Android build knows ES20 and ES30. It comes "
-      "from [android] gl_version in raylib_multiplatform.toml, through Gradle.")
+      "from [android] gl_version in rmp.toml, through Gradle.")
   endif()
 endfunction()

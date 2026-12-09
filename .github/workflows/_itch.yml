@@ -3,7 +3,7 @@
 # Reusable (`workflow_call`) — called from ci.yml on tag builds.
 #
 # Configure it by setting, on the repository:
-#   [deploy.itch] user      your itch.io username, in raylib_multiplatform.toml
+#   [deploy.itch] user      your itch.io username, in rmp.toml
 #   [deploy.itch] game      the game's URL slug, same file
 # (vars.ITCH_USER / vars.ITCH_GAME still work and take precedence.)
 #   secrets.BUTLER_API_KEY  an API key from https://itch.io/user/settings/api-keys

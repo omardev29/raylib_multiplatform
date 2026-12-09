@@ -9,7 +9,7 @@
 #                   accident of whatever the .cpp happened to include first,
 #                   and breaks for the next person who includes it alone.
 #   config is there rmp/config.h is in every public header on purpose, so that
-#                   the values from raylib_multiplatform.toml are simply present
+#                   the values from rmp.toml are simply present
 #                   wherever the user is writing. If a new header forgets it,
 #                   nothing fails loudly — the user just gets an undefined macro
 #                   in a file that looks like every other file. This is what

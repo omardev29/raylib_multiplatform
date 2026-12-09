@@ -545,7 +545,7 @@ const Theme &current_theme();
 void set_theme(const Theme &t);
 
 // The two that come with the framework. Which one starts is [ui] theme in
-// raylib_multiplatform.toml; these let you switch at runtime, which is what an
+// rmp.toml; these let you switch at runtime, which is what an
 // in-game "appearance" setting does:
 //
 //     if (rmp::ui::checkbox("Light Theme", light))
@@ -558,7 +558,7 @@ Theme theme_light();
 // ---------------------------------------------------------------------------
 // Fonts
 //
-// [ui] font in raylib_multiplatform.toml is only where the game starts. The
+// [ui] font in rmp.toml is only where the game starts. The
 // global font can change at any time -- a language with other letters, an
 // accessibility setting -- and one widget, or everything inside a container,
 // can have its own through Style::font.
@@ -584,7 +584,7 @@ std::string_view font_name();
 // and on a 4K monitor without your code knowing which it is.
 //
 // It is derived from the design resolution you already declared in [window] in
-// raylib_multiplatform.toml:
+// rmp.toml:
 //
 //     scale = clamp(min(w / RMP_WINDOW_WIDTH, h / RMP_WINDOW_HEIGHT), 0.5, 4)
 //

@@ -2,7 +2,7 @@
 """Unit tests for tools/configure.py.
 
 This is the largest hole the project had. `configure.py` is what turns
-raylib_multiplatform.toml into every build input there is — the CMake variables,
+rmp.toml into every build input there is — the CMake variables,
 the Gradle properties, the Android manifest, the XcodeGen spec, the version
 numbers. Everything else in tests/ checks the code that runs *after* it, and
 until now nothing checked the thing that decides what gets built at all.
@@ -811,7 +811,7 @@ class ConfigureValidateTest(unittest.TestCase):
         import tempfile
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
         with tempfile.TemporaryDirectory() as tmp:
-            cfgmod.TOML = Path(tmp) / "raylib_multiplatform.toml"
+            cfgmod.TOML = Path(tmp) / "rmp.toml"
             for value in ("true", "false"):
                 with self.subTest(wayland=value):
                     cfgmod.TOML.write_text(f'[window]\nwidth = 800\n[linux]\nbackend = "glfw"\n'
@@ -1955,7 +1955,7 @@ class Riscv64StartsUnderQemuTest(unittest.TestCase):
 
     def test_nothing_says_it_is_never_run(self):
         for path in (WORKFLOW_DIR / "_linux.yml", REPO / "README.md", REPO / "TECHNICAL.md",
-                     REPO / "CLAUDE.md", REPO / "raylib_multiplatform.toml"):
+                     REPO / "CLAUDE.md", REPO / "rmp.toml"):
             text = " ".join(path.read_text().replace("#", " ").split())
             for said in (r"Static checks only", r"no riscv64 runner to boot",
                          r"RISC-V has no runner", r"RISC-V[^.]* never run",
@@ -2519,7 +2519,7 @@ class ConfigureHelpersTest(unittest.TestCase):
             self.assertFalse(cfgmod.admob_on(base_config(), ["android"]))
 
     def test_the_framework_keeps_it_on_so_its_android_job_builds_the_ads_path(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         section = text[text.index("\n[android.admob]"):]
         section = section[:section.index("\n[", 1)]
         self.assertRegex(section, r"\nenabled = true\n")
@@ -2782,7 +2782,7 @@ class ConfigureErrorLocationTest(unittest.TestCase):
 
     def test_a_message_that_follows_no_convention_simply_has_no_location(self):
         """Better than guessing. A wrong line is worse than none."""
-        exc = cfgmod.ConfigError("raylib_multiplatform.toml is not valid TOML")
+        exc = cfgmod.ConfigError("rmp.toml is not valid TOML")
         self.assertIsNone(cfgmod.locate_from(exc))
 
     def test_every_validate_rejection_can_be_located(self):
@@ -2843,7 +2843,7 @@ class ConfigureDialogueTest(unittest.TestCase):
         cmake = (REPO / "CMakeLists.txt").read_text()
         self.assertIn("TEMPLATE_DIALOGUE_BUILD", cmake)
         self.assertIn("RMP_DIALOGUE_EMBEDDED", (REPO / "src/rmp/app/app.cpp").read_text())
-        toml = (REPO / "raylib_multiplatform.toml").read_text()
+        toml = (REPO / "rmp.toml").read_text()
         self.assertRegex(toml[toml.index("\n[dialogue]"):], r"\nbuild = \"auto\"\n")
 
 
@@ -2941,7 +2941,7 @@ class ConfigureLangTest(unittest.TestCase):
             self.assertRegex(header, r'#define RMP_LANG_DEFAULT +"en"\n')
 
     def test_the_toml_documents_every_key(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         lang = text[text.index("\n[lang]"):text.index("\n[resources]")]
         for key in cfgmod.DEFAULTS["lang"]:
             self.assertRegex(lang, rf"\n{key} = ")
@@ -3045,14 +3045,14 @@ class ConfigureWindowPacingTest(unittest.TestCase):
             self.assertRegex(header, r"#define RMP_WINDOW_PAUSE_UNFOCUSED +1\n")
         with generated_header(base_config()) as header:
             self.assertRegex(header, r"#define RMP_WINDOW_PAUSE_UNFOCUSED +0\n")
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         window = text[text.index("\n[window]"):text.index("\n[app]")]
         self.assertRegex(window, r"\npause_unfocused = false\n")
         clock = (REPO / "src" / "rmp" / "app" / "clock.cpp").read_text()
         self.assertIn("RMP_WINDOW_PAUSE_UNFOCUSED", clock)
 
     def test_the_toml_documents_both_in_window(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         window = text[text.index("\n[window]"):text.index("\n[app]")]
         self.assertRegex(window, r"\nvsync = true\n")
         self.assertRegex(window, r"\nfps = 0\n")
@@ -3232,7 +3232,7 @@ class ConfigureWindowStretchTest(unittest.TestCase):
         self.assertRegex(window, r'\nstretch = "letterbox"\n')
         # And the comment above it -- what the site shows for the key -- says
         # what each of the three does, and how a scene changes it.
-        note = cfgmod.toml_comments(REPO / "raylib_multiplatform.toml")["window.stretch"]
+        note = cfgmod.toml_comments(REPO / "rmp.toml")["window.stretch"]
         for word in ('"none"', '"letterbox"', '"expand"', "rmp::app::set_stretch"):
             self.assertIn(word, note)
         rmp_py = (REPO / "tools" / "rmp.py").read_text()
@@ -3914,7 +3914,7 @@ class ConfigureAdmobIdsTest(unittest.TestCase):
         app id      ca-app-pub-<16 digits>~<10 digits>
         ad unit id  ca-app-pub-<16 digits>/<10 digits>
 
-    which Google's own test ids, the ones raylib_multiplatform.toml ships
+    which Google's own test ids, the ones rmp.toml ships
     with, are. The type is checked always; the shape while AdMob is on, since
     an id nothing reads is not wrong."""
 
@@ -3943,7 +3943,7 @@ class ConfigureAdmobIdsTest(unittest.TestCase):
             cfgmod.validate(self.config(), False)
 
     def test_the_shipped_toml_carries_the_same_test_ids(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         admob = cfgmod.DEFAULTS["android"]["admob"]
         for key in self.KEYS:
             with self.subTest(key=key):
@@ -4164,7 +4164,7 @@ class EveryOptionRefusesTheWrongTypeTest(unittest.TestCase):
 
 def toml_section(name: str) -> str:
     """The text of `[name]` in the shipped .toml, comments included."""
-    text = (REPO / "raylib_multiplatform.toml").read_text()
+    text = (REPO / "rmp.toml").read_text()
     start = text.index(f"\n[{name}]\n")
     end = text.find("\n[", start + 1)
     return text[start:] if end < 0 else text[start:end]
@@ -4183,7 +4183,7 @@ def listed_names(section: str, label: str) -> list[str]:
 
 
 class TomlCommentsAreTrueTest(unittest.TestCase):
-    """raylib_multiplatform.toml is copied into every game, and its comments
+    """rmp.toml is copied into every game, and its comments
     are what a game's author reads. Each one that lists, claims or promises
     something is held to the code here."""
 
@@ -4238,7 +4238,7 @@ class TomlCommentsAreTrueTest(unittest.TestCase):
                         "the packed binary is the one started, after Package")
 
     def test_no_comment_promises_or_retells(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         for said in ("flip this default when we bump", "It used to build Wayland ALONE",
                      "all four", "a default later", "Only x64/glibc is built today"):
             with self.subTest(said=said):
@@ -4834,7 +4834,7 @@ class SmallTruthsTest(unittest.TestCase):
 
     @staticmethod
     def toml_comment(table):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         body = text[text.index(f"\n[{table}]\n"):]
         body = body[:body.index("\n[", 1)]
         return re.sub(r"\s*\n#\s*", " ", body)
@@ -5169,7 +5169,7 @@ class ClangClDevCompilerTest(unittest.TestCase):
         self.assertIn('[dev] compiler = clang-cl only makes sense on Windows', self.toolchain())
 
     def test_the_toml_says_what_it_is(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         self.assertIn("# clang | clang-cl | gcc | mingw | msvc | default", text)
         self.assertIn("no WSL needed", text)
 
@@ -6235,7 +6235,7 @@ class FrameworkDebugIsSanitizedTest(unittest.TestCase):
 
     def test_the_frameworks_toml_lists_both(self):
         import tomllib
-        cfg = tomllib.loads((REPO / "raylib_multiplatform.toml").read_text())
+        cfg = tomllib.loads((REPO / "rmp.toml").read_text())
         self.assertEqual(sorted(cfg["dev"]["sanitize"]), ["address", "undefined"])
 
     def test_cmake_reads_it_in_development_builds_only(self):
@@ -6965,7 +6965,7 @@ class ConfigureGlibcFloorTest(unittest.TestCase):
         held = re.search(r"glibc_check\.sh build/release/\$\{\{ inputs\.project_name \}\} "
                          r"(\d+\.\d+)\n", body)
         self.assertIsNotNone(held, "the riscv64 job does not hold the binary to a floor")
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         linux = text[text.index("\n[linux]"):]
         note = linux[linux.index("# glibc"):linux.index("\nglibc ")]
         sentence = re.sub(r"\s*\n#\s*", " ", note)
@@ -6973,7 +6973,7 @@ class ConfigureGlibcFloorTest(unittest.TestCase):
                                    rf"{re.escape(held[1])} or newer")
 
     def test_the_toml_says_which_targets_the_floor_reaches(self):
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         linux = text[text.index("\n[linux]"):]
         linux = linux[:linux.index("\n[", 1)]
         note = linux[linux.index("# glibc"):]
@@ -7116,7 +7116,7 @@ class ConfigureOnlyListTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.toml = Path(self.tmp.name) / "raylib_multiplatform.toml"
+        self.toml = Path(self.tmp.name) / "rmp.toml"
         # --config points the module at another .toml for good: every test
         # after this one would read a file that no longer exists.
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
@@ -7124,7 +7124,7 @@ class ConfigureOnlyListTest(unittest.TestCase):
     def only(self, value, *, disabled=(), what="--print-targets"):
         """(printed value, error) for --only VALUE against a .toml with every
         target on but `disabled`."""
-        text = (REPO / "raylib_multiplatform.toml").read_text()
+        text = (REPO / "rmp.toml").read_text()
         text = re.sub(r"(?m)^enabled\s*=.*$", 'enabled = ["all"]', text, count=1)
         text = re.sub(r"(?m)^disabled\s*=.*$",
                       "disabled = [" + ", ".join(f'"{d}"' for d in disabled) + "]", text, count=1)
@@ -7479,7 +7479,7 @@ class DocumentedTargetCountTest(unittest.TestCase):
     # checkout has, and a missing file was skipped without a word, so the
     # document that states the count most often was never read where it
     # mattered. It lives in this repository now, and a missing one fails.
-    DOCS = ("README.md", "TECHNICAL.md", "raylib_multiplatform.toml", "CLAUDE.md",
+    DOCS = ("README.md", "TECHNICAL.md", "rmp.toml", "CLAUDE.md",
             "examples/README.md", "src/main.cpp", "rmp", "rmp.ps1", "rmp.cmd")
     GLOBS = (".github/workflows/*.yml", ".github/scripts/*.py", ".github/scripts/*.js",
              "tools/*.sh", "tools/*.py", "tests/*.py", "tests/*.h", "include/rmp/*.h",
@@ -7561,7 +7561,7 @@ class DocumentedTargetCountTest(unittest.TestCase):
         # seventeen" was one. The headers use number words for other things
         # ("ten frames deep"), so there the noun has to be there.
         bare = re.compile(r"\b(" + words + r")\b", re.IGNORECASE)
-        files = [REPO / "raylib_multiplatform.toml",
+        files = [REPO / "rmp.toml",
                  *sorted((REPO / "include" / "rmp").glob("*.h"))]
         for path in files:
             text = path.read_text(encoding="utf-8")
@@ -7845,7 +7845,7 @@ class ConfigureWholeValueTest(unittest.TestCase):
         import tempfile
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
         with tempfile.TemporaryDirectory() as tmp:
-            cfgmod.TOML = Path(tmp) / "raylib_multiplatform.toml"
+            cfgmod.TOML = Path(tmp) / "rmp.toml"
             for text, line in (("# top\nzzz = 1\n[window]\nwidth = 800\n", (2, "zzz = 1")),
                                ("[zzz]\nx = 1\n", (1, "[zzz]"))):
                 with self.subTest(text=text):
@@ -7864,7 +7864,7 @@ class ConfigureWholeValueTest(unittest.TestCase):
         import tempfile
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
         with tempfile.TemporaryDirectory() as tmp:
-            cfgmod.TOML = Path(tmp) / "raylib_multiplatform.toml"
+            cfgmod.TOML = Path(tmp) / "rmp.toml"
             cfgmod.TOML.write_text('[ios.settings]\nA = "x"\n"OTHER_LDFLAGS[sdk=iphoneos*]" = {}\n'
                                    "'lit:eral' = 1\n\"esc\\\"aped\" = 2\n")
             self.assertEqual(cfgmod.locate("ios.settings", "OTHER_LDFLAGS[sdk=iphoneos*]"),
@@ -8002,7 +8002,7 @@ class ConfigureUnreadableTomlTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
-        cfgmod.TOML = Path(self._tmp.name) / "raylib_multiplatform.toml"
+        cfgmod.TOML = Path(self._tmp.name) / "rmp.toml"
 
     def refusal(self, data: bytes) -> str:
         cfgmod.TOML.write_bytes(data)
@@ -8016,20 +8016,20 @@ class ConfigureUnreadableTomlTest(unittest.TestCase):
         """An editor that saved it as Latin-1: UnicodeDecodeError from inside
         tomllib, and a traceback."""
         message = self.refusal('# ok\n[window]\ntitle = "Café"\n'.encode("latin-1"))
-        self.assertEqual(message, "raylib_multiplatform.toml is not UTF-8: byte 0xe9 on line 3 "
+        self.assertEqual(message, "rmp.toml is not UTF-8: byte 0xe9 on line 3 "
                                   "is not a character in it.\nTOML files are UTF-8. Save the "
                                   "file as UTF-8 -- most editors have it under \"Save with "
                                   "encoding\".")
         self.assertIsNone(cfgmod.locate("window", "title"), "no line in a file it cannot read")
 
     def test_a_toml_that_cannot_be_opened_says_why(self):
-        """A folder called raylib_multiplatform.toml: IsADirectoryError (a
+        """A folder called rmp.toml: IsADirectoryError (a
         PermissionError on Windows), a traceback."""
         cfgmod.TOML.mkdir()
         with self.assertRaises(cfgmod.ConfigError) as caught:
             cfgmod.load_config()
         self.assertRegex(str(caught.exception),
-                         r"\Araylib_multiplatform\.toml cannot be read: \S.*\.\Z")
+                         r"\Armp\.toml cannot be read: \S.*\.\Z")
 
     def test_nesting_deeper_than_tomllib_reads_is_refused(self):
         """tomllib recurses into a nested array or inline table, and a few
@@ -8038,7 +8038,7 @@ class ConfigureUnreadableTomlTest(unittest.TestCase):
                      b"a = " + b"{b = " * 1500 + b"1" + b"}" * 1500 + b"\n"):
             with self.subTest(data=data[:24]):
                 self.assertEqual(self.refusal(data),
-                                 "raylib_multiplatform.toml nests arrays or inline tables deeper "
+                                 "rmp.toml nests arrays or inline tables deeper "
                                  "than it can be read.\nNo setting nests them more than a level "
                                  "or two; look for a long run of [ or {.")
 
@@ -8054,7 +8054,7 @@ class ConfigureLineTest(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.addCleanup(setattr, cfgmod, "TOML", cfgmod.TOML)
-        cfgmod.TOML = Path(self._tmp.name) / "raylib_multiplatform.toml"
+        cfgmod.TOML = Path(self._tmp.name) / "rmp.toml"
 
     def pointed(self, text: str) -> tuple[int, str] | None:
         cfgmod.TOML.write_bytes(text.encode("utf-8"))
@@ -8340,7 +8340,7 @@ class LicenceGuardTest(unittest.TestCase):
         for family in ("desktop", "android"):
             with self.subTest(family=family):
                 text = cfgmod.licenses_text(base_config(), family)
-                self.assertIn("raylib_multiplatform -- MIT", text)
+                self.assertIn("rmp -- MIT", text)
                 self.assertIn("Copyright (c) 2026 omardev29", text)
                 self.assertIn("The framework this game is built on", text)
 
@@ -8362,7 +8362,7 @@ class LicenceGuardTest(unittest.TestCase):
                 continue  # credited through its parent's notice
             with self.subTest(present=r["name"]):
                 self.assertIn(f"  {r['name']} --", text)
-        self.assertIn("raylib_multiplatform -- MIT", text)
+        self.assertIn("rmp -- MIT", text)
         web = (REPO / ".github" / "workflows" / "_web.yml").read_text()
         self.assertIn("cmake/generated/web/LICENSES.txt", web)
         self.assertNotIn("cp cmake/generated/LICENSES.txt build/web/", web)
@@ -8544,7 +8544,7 @@ class LicenceGuardTest(unittest.TestCase):
             if path.is_file() and path.suffix in (".c", ".h", ".txt", ".cmake"):
                 # Ours, and raylib_cmake_template's, whose copy this one is.
                 text = path.read_text(errors="replace")
-                if ("PATCHED (raylib_multiplatform)" in text
+                if ("PATCHED (rmp)" in text
                         or "PATCHED (raylib_cmake_template)" in text):
                     marked.add(str(path.relative_to(REPO / "thirdparty" / "raylib")))
         self.assertEqual(marked, listed)
@@ -8629,7 +8629,7 @@ class ConfigureLicencesTest(unittest.TestCase):
         file nor credit code the game does not contain. With src/rmp/ there,
         the notice is in, and a missing one still fails."""
         rows = [r for r in cfgmod.license_db.load_rows(REPO)
-                if r["name"] in ("raylib_multiplatform", "yarnspinner")]
+                if r["name"] in ("rmp", "yarnspinner")]
         self.assertEqual(len(rows), 2)
         notice = REPO / "src" / "rmp" / "dialogue" / "LICENSE-YarnSpinner.md"
         with tempfile.TemporaryDirectory() as tmp:
@@ -8753,7 +8753,7 @@ class DocumentedTreeTest(unittest.TestCase):
 
     def tree_block(self):
         text = (REPO / "TECHNICAL.md").read_text()
-        start = text.index("raylib_multiplatform.toml # THE config.")
+        start = text.index("rmp.toml # THE config.")
         end = text.index("FROZEN_VERSIONS.md", start)
         return text[start:end]
 
@@ -9882,7 +9882,7 @@ class ConfigTablesTest(unittest.TestCase):
         for row in rows:
             with self.subTest(key=row["key"]):
                 self.assertTrue(row["comment"].strip(), f"{row['key']} has no comment in "
-                                "raylib_multiplatform.toml; the site shows that comment for it")
+                                "rmp.toml; the site shows that comment for it")
 
     def validates(self, key, value):
         cfg = copy.deepcopy(cfgmod.DEFAULTS)   # DEFAULTS itself must never change
@@ -13432,7 +13432,7 @@ class ConfigureTableShapeTest(unittest.TestCase):
         import tempfile
         original = cfgmod.TOML
         with tempfile.TemporaryDirectory() as tmp:
-            cfgmod.TOML = Path(tmp) / "raylib_multiplatform.toml"
+            cfgmod.TOML = Path(tmp) / "rmp.toml"
             try:
                 cfgmod.TOML.write_text('# a comment\naudio = 0.5\n\n[input]\ndeadzone = 0.2\n')
                 self.assertEqual(cfgmod.locate("", "audio"), (2, "audio = 0.5"))
@@ -13520,7 +13520,7 @@ class ConfigureSaveTest(unittest.TestCase):
                     self.assertRegex(text, rf"#define RMP_SAVE_VERSION\s+{version}\n")
 
     def test_the_toml_documents_every_key(self):
-        toml = (REPO / "raylib_multiplatform.toml").read_text()
+        toml = (REPO / "rmp.toml").read_text()
         section = toml[toml.index("[save]"):toml.index("[ui]")]
         for key in ("portable", "encrypt", "version"):
             with self.subTest(key=key):
@@ -13736,7 +13736,7 @@ def ci_project(on_push=None, ci_text=None, crlf=False):
     original_toml = cfgmod.TOML
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        toml = root / "raylib_multiplatform.toml"
+        toml = root / "rmp.toml"
         toml.write_text('[project]\nname = "demo"\n'
                         + ("" if on_push is None else
                            f"\n[ci]\n# a comment above\non_push = {str(on_push).lower()}\n"))
@@ -13796,7 +13796,7 @@ class CiOnPushTest(unittest.TestCase):
     def test_the_framework_runs_ci_on_every_push(self):
         cfg = cfgmod.load_config()
         self.assertIs(cfg["ci"]["on_push"], True)
-        self.assertIn("\n[ci]\n", (REPO / "raylib_multiplatform.toml").read_text())
+        self.assertIn("\n[ci]\n", (REPO / "rmp.toml").read_text())
         self.assertRegex(toml_section("ci"), r"(?m)^on_push = true$")
         text = CI_YML.read_text()
         self.assertEqual(text.count(cfgmod.ci_trigger_block(cfg)), 1)

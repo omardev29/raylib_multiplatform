@@ -77,7 +77,7 @@ endif()
 
 if (${PLATFORM} MATCHES "Web")
     target_link_options(raylib PUBLIC -sEXPORTED_RUNTIME_METHODS=ccall)
-    # PATCHED (raylib_multiplatform): -sUSE_GLFW=3 belongs to the GLFW web
+    # PATCHED (rmp): -sUSE_GLFW=3 belongs to the GLFW web
     # backend and to no other. It was applied to everything MATCHING "Web",
     # which includes WebEmscripten and WebRGFW -- and since it is PUBLIC it
     # propagated to the game, so choosing a GLFW-free backend still linked

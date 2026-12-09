@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rmp -- build, run, test and ship a raylib_multiplatform project.
+"""rmp -- build, run, test and ship an rmp project.
 
 `rmp help` lists the commands and `rmp help <command>` explains one. This file
 is the whole implementation; the `rmp`, `rmp.ps1` and `rmp.cmd` launchers at
@@ -12,7 +12,7 @@ on (RMP_NO_DELEGATE=1 turns that off). `rmp new`, `rmp install` and
 that ships the rmp being run.
 
 The project is the nearest folder, from here upwards, holding
-raylib_multiplatform.toml. It is the framework itself when it also holds
+rmp.toml. It is the framework itself when it also holds
 tests/configure_test.py (which `rmp new` never copies), and a game otherwise;
 `python3 tools/rmp.py --mode` prints which, and CI reads it.
 
@@ -48,9 +48,9 @@ import textwrap
 import time
 from pathlib import Path
 
-TOML = "raylib_multiplatform.toml"
+TOML = "rmp.toml"
 FRAMEWORK_MARKER = "tests/configure_test.py"
-FRAMEWORK_URL = "https://github.com/omardev29/raylib_multiplatform"
+FRAMEWORK_URL = "https://github.com/omardev29/rmp"
 
 OK, FAILED, USAGE, INTERRUPTED = 0, 1, 2, 130
 
@@ -2075,7 +2075,7 @@ def ssh_settings(resolved: dict) -> dict:
     ssh = resolved["config"]["deploy"].get("ssh") or {}
     if not ssh.get("host"):
         raise Refused("rmp deploy --ssh copies the release to [deploy.ssh] host, and it is "
-                      "empty: set host, user, path and host_key in raylib_multiplatform.toml")
+                      "empty: set host, user, path and host_key in rmp.toml")
     return ssh
 
 
@@ -2275,7 +2275,7 @@ INCLUDE = (
 # The framework's MIT licence travels as a component of the game, where every
 # other one lives: its row in THIRD_PARTY_LICENSES.md puts it in LICENSES.txt.
 # Not a LICENSE at the root, which would make GitHub call every game MIT.
-RENAME = {"LICENSE": "thirdparty/raylib_multiplatform/LICENSE"}
+RENAME = {"LICENSE": "thirdparty/rmp/LICENSE"}
 
 GITLINKS = ("thirdparty/raylib-ios",)
 
@@ -2383,7 +2383,7 @@ def drop_bullet(path: Path, start: str) -> None:
 def game_readme(name: str) -> str:
     return f"""# {name}
 
-A game made with [raylib_multiplatform]({FRAMEWORK_URL}).
+A game made with [rmp]({FRAMEWORK_URL}).
 
     rmp run          build it and play it
     rmp test         check it: the config, the boot, the pixels
@@ -2512,7 +2512,7 @@ def cmd_new(_ctx, args):
 
     pin = next(sha for mode, sha, path in entries if path == GITLINKS[0])
     count = sum(1 for _ in target.rglob("*") if _.is_file() and ".git" not in _.parts)
-    print(f"created {target.name}/ from raylib_multiplatform "
+    print(f"created {target.name}/ from rmp "
           f"({count} files; raylib-iOS pinned at {pin[:8]})")
     print()
     print(f"  [project] name     {name:12} the executable, save folder and store names")
@@ -2613,9 +2613,9 @@ def make_game(framework: Path, target: Path, name: str, app_id: str, bundle_id: 
         (setting_in("ci", "riscv64"), assign("cross")),
     ])
     edit_lines(target / "THIRD_PARTY_LICENSES.md", [
-        (lambda line: line.startswith("raylib_multiplatform "),
+        (lambda line: line.startswith("rmp "),
          lambda line: line.replace("LICENSE                     ",
-                                   "thirdparty/raylib_multiplatform", 1)),
+                                   "thirdparty/rmp", 1)),
     ])
     strip_components(target, framework_only_components())
     (target / "README.md").write_text(game_readme(name), encoding="utf-8")
@@ -3167,7 +3167,7 @@ COMMANDS = {
     "clean": Command(
         "clean", "delete every build and everything generated from the .toml",
         "Delete build/ -- every build in it: debug, release, web and the rest -- "
-        "and every file generated from raylib_multiplatform.toml; the next build "
+        "and every file generated from rmp.toml; the next build "
         "makes them again.",
         [("rmp clean", "everything, gone"),
          ("rmp run", "rebuild from nothing, and play")],

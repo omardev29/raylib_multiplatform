@@ -1782,7 +1782,7 @@ cute_tiled_err:
 
 
 /* ---------------------------------------------------------------------------
- * PATCHED FOR raylib_multiplatform. Re-apply this when bumping cute_tiled.
+ * PATCHED FOR rmp. Re-apply this when bumping cute_tiled.
  *
  * Upstream fails on a JSON key it does not know:
  *

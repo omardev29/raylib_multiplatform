@@ -18,7 +18,7 @@
 #   (-ftrivial-auto-var-init=pattern, where the compiler has it: gcc 12+,
 #   clang). _FORTIFY_SOURCE is not here: it needs -O1, and Debug is -O0.
 #
-#   SANITIZERS, [dev] sanitize in raylib_multiplatform.toml: "address" and
+#   SANITIZERS, [dev] sanitize in rmp.toml: "address" and
 #   "undefined". The framework lists both, so its Debug builds always have them;
 #   a game turns them on. RMP_SANITIZE=OFF switches them off for one build
 #   directory, to measure what they cost:

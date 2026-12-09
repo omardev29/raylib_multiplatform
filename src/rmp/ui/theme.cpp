@@ -13,7 +13,7 @@
 //     t.primary = GOLD;
 //     rmp::ui::set_theme(t);
 //
-// Which one starts is [ui] theme in raylib_multiplatform.toml. Everything
+// Which one starts is [ui] theme in rmp.toml. Everything
 // after that is a runtime call, so an in-game appearance setting is one line.
 // ===========================================================================
 

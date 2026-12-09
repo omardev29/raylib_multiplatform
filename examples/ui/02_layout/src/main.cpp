@@ -11,7 +11,7 @@
 // time.
 //
 // Every measurement below is in DESIGN UNITS, at the [window] resolution from
-// raylib_multiplatform.toml. rmp::ui multiplies them by the current scale, so
+// rmp.toml. rmp::ui multiplies them by the current scale, so
 // `width = 200` is 200 at your design Size, 400 at twice it, and never a
 // hard-coded pixel count that looks right on exactly one monitor.
 //

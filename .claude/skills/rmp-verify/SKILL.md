@@ -1,6 +1,6 @@
 ---
 name: rmp-verify
-description: How to prove a change to raylib_multiplatform actually works — the local ladder (rmp test, headless layout, screenshots) and the CI ladder (fast set vs the full 17-target matrix), plus the gotchas that have wasted runs. Load before claiming a change is done, and before pushing.
+description: How to prove a change to rmp actually works — the local ladder (rmp test, headless layout, screenshots) and the CI ladder (fast set vs the full 17-target matrix), plus the gotchas that have wasted runs. Load before claiming a change is done, and before pushing.
 ---
 
 # Verifying a change

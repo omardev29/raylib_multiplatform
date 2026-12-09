@@ -39,6 +39,6 @@ printf '%s\n' \
     "resources.rres is not in this archive, on purpose." \
     "This game is written in plain C, without the framework's src/rmp/, and raw" \
     "raylib cannot read the pack: it reads these files, next to the executable." \
-    "See the plain C example in the raylib_multiplatform framework." \
+    "See the plain C example in the rmp framework." \
     > "$DEST/resources/PACK_SKIPPED.txt"
 echo "  ok    $DEST/resources/ (loose files: a plain C game cannot read the pack)"

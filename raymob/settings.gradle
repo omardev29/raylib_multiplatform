@@ -13,7 +13,7 @@ dependencyResolutionManagement {
     }
 }
 
-// The project's identity comes from raylib_multiplatform.toml, via
+// The project's identity comes from rmp.toml, via
 // tools/configure.py, via generated.properties.
 //
 // It cannot simply BE gradle.properties: Gradle reads that during
@@ -25,7 +25,7 @@ def generated = new File(settingsDir, 'generated.properties')
 if (!generated.exists()) {
     throw new GradleException(
         "raymob/generated.properties is missing.\n" +
-        "It is generated from raylib_multiplatform.toml. Run this once from the repo root:\n" +
+        "It is generated from rmp.toml. Run this once from the repo root:\n" +
         "    python3 tools/configure.py\n" +
         "(`cmake --preset debug` does it for you; Gradle never invokes CMake early enough.)")
 }

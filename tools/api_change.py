@@ -7,9 +7,9 @@ are the API here:
 
   - a public header: any change to a file under include/, a comment included
     -- a header's comment is the promise a game reads;
-  - a key of raylib_multiplatform.toml: a key of DEFAULTS in
+  - a key of rmp.toml: a key of DEFAULTS in
     tools/configure.py, or its default (read from the source, never run), and
-    a key of the framework's own raylib_multiplatform.toml -- its keys, not
+    a key of the framework's own rmp.toml -- its keys, not
     its values, which are the demo game's own settings. [ios.settings] is the
     game's own table, passed to Xcode as written: its keys are not ours.
 
@@ -50,7 +50,7 @@ APPROVED_LABEL = "api-approved"
 
 PUBLIC = "include/"
 CONFIGURE = "tools/configure.py"
-TOML = "raylib_multiplatform.toml"
+TOML = "rmp.toml"
 # configure.py's deep_merge() passes these tables through as the game wrote
 # them, so a key in one is the game's, not the framework's.
 FREE_FORM = ("ios.settings", "lang.fonts")

@@ -70,7 +70,7 @@ xcodebuild -project ray_test.xcodeproj -scheme ray_test \
 #     or build from here with -destination 'generic/platform=iOS'.
 ```
 
-`ray_test` is `[project] name` in `raylib_multiplatform.toml`; use yours. A device
+`ray_test` is `[project] name` in `rmp.toml`; use yours. A device
 build needs a signing team. Set it in the `.toml` rather than in Xcode, so it
 survives the next `xcodegen generate`:
 

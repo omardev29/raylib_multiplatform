@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Set keys of raylib_multiplatform.toml for one configuration of the canary's
+"""Set keys of rmp.toml for one configuration of the canary's
 future jobs.
 
     python3 .github/scripts/future_config.py [--toml FILE] section.key=VALUE ...
@@ -83,7 +83,7 @@ def configure(toml: Path, assignments: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--toml", type=Path, default=ROOT / "raylib_multiplatform.toml")
+    parser.add_argument("--toml", type=Path, default=ROOT / "rmp.toml")
     parser.add_argument("assignments", nargs="*", metavar="section.key=VALUE")
     args = parser.parse_args(argv)
     try:

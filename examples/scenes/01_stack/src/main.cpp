@@ -33,7 +33,7 @@
 #include "scenes/main_menu.h"
 
 // Four lines in a real project, and one of them is this. RMP_GAME opens the
-// window from [window] in raylib_multiplatform.toml, enters this scene, and
+// window from [window] in rmp.toml, enters this scene, and
 // writes the entry point for whichever of the seventeen targets you are
 // building.
 RMP_GAME(MainMenuScene);
