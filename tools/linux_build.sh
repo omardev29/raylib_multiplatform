@@ -28,6 +28,17 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${1:?usage: linux_build.sh <build-dir> [cmake args...]}"
 shift || true
 
+# The build, its log kept beside it and read for a dependency's warning that
+# got through (tools/build_noise.py: Omar, 2026-12-08, a dependency's warnings
+# are not shown). In CI one fails the build, so the next is seen the day it
+# appears; on a laptop it is said and the build goes on.
+quiet_build() {
+  cmake --build "$BUILD_DIR" 2>&1 | tee "$BUILD_DIR/build.log"
+  if ! python3 tools/build_noise.py check "$BUILD_DIR/build.log"; then
+    if [ "${CI:-}" = "true" ]; then exit 1; fi
+  fi
+}
+
 # RMP_LIBC=musl builds the Alpine target. The default is glibc, which is what
 # every other Linux distribution uses.
 #
@@ -43,7 +54,7 @@ if [ "$LIBC" = "musl" ]; then
 elif [ -z "$GLIBC" ]; then
   echo "  [linux] glibc is empty — building against this machine's glibc"
   cmake -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DPRODUCTION_BUILD=ON "$@"
-  cmake --build "$BUILD_DIR"
+  quiet_build
   exit 0
 fi
 
@@ -122,12 +133,12 @@ mkdir -p "$WRAP"
 # -Wno-nullability-completeness for OUR translation units: zig's libc++ headers
 # are not annotated for nullability and clang says so once per declaration.
 #
-# It does NOT silence the thousands of the same warning you will see the first
-# time this runs, and that is worth knowing rather than being surprised by:
-# those come from zig compiling its own bundled libc++ for this target
-# (extern_template_lists.h, stdexcept.cpp and friends), which happens inside
-# zig with zig's own flags. Nothing on our command line reaches them. They are
-# noise, they are not about this project, and they cost a log page per run.
+# It does NOT reach the thousands of the same warning zig prints the first
+# time a C++ program links: those come from zig compiling its own bundled
+# libc++ for this target (extern_template_lists.h, stdexcept.cpp and friends),
+# inside zig with zig's own flags. They are said at the link, and every link
+# goes through tools/build_noise.py, which keeps them out of the log and in
+# the tree's rmp-hidden-warnings.log.
 #
 # -idirafter /usr/include is the other half, and it is load-bearing. CMake's
 # find_package(X11) reports /usr/include, and since that is not an implicit
@@ -193,4 +204,4 @@ cmake -B "$BUILD_DIR" -G Ninja \
       -DCMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES=/usr/include \
       "${MULTIARCH_ARGS[@]}" \
       "$@"
-cmake --build "$BUILD_DIR"
+quiet_build

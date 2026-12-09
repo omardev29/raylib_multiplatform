@@ -393,6 +393,37 @@ here so that nobody "fixes" one back.
   per target -- and names each target that degraded on the run's page
   (`tools/build_warnings.py`, `WarningsZipTest`). A compiler's warnings are
   not in it: only what the build left out.
+- **A dependency's warnings are not shown, unless they are errors** (Omar,
+  2026-12-08). Every target under `thirdparty/raylib` and `thirdparty/raymob`
+  compiles with `-w` (`/w`), and CMake runs every link through
+  `tools/build_noise.py link` (`RMP_QUIET_DEPENDENCIES`, on by default; the
+  BSD VMs, with no Python, link as before): a failed link prints all it said,
+  one that worked all but the warnings whose every place is `thirdparty/` or
+  outside the tree -- GCC's LTO on stb_image, zig building its libc++ --
+  which go to `rmp-hidden-warnings.log` beside the build. A warning or a note
+  that names our code anywhere is ours and is shown, and an error is never
+  hidden. The Linux, Windows and web jobs keep their build's log and
+  `build_noise.py check` fails a dependency's warning that reached it
+  (`BuildNoiseTest`).
+- **What `rmp.toml` says is what ships, read out of it** (Omar, 2026-12-08).
+  Every job that ships a target runs `tools/toml_check.py` on what it ships:
+  the backend raylib was built against (each known by the line it logs when
+  it starts), a desktop Linux GLFW build's display protocols (the library GLFW
+  opens for each), the title in UTF-8, the modules `[raylib]
+  disabled_modules` left out, UPX on the copy in the archive; the web's
+  backend (Emscripten's GLFW shim), memory and growth out of the `.wasm`;
+  the manifest in the `.aab` (aapt2's protocol buffers); the `.app`'s
+  Info.plist. A red one is a bug in the step that dropped the setting, never
+  in the `.toml`. `TomlCheckTest` holds every mark to the source that writes
+  it and every release job to a step.
+- **`rmp doctor` says what this machine has and what it lacks** (Omar,
+  2026-12-08): what a build needs (Python, git, CMake, Ninja, a C++
+  compiler, a Linux desktop's display headers) and what some commands or a
+  faster build need (podman or docker, ccache, mold, lld, tcc, emsdk, the
+  Android SDK, NDK and JDK, MinGW-w64, clang-cl, Wine, UPX, gh, clangd,
+  clang-format, rsync and ssh), green with its version where it is, and where
+  it is not, what it is for and this machine's command to install it. It
+  installs nothing, and fails only when a build cannot run (`DoctorTest`).
 - **`[linux] protocol` names the display protocols a desktop Linux binary
   speaks** (Omar, 2026-12-08), replacing `[linux] wayland`: `["x11"]` by
   default, `["x11", "wayland"]` for both (GLFW picks at startup), `["wayland"]`
@@ -902,7 +933,14 @@ here so that nobody "fixes" one back.
   executable; both went unsanitized in silence until the canary's Windows
   jobs showed it (Omar, 2026-12-08: `WindowsClangRuntimeTest`, `ClangClTest`).
   The builds for Microsoft's ABI define `_CRT_SECURE_NO_WARNINGS` (Omar,
-  2026-12-08): `fopen` and `getenv` are what every other runtime has.
+  2026-12-08): `fopen` and `getenv` are what every other runtime has. And cl
+  compiles with `/utf-8` (Omar, 2026-12-09): without it cl reads a source and
+  writes its literals in the machine's code page, and a `[window] title` with
+  an accent reached the .exe as other bytes ("?" for a capital I with an
+  acute, on a Western one). cl alone -- clang and clang-cl are UTF-8
+  already, and clang's own driver takes `/utf-8` for a file -- and
+  `src/rmp/app/app.cpp` refuses to compile where a literal is not UTF-8
+  (`MsvcUtf8Test`).
   LSan suppressions (`cmake/sanitizer_hooks.c`) name only system `lib*.so`
   files seen leaking in a real run -- never our code -- and today there are
   none. Every target built from our sources gets `rmp_apply_warnings`
@@ -1403,7 +1441,17 @@ Each of these was a real bug, found by reproducing rather than by reading.
   because nothing depends on that job and the binary is already built and
   uploaded when it starts; and Mesa needs **`LIBGL_ALWAYS_SOFTWARE=1`**, not
   `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast`, which left EGL saying only "Failed
-  to initialize EGL device".
+  to initialize EGL device". And the runner has a display of its own beside
+  vkms, numbered before or after it as the provider pleases (Omar,
+  2026-12-09: the job holds on any provider). On Azure, Hyper-V's was card1,
+  which raylib tries before card0, and the console drove it: the job drew
+  there and never on vkms. On AWS (from 2026-12) vkms is card1, nothing sets
+  a mode on it, and raylib's DRM backend wants a connector with an encoder:
+  "No suitable DRM connector found". `tools/vkms_display.py` finds vkms by
+  its device's name, gives its connector a mode through the framebuffer the
+  kernel made for it (its screen info put back with `FB_ACTIVATE_FORCE`; the
+  kernel keeps the mode), and every container gets that card alone, as
+  `/dev/dri/card0` (`VkmsDisplayTest`). Nothing of raylib's changes.
 - **A console's word for itself lies twice.** logind sets
   `XDG_SESSION_TYPE=tty` for an SSH login too, and `startx` keeps the console's
   `tty` inside the X session it starts -- so a display, then SSH, are asked

@@ -196,6 +196,190 @@ class HelpTest(unittest.TestCase):
         self.assertNotIn("CI", rmp.page("fmt", "game"))
 
 
+class DoctorTest(unittest.TestCase):
+    """`rmp doctor`: what a build needs and what some commands need, each one
+    asked of the tool itself, green when it is here and, when it is not, with
+    what it is for and the command that gets it on this system -- the same
+    names install.sh prints. It fails only when a build cannot run. Run here
+    against stand-in tools on a PATH of their own."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.cwd = self.root / "nowhere"
+        self.cwd.mkdir()
+        env = {"PATH": str(self.bin), "DISPLAY": ":0", "NO_COLOR": "1"}
+        for name in ("RMP_DRM", "EMSDK", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME",
+                     "SUDO_USER", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "WAYLAND_DISPLAY"):
+            os.environ.pop(name, None)
+        patcher = unittest.mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for target, value in (("system_name", lambda: "Linux"), ("terminal_name", lambda: None)):
+            p = unittest.mock.patch.object(rmp, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tool(self, name: str, says: str = "", code: int = 0):
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\nprintf '%s\\n' '{says}'\nexit {code}\n")
+        path.chmod(0o755)
+
+    def a_machine_that_builds(self):
+        self.tool("git", "git version 2.47.0")
+        self.tool("cmake", "cmake version 3.31.2")
+        self.tool("ninja", "1.12.1")
+        self.tool("c++", "c++ (GCC) 14.2.0")
+        self.tool("pkg-config")
+        self.tool("apt-get")
+        self.tool("sudo")
+
+    def doctor(self, cwd=None):
+        return call(["doctor"], cwd=cwd or self.cwd)
+
+    def test_a_machine_with_what_a_build_needs_passes(self):
+        self.a_machine_that_builds()
+        code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.OK, out)
+        for line in ("ok      git  (git version 2.47.0)", "ok      CMake 3.30+  (cmake version 3.31.2)",
+                     "ok      X11 headers", "Everything a build needs is here."):
+            self.assertIn(line, out)
+        self.assertNotIn("MISSING", out)
+        # What the optional half lacks says what it is for and how to get it.
+        self.assertIn("--      ccache  -- rebuilds that compile only what changed", out)
+        self.assertIn("get it: sudo apt install ccache", out)
+        self.assertIn("get it: https://emscripten.org/", out)
+
+    def test_an_old_cmake_is_missing_and_said_with_its_version(self):
+        self.a_machine_that_builds()
+        self.tool("cmake", "cmake version 3.28.3")
+        code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.FAILED, out)
+        self.assertIn("MISSING CMake 3.30+", out)
+        self.assertIn("cmake version 3.28.3: older than 3.30", out)
+        self.assertIn("get it: sudo apt install cmake", out)
+        self.assertIn("A build here still needs: CMake 3.30+.", out)
+
+    def test_each_missing_need_gets_this_systems_command(self):
+        self.tool("pkg-config", code=1)
+        self.tool("apt-get")
+        code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.FAILED, out)
+        for name, line in (("git", "apt install git"), ("Ninja", "apt install ninja-build"),
+                           ("a C++ compiler", "apt install g++"),
+                           ("X11 headers", "apt install libx11-dev libxrandr-dev")):
+            with self.subTest(name=name):
+                self.assertIn(f"MISSING {name}", out)
+                self.assertIn(line, out)
+        # No sudo and no doas here: the command is said without one.
+        self.assertIn("get it: apt install git", out)
+
+    def test_a_console_asks_for_drm_and_not_for_x11(self):
+        self.a_machine_that_builds()
+        os.environ["RMP_DRM"] = "1"
+        os.environ.pop("DISPLAY")
+        _, out, _ = self.doctor()
+        self.assertIn("DRM/KMS headers", out)
+        self.assertNotIn("X11 headers", out)
+
+    def test_a_project_on_wayland_alone_asks_for_wayland_and_not_for_x11(self):
+        self.a_machine_that_builds()
+        game = fake_project(self.root / "game")
+        (game / rmp.TOML).write_text('[project]\nname = "demo"\n[linux]\nprotocol = ["wayland"]\n')
+        _, out, _ = self.doctor(cwd=game)
+        self.assertIn("MISSING Wayland headers and wayland-scanner", out)
+        self.assertNotIn("X11 headers", out)
+        self.tool("wayland-scanner", "wayland-scanner 1.23.0")
+        _, out, _ = self.doctor(cwd=game)
+        self.assertIn("ok      Wayland headers and wayland-scanner", out)
+
+    def test_emsdk_and_the_android_sdk_are_read_from_their_variables(self):
+        self.a_machine_that_builds()
+        self.tool("emcc", "emcc (Emscripten gcc/clang-like replacement) 4.0.9")
+        sdk = self.root / "sdk"
+        (sdk / "ndk" / "28.0.13004108").mkdir(parents=True)
+        os.environ.update(EMSDK=str(self.root), ANDROID_HOME=str(sdk))
+        _, out, _ = self.doctor()
+        self.assertIn("ok      emsdk (Emscripten)", out)
+        self.assertIn(f"ok      Android SDK and NDK  ({sdk}, NDK 28.0.13004108)", out)
+
+    def test_a_jdk_older_than_17_is_not_enough(self):
+        self.a_machine_that_builds()
+        self.tool("java", 'openjdk version "11.0.24" 2024-07-16')
+        _, out, _ = self.doctor()
+        self.assertIn("--      JDK 17+", out)
+        self.assertIn("older than 17", out)
+        self.tool("java", 'openjdk version "17.0.13" 2024-10-15')
+        _, out, _ = self.doctor()
+        self.assertIn('ok      JDK 17+  (openjdk version "17.0.13" 2024-10-15', out)
+
+    def test_windows_gets_winget_and_takes_cl(self):
+        self.tool("git", "git version 2.47.0.windows.1")
+        self.tool("cl", "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35207 for x64", code=2)
+        with unittest.mock.patch.object(rmp, "system_name", lambda: "Windows"):
+            code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.FAILED, out)
+        self.assertIn("ok      a C++ compiler  (Microsoft (R) C/C++ Optimizing Compiler", out)
+        self.assertIn("get it: winget install -e --id Kitware.CMake", out)
+        self.assertIn("get it: winget install -e --id Ninja-build.Ninja", out)
+        self.assertNotIn("X11", out)
+
+    def test_colours_only_on_a_terminal_that_wants_them(self):
+        self.a_machine_that_builds()
+        _, out, _ = self.doctor()
+        self.assertNotIn("\033[", out)
+        os.environ.pop("NO_COLOR")
+        with unittest.mock.patch.object(rmp, "colours_on", lambda stream: True):
+            _, out, _ = self.doctor()
+        self.assertIn("\033[32mok\033[0m", out)
+        self.assertIn("\033[33m--\033[0m", out)
+        tty = unittest.mock.Mock(isatty=lambda: True)
+        os.environ["NO_COLOR"] = "1"
+        self.assertFalse(rmp.colours_on(tty))
+        os.environ.pop("NO_COLOR")
+        self.assertFalse(rmp.colours_on(unittest.mock.Mock(isatty=lambda: False)))
+
+    def test_cmakes_floor_is_cmakelists(self):
+        floor = re.search(r"^cmake_minimum_required\(VERSION (\d+)\.(\d+)\)",
+                          (REPO / "CMakeLists.txt").read_text(), re.M)
+        self.assertEqual(tuple(int(n) for n in floor.groups()), rmp.CMAKE_FLOOR)
+
+    def test_its_package_names_are_install_shs(self):
+        """install.sh prints the same command before rmp exists; the two
+        tables are one table written twice, and this reads both."""
+        text = (REPO / "tools" / "install.sh").read_text().replace("\\\n", " ")
+        rows = re.findall(r"^\s+([a-z_-]+:[a-z-]+(?: \| [a-z_-]+:[a-z-]+)*)\) say (.+?) ;;$",
+                          text, re.M)
+        compared = 0
+        for label, names in rows:
+            names = " ".join(names.split())
+            for pair in label.split(" | "):
+                manager, need = pair.split(":")
+                if need.startswith("python"):
+                    continue
+                with self.subTest(manager=manager, need=need):
+                    self.assertEqual(rmp.PACKAGES.get(need, {}).get(manager, need), names)
+                    compared += 1
+        for manager, command in re.findall(r"^\s+([a-z_-]+)\) say \"\$\{root\}(.+?)\" ;;$",
+                                           text, re.M):
+            with self.subTest(manager=manager):
+                self.assertEqual(rmp.INSTALLERS[manager], command)
+        brew = re.search(r'^\s+brew\) say "(.+?)" ;;$', text, re.M).group(1)
+        self.assertEqual(rmp.INSTALLERS["brew"], brew)
+        # Every pair install.sh names but its Python ones (14 today).
+        self.assertGreaterEqual(compared, 14)
+
+    def test_its_winget_ids_are_install_ps1s(self):
+        text = (REPO / "tools" / "install.ps1").read_text()
+        ids = set(re.findall(r"winget install --id ([\w.-]+) -e", text))
+        for need in ("git", "cmake", "ninja", "cxx"):
+            with self.subTest(need=need):
+                self.assertIn(rmp.PACKAGES[need]["winget"], ids)
+
+
 class WindowsFromLinuxTest(unittest.TestCase):
     """`rmp build windows [clang-cl]`, `rmp run windows`: the preset each
     toolchain builds with, Microsoft's files fetched only once their licence
@@ -6566,7 +6750,7 @@ class ConsoleInCiTest(unittest.TestCase):
         # ldd container has --network none too.
         flags = {
             "the build image": '"${{ inputs.build_image }}"',
-            "the card": "--device /dev/dri",
+            "the vkms card, and no other": '--device "$VKMS_CARD:/dev/dri/card0"',
             "no network": "--network none",
             "a console's session": "-e XDG_SESSION_TYPE=tty",
             "ten frames": "-e RAY_TEST_MAX_FRAMES=10",
@@ -6620,7 +6804,8 @@ class ConsoleInCiTest(unittest.TestCase):
                        run.replace("build/debug-drm/$NAME", "build/debug/$NAME"),
                        run.replace("there is no /dev/input/event*", "no input"),
                        run.replace(rmp.CARD_TAKEN, "a card"),
-                       run.replace("--device /dev/dri", ""),
+                       run.replace('--device "$VKMS_CARD:/dev/dri/card0"', ""),
+                       run.replace('--device "$VKMS_CARD:/dev/dri/card0"', "--device /dev/dri"),
                        run.replace(command, command.replace("--network none ", "")),
                        run.replace('if [ "$MODE" = framework ]; then', "if true; then"),
                        run.replace("=== PLATFORM:", "=== SANITIZERS: address, undefined ===\n"
@@ -6669,8 +6854,10 @@ class ConsoleInCiTest(unittest.TestCase):
         (stubs / "python3").symlink_to(sys.executable)
         script = run.replace("${{ inputs.project_name }}", "demo") \
             .replace("${{ inputs.build_image }}", "image")
+        # VKMS_CARD is the job's: the step before writes it to $GITHUB_ENV.
         return subprocess.run(["bash", "-c", script], cwd=project, capture_output=True, text=True,
-                              env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}"),
+                              env=dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}",
+                                       VKMS_CARD="/dev/dri/card1"),
                               timeout=60)
 
     def test_a_game_passes_and_the_framework_is_held_to_its_sanitizers(self):
