@@ -26,7 +26,7 @@ run_alpine_digest         sha256:687d44b094789a5229128e1beca9527ee58eadec789ceff
 # UPX), riscv64 only. Published by rmp-image's run 43703362366.
 # Pinned here and in ci.yml's config job; versions_check.sh fails if they
 # disagree.
-build_riscv64_digest      sha256:c3946112f78f4ac57f5793e38881a5f033aa5ad615e5be9deae9adc353ee620f
+build_riscv64_digest      sha256:274040a40eaa7053872150bfda229181c0831b9e194f526d2aff507ee4e69804
 android_platform          android-36
 android_build_tools       36.0.0
 android_ndk               28.2.13676358

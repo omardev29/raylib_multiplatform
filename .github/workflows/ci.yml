@@ -129,7 +129,7 @@ jobs:
           # The riscv64 build image (rmp-image's riscv64/), which only
           # the native riscv64 job runs. Bumped like the one above, from the run summary
           # of that repository's riscv64-image.yaml.
-          PINNED_RISCV64_IMAGE: 'ghcr.io/omardev29/rmp-image-build-riscv64@sha256:c3946112f78f4ac57f5793e38881a5f033aa5ad615e5be9deae9adc353ee620f'
+          PINNED_RISCV64_IMAGE: 'ghcr.io/omardev29/rmp-image-build-riscv64@sha256:274040a40eaa7053872150bfda229181c0831b9e194f526d2aff507ee4e69804'
           # Through the environment and never interpolated into the script: this
           # one is a free-text box on a web page, and `${{ }}` inside a `run:`
           # is string substitution before bash ever sees it.
