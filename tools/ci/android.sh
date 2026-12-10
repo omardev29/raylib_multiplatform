@@ -136,6 +136,7 @@ gradle() {
 
 build() {
   local apk list mode bundle signer expect apksigner aab
+  mkdir -p "$CI_DIR"   # jarsigner's and keytool's answers are read from files there
   ci_stage "Build image manifest"
   cat /etc/rmp-image-build.json 2> /dev/null || echo "(not in the build image: no /etc/rmp-image-build.json)"
 

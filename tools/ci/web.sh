@@ -64,6 +64,7 @@ build() {
   ci_stage "rmp package web makes the same zip"
   ./rmp package web
   rm -rf "$CI_DIR/web-ci" "$CI_DIR/web-rmp"
+  mkdir -p "$CI_DIR"   # unzip -d makes the last folder, not the ones above it
   unzip -q web-build.zip -d "$CI_DIR/web-ci"
   unzip -q "build/package/$name-web.zip" -d "$CI_DIR/web-rmp"
   diff -r "$CI_DIR/web-ci" "$CI_DIR/web-rmp" \

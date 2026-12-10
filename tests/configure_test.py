@@ -15725,6 +15725,46 @@ class GitlabPipelineTest(unittest.TestCase):
         self.assertEqual(rmp_tool_include(".gitlab-ci.yml"), "include")
 
 
+class WebJobTest(unittest.TestCase):
+    """`rmp ci web build`, run all the way in a fresh checkout with the build
+    and `rmp package web` as stand-ins: what reaches GitHub's runner is a
+    clone with no build/ at all, and the first push of the script failed
+    there on a folder it had only ever found already made."""
+
+    STUBS = {
+        "python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+        "cmake": 'if [ "$1" = "--build" ]; then mkdir -p build/web; '
+                 'for e in html js wasm data; do echo "$e" > "build/web/demo.$e"; done; fi',
+        "./rmp": 'mkdir -p build/package; cd build/web && '
+                 'zip -q -r ../package/demo-web.zip demo.html demo.js demo.wasm demo.data $EXTRA',
+    }
+
+    def run_build(self, env=None):
+        for tool in ("zip", "unzip", "diff"):
+            if shutil.which(tool) is None:
+                self.skipTest(f"no {tool} here")
+        box = CiSandbox(self.STUBS)
+        try:
+            self.assertFalse((box.root / "build").exists())
+            code, out = box.run("tools/ci/web.sh", "build", env=env)
+            return code, out, box.calls()
+        finally:
+            box.close()
+
+    def test_a_fresh_checkout_builds_zips_and_checks(self):
+        code, out, calls = self.run_build()
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS: rmp package web makes the zip CI ships", out)
+        self.assertIn("./rmp package web", calls)
+        self.assertIn("python3 tools/size_check.py web build/web/demo.wasm", calls)
+        self.assertIn("python3 tools/toml_check.py web build/web/demo.wasm", calls)
+
+    def test_a_package_that_differs_fails(self):
+        code, out, _ = self.run_build(env={"EXTRA": "../../tools/ci/lib.sh"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("rmp package web differs from the zip CI ships", out)
+
+
 def rmp_tool_include(path: str) -> str:
     spec = importlib.util.spec_from_file_location("rmp_for_gitlab", REPO / "tools" / "rmp.py")
     module = importlib.util.module_from_spec(spec)
