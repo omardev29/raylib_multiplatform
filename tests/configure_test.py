@@ -2072,11 +2072,12 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
                 block = job_block(wf, job)
                 text = job_code(wf, job)
                 # A job ships when its block zips an archive, or when it hands
-                # the script that does its target: release, board or finish.
+                # the script that does its target: release, board, finish, or
+                # the web's and Android's build.
                 ships = re.search(r"zip -q?r [^\n]*-build\.zip|-DestinationPath \S*-build\.zip|"
                                   r"bundleRelease", block) or \
-                    re.search(r"rmp ci linux release |tools/ci/linux\.sh board |rmp ci bsd finish ",
-                              block)
+                    re.search(r"rmp ci linux release |tools/ci/linux\.sh board |rmp ci bsd finish |"
+                              r"rmp ci web build|rmp ci android build", block)
                 if ships:
                     found.add((wf.name, job))
                     with self.subTest(workflow=wf.name, job=job):
@@ -3219,7 +3220,9 @@ class AndroidReleaseCheckTest(unittest.TestCase):
         self.assertEqual(got.returncode, 1, got.stdout)
 
     def test_it_runs_after_the_release_build(self):
-        text = (REPO / ".github" / "workflows" / "_android.yml").read_text()
+        text = (REPO / "tools" / "ci" / "android.sh").read_text()
+        self.assertIn("./rmp ci android build",
+                      (REPO / ".github" / "workflows" / "_android.yml").read_text())
         build = text.index("./gradlew bundleRelease")
         check = text.index("tools/android_release_check.py raymob/app/.cxx")
         self.assertGreater(check, build)
@@ -9455,7 +9458,7 @@ class LicenceGuardTest(unittest.TestCase):
             with self.subTest(present=r["name"]):
                 self.assertIn(f"  {r['name']} --", text)
         self.assertIn("rmp -- MIT", text)
-        web = (REPO / ".github" / "workflows" / "_web.yml").read_text()
+        web = (REPO / "tools" / "ci" / "web.sh").read_text()
         self.assertIn("cmake/generated/web/LICENSES.txt", web)
         self.assertNotIn("cp cmake/generated/LICENSES.txt build/web/", web)
 
@@ -11598,7 +11601,7 @@ class LintJobTest(unittest.TestCase):
         so CI is where it has to run every time: in the deep job since phase
         16, where it moved from this one (it was 70 s of the lint job's 636)."""
         workflow = REPO / ".github" / "workflows" / "ci.yml"
-        self.assertIn("bash tools/sanitize_check.sh", job_block(workflow, "deep"))
+        self.assertIn("bash tools/sanitize_check.sh", job_code(workflow, "deep"))
         self.assertNotIn("bash tools/sanitize_check.sh", job_code(workflow, "lint"))
         self.assertIn('Stage("sanitize"', (REPO / "tools" / "rmp.py").read_text())
 
@@ -11804,10 +11807,14 @@ class CiRequiresSanitizersTest(unittest.TestCase):
                 self.assertIn("local -x RMP_REQUIRE_SANITIZERS=1", stage_block(lint, name))
 
     def test_the_examples_job_requires_them_and_boots_on_x11(self):
-        examples = job_block(self.CI, "examples")
-        head = examples[:examples.index("    steps:")]
-        self.assertIn('RMP_REQUIRE_SANITIZERS: "1"', head)
-        smoke = step_block(examples, "Smoke on X11 and Mesa (xvfb)")
+        """Its script, tools/ci/examples.sh, sets the requirement for the
+        whole job, before any stage builds."""
+        examples = job_code(self.CI, "examples")
+        script = (REPO / "tools" / "ci" / "examples.sh").read_text()
+        self.assertIn("./rmp ci examples", job_block(self.CI, "examples"))
+        self.assertLess(script.index("export RMP_REQUIRE_SANITIZERS=1\n"),
+                        script.index("examples_configure() {"))
+        smoke = stage_block(examples, "Smoke on X11 and Mesa (xvfb)")
         self.assertIn("xvfb-run -a ./rmp test smoke", smoke)
 
     def test_the_e2e_job_requires_them_and_keeps_its_pictures(self):
@@ -11815,10 +11822,13 @@ class CiRequiresSanitizersTest(unittest.TestCase):
         same sanitized Debug build, and the expected/actual/diff of a shot
         that differed uploaded whatever the outcome."""
         e2e = job_block(self.CI, "e2e")
-        head = e2e[:e2e.index("    steps:")]
-        self.assertIn('RMP_REQUIRE_SANITIZERS: "1"', head)
-        self.assertIn("run: bash tools/examples_build.sh e2e\n",
-                      step_block(e2e, "Play every e2e script (software renderer)"))
+        script = (REPO / "tools" / "ci" / "e2e.sh").read_text()
+        self.assertIn("./rmp ci e2e", e2e)
+        self.assertLess(script.index("export RMP_REQUIRE_SANITIZERS=1\n"),
+                        script.index("e2e_configure() {"))
+        self.assertIn("  bash tools/examples_build.sh e2e\n",
+                      stage_block(job_code(self.CI, "e2e"),
+                                  "Play every e2e script (software renderer)"))
         pictures = step_block(e2e, "E2e pictures")
         self.assertIn("if: always()", pictures)
         self.assertIn("path: build/examples-check/e2e/", pictures)
@@ -14540,13 +14550,13 @@ class LintWiringTest(unittest.TestCase):
     def test_both_call_the_script(self):
         rmp = (REPO / "tools" / "rmp.py").read_text()
         ci = REPO / ".github" / "workflows" / "ci.yml"
-        tidy = job_block(ci, "tidy")
+        tidy = job_code(ci, "tidy")
         self.assertIn('"tools/lint.sh"', rmp)
-        self.assertIn("run: bash tools/lint.sh\n", tidy)
+        self.assertIn("  bash tools/lint.sh\n", stage_block(tidy, "clang-tidy"))
         # Nobody calls clang-tidy around it any more: one list of files.
         for job in ("tidy", "lint"):
             with self.subTest(job=job):
-                self.assertNotIn("clang-tidy -p", job_block(ci, job))
+                self.assertNotIn("clang-tidy -p", job_code(ci, job))
         self.assertNotIn('"clang-tidy"', rmp)
 
     def test_clang_tidy_runs_once_on_a_push_in_a_job_of_its_own(self):
@@ -14556,9 +14566,9 @@ class LintWiringTest(unittest.TestCase):
         as the step was -- a game has no .clang-tidy -- and the release waits
         for it (CiModeTest)."""
         yaml = require_yaml(self)
-        jobs = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
-        runs = [name for name, job in jobs.items() for step in job.get("steps", [])
-                if "tools/lint.sh" in str(step.get("run", ""))]
+        ci = REPO / ".github" / "workflows" / "ci.yml"
+        jobs = yaml.safe_load(ci.read_text())["jobs"]
+        runs = [name for name in jobs if "bash tools/lint.sh" in job_code(ci, name)]
         self.assertEqual(runs, ["tidy"])
         tidy = jobs["tidy"]
         self.assertEqual(tidy["if"], "needs.config.outputs.framework == 'true'")
@@ -15536,22 +15546,104 @@ class GitlabPipelineTest(unittest.TestCase):
         self.assertEqual(framework["rmp_new"]["script"][-1], "./rmp ci rmp_new")
         self.assertNotIn("rmp_new", game)
 
+    def test_the_frameworks_jobs_are_githubs_with_what_github_uploads(self):
+        """Every job of ci.yml that is the framework's alone and runs a
+        script of tools/ci/ is a job of the framework's GitLab pipeline: the
+        same `rmp ci` line, started with the checks, keeping every path
+        GitHub's job uploads. A game has none of them."""
+        workflow = require_yaml(self).safe_load(CI_YML.read_text())["jobs"]
+        framework, game = self.pipeline(), self.pipeline(framework=False)
+        githubs = {}
+        for name, job in workflow.items():
+            if "framework == 'true'" not in str(job.get("if", "")):
+                continue
+            runs = [str(s.get("run", "")).strip() for s in job.get("steps", [])]
+            if f"./rmp ci {name}" in runs:
+                uploads = [line.strip() for s in job["steps"]
+                           if "upload-artifact" in str(s.get("uses", ""))
+                           for line in str(s["with"]["path"]).splitlines() if line.strip()]
+                githubs[name] = uploads
+        # rmp_new is a check of its own (the test above); the rest are these.
+        githubs.pop("rmp_new")
+        self.assertEqual(sorted(githubs), sorted(cfgmod.GITLAB_FRAMEWORK_JOBS))
+        for name, uploads in githubs.items():
+            with self.subTest(job=name):
+                job = framework[name]
+                self.assertEqual(job["script"][-1], f"./rmp ci {name}")
+                self.assertEqual(job["needs"], [])
+                self.assertEqual(job["stage"], "check")
+                kept = job.get("artifacts", {}).get("paths", [])
+                self.assertEqual([u for u in uploads if u not in kept], [],
+                                 "GitHub uploads it and GitLab does not keep it")
+                if kept:
+                    self.assertEqual(job["artifacts"]["when"], "always")
+                self.assertNotIn(name, game)
+
+    def test_web_and_android_are_the_scripts_github_runs(self):
+        """A family that moved into tools/ci/ is GitLab's job too: the line
+        GitHub's workflow runs, and every path GitHub uploads kept."""
+        yaml = require_yaml(self)
+        jobs = self.pipeline()
+        for family, workflow, job in (("web", "_web.yml", "build"),
+                                      ("android", "_android.yml", "build")):
+            with self.subTest(family=family):
+                steps = yaml.safe_load((REPO / ".github" / "workflows" / workflow)
+                                       .read_text())["jobs"][job]["steps"]
+                line = f"./rmp ci {family} build"
+                self.assertIn(line, [str(s.get("run", "")).strip() for s in steps])
+                self.assertEqual(jobs[family]["script"][-1], line)
+                self.assertEqual(jobs[family]["needs"], [])
+                kept = jobs[family]["artifacts"]["paths"]
+                for s in steps:
+                    if "upload-artifact" not in str(s.get("uses", "")):
+                        continue
+                    for path in str(s["with"]["path"]).split():
+                        # A glob GitHub uploads is the folder GitLab keeps.
+                        folder = path.rsplit("/", 1)[0] + "/" if "*" in path else path
+                        if family == "web" and path.startswith("build/") and path not in kept:
+                            # The warnings of trees a web build never makes.
+                            continue
+                        self.assertIn(folder, kept)
+                self.assertNotIn(family, self.pipeline(["linux-x64-glibc"]))
+        self.assertEqual(jobs["android"]["after_script"][-1], "./rmp ci android guard")
+
+    def test_windows_x64_is_built_with_mingw_and_started_under_wine(self):
+        jobs = self.pipeline()
+        name = base_config()["project"]["name"]
+        job = jobs["windows-x64-mingw"]
+        self.assertEqual(job["script"], ["./rmp ci windows mingw"])
+        self.assertIn(f"build/package/{name}-windows-x64.zip", job["artifacts"]["paths"])
+        self.assertEqual(job["artifacts"]["when"], "always")
+        script = (REPO / "tools" / "ci" / "windows.sh").read_text()
+        for must in ("./rmp package windows", "tools/binary_check.py windows",
+                     "tools/toml_check.py windows-x64", "tools/build_noise.py check",
+                     'ci_boot_check "$out"', "xvfb-run -a"):
+            self.assertIn(must, script)
+        # What a release ships for Windows is GitHub's, and said.
+        said = "\n".join(jobs["not-on-gitlab-yet"]["script"])
+        self.assertIn("windows: windows-x64 built with MinGW-w64", said)
+        self.assertNotIn("windows-x64-mingw",
+                         self.pipeline([t for t in cfgmod.expand_targets(["all"], [])
+                                        if t != "windows-x64"]))
+
     def test_what_gitlab_does_not_run_is_said(self):
         jobs = self.pipeline()
         said = "\n".join(jobs["not-on-gitlab-yet"]["script"])
-        for family in ("windows", "apple", "web", "android", "bsd"):
+        for family in ("windows", "apple", "web", "bsd"):
             self.assertIn(f"{family}: ", said)
+        # The web is a job, and what it does not do there is said; Android
+        # is all there.
+        self.assertIn("not booted", said)
+        self.assertNotIn("android: ", said)
         for target in cfgmod.GITLAB_LINUX_NOT_RUN:
             self.assertIn(f"{target}: ", said)
-        for job in cfgmod.GITLAB_FRAMEWORK_NOT_YET:
-            self.assertIn(job, said)
-        # A game with one target GitLab runs whole has nothing to say; the
-        # framework, its own jobs still GitHub's.
-        self.assertNotIn("not-on-gitlab-yet", self.pipeline(["linux-x64-glibc"],
-                                                            framework=False))
-        only_x64 = self.pipeline(["linux-x64-glibc"])["not-on-gitlab-yet"]["script"]
-        self.assertEqual(len(only_x64), 1)
-        self.assertIn("the framework's tidy", shlex.split(only_x64[0])[1])
+        # One target GitLab runs whole has nothing to say, in a game or in
+        # the framework, whose own jobs all run there.
+        for framework in (False, True):
+            self.assertNotIn("not-on-gitlab-yet", self.pipeline(["linux-x64-glibc"],
+                                                                framework=framework))
+        only_arm = self.pipeline(["linux-x64-glibc", "linux-riscv64-glibc"])
+        self.assertEqual(len(only_arm["not-on-gitlab-yet"]["script"]), 1)
         # Each line is one echo of one quoted string: no shell in it.
         for line in jobs["not-on-gitlab-yet"]["script"]:
             self.assertEqual(shlex.split(line)[0], "echo")
@@ -16041,8 +16133,13 @@ class AndroidBuildsOfflineTest(unittest.TestCase):
         self.assertIn("_android.yml", out)
         return out
 
+    ANDROID_SH = REPO / "tools" / "ci" / "android.sh"
+
     def test_every_gradlew_runs_with_the_flag_the_gradle_step_decides(self):
+        """In a workflow, with the gradle step's output; in tools/ci/android.sh,
+        with $OFFLINE, after the `gradle` stage that sets it."""
         found = 0
+        gradlew = re.compile(r"(?:^|[\s;&|(])(?:\./)?gradlew(?:\.bat)?\s+[A-Za-z:]")
         for name, data in self.workflows().items():
             for job_name, job in (data.get("jobs") or {}).items():
                 ids = []
@@ -16051,8 +16148,7 @@ class AndroidBuildsOfflineTest(unittest.TestCase):
                         # A command that runs it: `./gradlew task`, not a path
                         # that names the file (`git ls-files raymob/gradlew`).
                         code = line.split("#", 1)[0]
-                        if not re.search(r"(?:^|[\s;&|(])(?:\./)?gradlew(?:\.bat)?\s+[A-Za-z:]",
-                                         code):
+                        if not gradlew.search(code):
                             continue
                         found += 1
                         with self.subTest(workflow=name, job=job_name, line=line.strip()):
@@ -16060,6 +16156,18 @@ class AndroidBuildsOfflineTest(unittest.TestCase):
                             self.assertIn("gradle", ids, "the gradle step has to run before it")
                     if step.get("id"):
                         ids.append(step["id"])
+        script = self.ANDROID_SH.read_text()
+        build = script[script.index("\nbuild() {"):]
+        build = build[:build.index("\n}\n")]
+        for line in build.splitlines():
+            code = line.split("#", 1)[0]
+            if not gradlew.search(code):
+                continue
+            found += 1
+            with self.subTest(script="android.sh", line=line.strip()):
+                self.assertIn("$OFFLINE", code)
+                self.assertLess(build.index("\n  gradle\n"), build.index(line),
+                                "the gradle stage has to run before it")
         self.assertGreaterEqual(found, 2, "the scan found no gradlew at all")
 
     def test_nothing_caches_gradle(self):
@@ -16091,19 +16199,20 @@ class AndroidBuildsOfflineTest(unittest.TestCase):
             text = (REPO / ".github" / "workflows" / name).read_text()
             with self.subTest(workflow=name, where="run"):
                 self.assertNotRegex(text, r"GRADLE_USER_HOME=|--gradle-user-home|gradlew[^\n]* -g ")
+        with self.subTest(script="android.sh"):
+            self.assertNotRegex(self.ANDROID_SH.read_text(),
+                                r"GRADLE_USER_HOME=|--gradle-user-home|gradlew[^\n]* -g ")
 
     # ---- the "gradle" step, run --------------------------------------------
 
     def run_gradle_step(self, offline="true", home=None, properties=None, layout=None):
-        """Runs the step's script in a scratch project. `layout` builds the
-        Gradle home under `home`; returns (exit code, output, GITHUB_OUTPUT)."""
-        import subprocess
-        yaml = require_yaml(self)
-        job = yaml.safe_load((REPO / ".github" / "workflows" / "_android.yml").read_text())
-        steps = [s for s in job["jobs"]["build"]["steps"] if s.get("id") == "gradle"]
-        self.assertEqual(len(steps), 1)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        """Runs `rmp ci android gradle` -- the stage `build` starts with -- in
+        a CiSandbox holding a scratch raymob/, as GitHub runs it. `layout`
+        builds the Gradle home under `home`; returns (exit code, output,
+        GITHUB_OUTPUT)."""
+        box = CiSandbox({"python3": f'exec "{sys.executable}" "$@"'})
+        try:
+            root = box.root
             (root / "raymob" / "gradle" / "wrapper").mkdir(parents=True)
             if offline is not None:
                 (root / "raymob" / "generated.properties").write_text(
@@ -16118,13 +16227,12 @@ class AndroidBuildsOfflineTest(unittest.TestCase):
                 layout(gradle_home)
             out = root / "github_output"
             out.write_text("")
-            env = {k: v for k, v in os.environ.items() if k != "GRADLE_USER_HOME"}
-            env["GITHUB_OUTPUT"] = str(out)
-            if home != "unset":
-                env["GRADLE_USER_HOME"] = str(gradle_home)
-            got = subprocess.run(["bash", "-c", steps[0]["run"]], cwd=root, env=env,
-                                 capture_output=True, text=True)
-            return got.returncode, got.stdout + got.stderr, out.read_text()
+            env = {"GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": str(out)}
+            env["GRADLE_USER_HOME"] = str(gradle_home) if home != "unset" else ""
+            code, said = box.run("tools/ci/android.sh", "gradle", env=env)
+            return code, said, out.read_text()
+        finally:
+            box.close()
 
     def install(self, folder=None, marker=True, homes=1, jars=1):
         def lay(root: Path):

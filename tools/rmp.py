@@ -104,6 +104,7 @@ BUILD_DIRS = {
     "findings": "tools/finding.py: what a deep run found, before it is an issue",
     "warnings": "tools/upx_pack.sh: a target it left unpacked, for CI's warnings zip",
     "ci": "rmp ci: what a CI job leaves for the next -- its outputs and its summary",
+    "rmp-docs": "rmp ci docs: rmp-docs' main, cloned when no checkout of it was given",
 }
 
 # What `rmp clean` deletes: every build, and everything generated from the
@@ -1540,7 +1541,7 @@ def ci_jobs(root: Path) -> list[str]:
         if folder.is_dir() else []
 
 
-CI_NOT_JOBS = ("lib", "bsd_vm")
+CI_NOT_JOBS = ("lib", "stages", "bsd_vm")
 
 
 def cmd_ci(ctx, args):
@@ -2308,6 +2309,13 @@ GITLINKS = ("thirdparty/raylib-ios",)
 
 FRAMEWORK_ONLY = {
     "tools/ci/rmp_new.sh": "CI's rmp_new job: what the framework's rmp new makes, checked; a game has no rmp new",
+    "tools/ci/tidy.sh": "CI's tidy job: clang-tidy over the framework's sources, held to its "
+                        "lint debt; a game gets .clang-format, not .clang-tidy",
+    "tools/ci/examples.sh": "CI's examples job: the framework's examples, built and booted",
+    "tools/ci/e2e.sh": "CI's e2e job: the framework's examples played from tests/e2e/",
+    "tools/ci/coverage.sh": "CI's coverage job: src/rmp against the framework's floors",
+    "tools/ci/deep.sh": "CI's deep job: the framework's test campaign",
+    "tools/ci/docs.sh": "CI's docs job: rmp-docs against the framework's commit",
     "README.md": "a game gets its own, written by rmp new",
     "TECHNICAL.md": "the framework's notes for whoever maintains it",
     "CLAUDE.md": "the framework's instructions for an agent working on it",

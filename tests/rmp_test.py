@@ -2942,11 +2942,11 @@ def script_stages(text: str) -> list[tuple[str, str, str]] | None:
         raise AssertionError("a STAGES entry that is not \"all NAME\" or \"framework NAME\"")
     out = []
     for scope, name in entries:
-        found = re.findall(rf"(?ms)^[a-z]+_{name}\(\) \{{\n(.*?)^\}}$", text)
+        found = re.findall(rf"(?ms)^[a-z0-9]+_{name}\(\) \{{\n(.*?)^\}}$", text)
         if len(found) != 1:
             raise AssertionError(f"STAGES names {name}, and {len(found)} functions run it")
         out.append((scope, name, found[0]))
-    defined = set(re.findall(r"(?m)^([a-z]+)_(\w+)\(\) \{$", text))
+    defined = set(re.findall(r"(?m)^([a-z0-9]+)_(\w+)\(\) \{$", text))
     prefixes = {p for p, n in defined if n in {name for _, name in entries}}
     stray = sorted(n for p, n in defined if p in prefixes and n not in {e[1] for e in entries})
     if stray:
@@ -2959,7 +2959,7 @@ def game_view(text: str) -> str:
     stages STAGES gives the framework alone."""
     for scope, name, body in script_stages(text) or []:
         if scope == "framework":
-            text = re.sub(rf"(?ms)^[a-z]+_{name}\(\) \{{\n.*?^\}}$\n?", "", text, count=1)
+            text = re.sub(rf"(?ms)^[a-z0-9]+_{name}\(\) \{{\n.*?^\}}$\n?", "", text, count=1)
     return text
 
 
@@ -3155,21 +3155,26 @@ class StagesAgreeWithLintTest(unittest.TestCase):
         the coverage job, the report's tests moved to the lint job (somewhere
         in ci.yml, and not in the job the map says), the job deleted, and the
         same for a stage of the lint job."""
-        def without(job, needle):
-            jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
-            jobs[job]["steps"] = [st for st in jobs[job]["steps"]
-                                  if needle not in str(st.get("run", ""))]
-            return jobs
+        # A job's steps are its script's now (tools/ci/<job>.sh): a step
+        # taken out is a line taken out there.
+        def without(job, *needles):
+            rel = f"tools/ci/{job}.sh"
+            text = (REPO / rel).read_text()
+            kept = [line for line in text.splitlines(keepends=True)
+                    if not any(n in line for n in needles)]
+            self.assertLess(len(kept), len(text.splitlines()), f"{rel} has no {needles}")
+            return {rel: "".join(kept)}
 
-        jobs = without("coverage", "tools/coverage_check.sh")
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
+        self.assertEqual(self.gaps(jobs, rmp.STAGES,
+                                   scripts=without("coverage", "tools/coverage_check.sh")),
                          ["`rmp test coverage` runs tools/coverage_check.sh and the CI job "
                           "`coverage` does not"])
 
-        jobs = without("coverage", "coverage_report_test.py")
         jobs["lint"]["steps"].append({"run": "python3 -m unittest discover -s tests -p "
                                              "'coverage_report_test.py'"})
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        self.assertEqual(self.gaps(jobs, rmp.STAGES,
+                                   scripts=without("coverage", "coverage_report_test.py")),
                          ["`rmp test coverage` runs coverage_report_test.py and the CI job "
                           "`coverage` does not"])
 
@@ -3196,12 +3201,13 @@ class StagesAgreeWithLintTest(unittest.TestCase):
 
         # A step the map sends to a job of its own: the e2e half, gone from
         # its job, moved into the examples job's, and its job deleted.
-        jobs = without("e2e", "tools/examples_build.sh e2e")
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
+        no_e2e = without("e2e", "tools/examples_build.sh e2e")
+        self.assertEqual(self.gaps(jobs, rmp.STAGES, scripts=no_e2e),
                          ["`rmp test examples` runs tools/examples_build.sh e2e and the CI "
                           "job `e2e` does not"])
         jobs["examples"]["steps"].append({"run": "bash tools/examples_build.sh e2e"})
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        self.assertEqual(self.gaps(jobs, rmp.STAGES, scripts=no_e2e),
                          ["`rmp test examples` runs tools/examples_build.sh e2e and the CI "
                           "job `e2e` does not"])
         jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
@@ -3213,19 +3219,21 @@ class StagesAgreeWithLintTest(unittest.TestCase):
         # The examples job back to the whole script: it would play the scripts
         # as well, and it no longer runs the half the map gives it.
         jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
-        for step in jobs["examples"]["steps"]:
-            if "examples_build.sh" in str(step.get("run", "")):
-                step["run"] = "bash tools/examples_build.sh"
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        examples_sh = (REPO / "tools/ci/examples.sh").read_text()
+        self.assertEqual(examples_sh.count("bash tools/examples_build.sh boot\n"), 1)
+        self.assertEqual(self.gaps(jobs, rmp.STAGES, scripts={
+            "tools/ci/examples.sh": examples_sh.replace("bash tools/examples_build.sh boot\n",
+                                                        "bash tools/examples_build.sh\n")}),
                          ["`rmp test examples` runs tools/examples_build.sh boot and the CI "
                           "job `examples` does not"])
 
         # The deep job's: the gcc build of the unit tests, back in lint and not
         # in deep, is a gap of the deep job's -- and a job of another workflow.
-        jobs = without("deep", "tools/sanitize_check.sh")
+        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
         jobs["lint"]["steps"].append({"run": "bash tools/test_locales.sh build/test-locales\n"
                                              "bash tools/sanitize_check.sh"})
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        self.assertEqual(self.gaps(jobs, rmp.STAGES, scripts=without(
+            "deep", "tools/sanitize_check.sh", "build/test-locales")),
                          [f"`rmp test sanitize` runs {token} and the CI job `deep` does not"
                           for token in ("tools/test_locales.sh build/test-locales",
                                         "build/test-locales", "tools/sanitize_check.sh")])

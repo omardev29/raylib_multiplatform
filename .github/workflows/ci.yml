@@ -224,15 +224,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # The lint preset includes the generated rmp/config.h and cmake files.
-      - name: Generate configuration
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py
-          clang-tidy --version | head -2
-
-      - name: clang-tidy
-        run: bash tools/lint.sh
+      # Every stage is tools/ci/tidy.sh's: the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci tidy).
+      - name: rmp ci tidy
+        run: ./rmp ci tidy
 
   # examples/ is documentation with code in it, and documentation rots quietly.
   # It already has, twice: the header unification removed the `inlining` macro
@@ -269,35 +264,15 @@ jobs:
     defaults:
       run:
         shell: bash
-    # Every build in this job is a Debug build of the framework, instrumented
-    # by [dev] sanitize; one that could not be is a failure here, not a
-    # warning in a log.
-    env:
-      RMP_REQUIRE_SANITIZERS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # The examples include <rmp/app.h>, which pulls in the generated
-      # rmp/config.h.
-      - name: Generate configuration
-        run: python3 tools/configure.py
-
-      # Shape, build, boot, play: the script asserts the count of examples it
-      # found against the count it built and the count it ran, so a glob that
-      # stops matching cannot look like a folder where everything passes. Then
-      # the platformer played to the end by its bot, and rmp::input read both
-      # ways a game is written. `boot`: everything but the e2e scripts, which
-      # the e2e job builds and plays.
-      - name: Build, boot and play every example (software renderer)
-        run: bash tools/examples_build.sh boot
-
-      # The game on a real window system: GLFW over X11 on Xvfb, Mesa's
-      # llvmpipe for GL -- the libraries LeakSanitizer would report if they
-      # kept memory at exit, which is where a suppression in
-      # cmake/sanitizer_hooks.c would have to be proven. Every other boot in
-      # CI is raylib's software renderer, which links none of them.
-      - name: Smoke on X11 and Mesa (xvfb)
-        run: xvfb-run -a ./rmp test smoke
+      # Every stage is tools/ci/examples.sh's -- configure, boot, smoke --
+      # the same on GitLab and here (tools/dev_shell.sh ./rmp ci examples).
+      # Every build in it is a sanitized Debug build, and one that could not
+      # be is a failure (RMP_REQUIRE_SANITIZERS, which the script sets).
+      - name: rmp ci examples
+        run: ./rmp ci examples
 
       - name: Screenshots
         if: always()
@@ -336,20 +311,14 @@ jobs:
     defaults:
       run:
         shell: bash
-    # Debug builds of the framework, like the examples job's, instrumented by
-    # [dev] sanitize; one that could not be is a failure here.
-    env:
-      RMP_REQUIRE_SANITIZERS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Generate configuration
-        run: python3 tools/configure.py
-
-      # The script asserts as many scripts as e2e targets as runs, so a script
-      # that stopped being played cannot look like one that passed.
-      - name: Play every e2e script (software renderer)
-        run: bash tools/examples_build.sh e2e
+      # Every stage is tools/ci/e2e.sh's, the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci e2e): the e2e targets built, sanitized,
+      # and every script played and compared.
+      - name: rmp ci e2e
+        run: ./rmp ci e2e
 
       # What tests/e2e/ left behind: for every shot that differed from its
       # golden, the expected picture, the actual one and the difference. A
@@ -425,24 +394,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # The report's every FAIL, on fixtures: below a floor, over it, a file
-      # missing, a marker without a reason or without its pair, a new uncalled
-      # function and a listed one that is called now. The image has clang and
-      # llvm-cxxfilt, so a test that needs them may not skip here.
-      - name: The coverage report fails what it is for
-        env:
-          RMP_REQUIRE_CLANG: "1"
-        run: python3 -m unittest discover -s tests -p 'coverage_report_test.py' -v
-
-      - name: Coverage of src/rmp, against its floors
-        run: bash tools/coverage_check.sh
-
-      - name: Summary
-        if: always()
-        run: |
-          if [ -f build/coverage/summary.md ]; then
-            cat build/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
-          fi
+      # Every stage is tools/ci/coverage.sh's, the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci coverage): the report's own tests, then
+      # the floors, whose summary reaches the run's page red or green.
+      - name: rmp ci coverage
+        run: ./rmp ci coverage
 
       # The annotated sources (html/index.html), the numbers, and this run's
       # list of public functions no test calls.
@@ -493,60 +449,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Generate configuration
-        run: python3 tools/configure.py
-
-      # The image has clang and hypothesis, so the resilience list reads the
-      # headers here and the profiles are checked: neither may skip.
-      - name: The campaign's own gates
-        env:
-          RMP_REQUIRE_CLANG: "1"
-          RMP_REQUIRE_HYPOTHESIS: "1"
-        run: python3 -m unittest discover -s tests -p 'campaign_test.py' -v
-
-      # The same unit tests built with AddressSanitizer and UndefinedBehavior-
-      # Sanitizer, every report fatal. A test asserts what it can see, and UB
-      # is what it cannot: the LDtk reader reached its first review with a
-      # signed overflow, float casts past INT_MAX and a read off the end of a
-      # vector, every one under a passing test. The lint job's unit tests are
-      # that, with clang; this is the second compiler, gcc, which the script pins.
-      - name: Unit and layout tests under ASan and UBSan (gcc)
-        run: |
-          set -euo pipefail
-          bash tools/test_locales.sh build/test-locales
-          export LOCPATH="$PWD/build/test-locales"
-          export RMP_REQUIRE_TEST_LOCALES=1
-          bash tools/sanitize_check.sh
-
-      # A Debug build, so sanitized like every other; RMP_REQUIRE_SANITIZERS
-      # fails a configure that could not instrument it. The build's output is
-      # kept: ninja prints a compiler's error on stdout, and with it sent to
-      # /dev/null a property file that does not compile is a red step that
-      # says nothing at all.
-      - name: Properties (RapidCheck, at its fixed seed)
-        env:
-          RMP_REQUIRE_SANITIZERS: "1"
-        run: |
-          set -euo pipefail
-          cmake --preset debug -DBUILD_TESTS=ON -DRMP_WERROR=ON > /dev/null
-          cmake --build --preset debug --target property_test
-          ./build/debug/property_test
-
-      # The image has hypothesis, so a module that skips here is a failure.
-      - name: Properties (Hypothesis, derandomized)
-        env:
-          RMP_REQUIRE_HYPOTHESIS: "1"
-        run: python3 -m unittest discover -s tests -p '*_property_test.py' -v
-
-      # libFuzzer, required: the image's clang has compiler-rt, and a replay
-      # through replay_main.cpp here would be a smaller check passing for this one.
-      - name: Every committed fuzz input, replayed
-        env:
-          RMP_REQUIRE_LIBFUZZER: "1"
-        run: |
-          set -euo pipefail
-          bash tools/fuzz.sh build
-          bash tools/fuzz.sh replay
+      # Every stage is tools/ci/deep.sh's, the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci deep): the campaign's gates, the gcc
+      # sanitized tests, RapidCheck at its seed, Hypothesis derandomized, and
+      # every committed fuzz input replayed.
+      - name: rmp ci deep
+        run: ./rmp ci deep
 
   # The documentation lives in its own repository, omardev29/rmp-docs, and
   # documents one commit of this one. Here it is checked against THIS commit:
@@ -571,31 +479,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # Public: no token of ours, and nothing written back.
+      # Public: no token of ours, and nothing written back. The script would
+      # clone it too (GitLab does); here the checkout is GitHub's own.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: omardev29/rmp-docs
           path: rmp-docs
           persist-credentials: false
 
-      # The compile tier compiles with the flags the framework's build gives
-      # an example, read from the configure-only lint preset's database.
-      - name: Configure
+      # Both checkouts belong to the runner's user and this container runs as
+      # root: git answers nothing about either until it is told they are safe.
+      - name: git trusts the checkouts
         run: |
-          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          python3 tools/configure.py
-          cmake --preset lint > /dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/rmp-docs"
 
-      - name: The docs, against this commit
-        id: docs
-        continue-on-error: ${{ github.ref_type != 'tag' }}
-        run: python3 rmp-docs/tools/build.py check --framework "$GITHUB_WORKSPACE" --tier compile
-
-      - name: Say so when they do not pass
-        if: steps.docs.outcome == 'failure'
-        run: |
-          echo "::warning title=docs::rmp-docs does not pass against this commit; a tag of it would not be released. The step above says which page and why."
+      # Every stage is tools/ci/docs.sh's, the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci docs). It fails on a tag and warns
+      # anywhere else, saying so on the run's page: the job passes.
+      - name: rmp ci docs
+        env:
+          RMP_DOCS: rmp-docs
+        run: ./rmp ci docs
 
   # The API-change gate. main changes only by pull request, and a pull
   # request that changes the API -- any change to a public header under

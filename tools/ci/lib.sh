@@ -14,6 +14,7 @@
 #                      build/ci/summary.md everywhere (GitLab keeps it as an artifact).
 #   ci_output K V      a value a later job reads: $GITHUB_OUTPUT, or the
 #                      dotenv file GitLab reads (build/ci/outputs.env).
+#   ci_is_tag          true on a tag's run, on whichever service.
 #   ci_boot_check OUT  the markers every boot of the game is held to.
 
 CI_DIR=${RMP_CI_DIR:-build/ci}
@@ -115,6 +116,13 @@ ci_output() {
     printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
   fi
   echo "  $1=$2"
+}
+
+# Whether this run is a tag's: GitHub's ref type, GitLab's tag, or
+# RMP_CI_REF_TYPE=tag where a person runs the job as a tag's run would.
+ci_is_tag() {
+  [ "${GITHUB_REF_TYPE:-}" = tag ] || [ -n "${CI_COMMIT_TAG:-}" ] \
+    || [ "${RMP_CI_REF_TYPE:-}" = tag ]
 }
 
 # The game's own name, which names its binary: [project] name.

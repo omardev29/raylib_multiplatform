@@ -36,126 +36,36 @@ jobs:
         # `set -euo pipefail` dies with "Illegal option". Be explicit.
         shell: bash
     steps:
-      - name: Build image manifest
-        run: cat /etc/rmp-image-build.json
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # rmp.toml becomes gradle.properties, the XcodeGen spec,
-      # the launcher icons and the CMake config. CMake runs this itself, but
-      # Gradle and XcodeGen never invoke CMake, so they need it spelled out.
-      - name: Generate configuration
-        # --require-icons: Android is the only platform whose icons need real
-        # resampling (five densities, a circular variant and an adaptive
-        # foreground), so a missing Pillow here is a genuine failure rather than
-        # something to warn about. This job runs inside the build image, which
-        # has it. iOS gets away with a plain copy of the 1024px source.
-        run: python3 tools/configure.py --require-icons
+      # The checkout belongs to the runner's user and this container runs as
+      # root: git answers nothing about it until it is told it is safe, and
+      # the guard below asks git what Gradle left changed.
+      - name: git trusts the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Catches the specific nasty case where Gradle asks for an SDK platform
-      # the image does not carry: AGP would silently download it at job time and
-      # the "nothing is downloaded at job time" claim would quietly be false.
-      - name: Check pinned versions agree
-        run: bash tools/versions_check.sh
-
-      # Gradle and every library the app builds with come from the build image,
-      # which carries a Gradle home warmed for this framework's wrapper, at
-      # $GRADLE_USER_HOME, and Gradle runs --offline from it: the job downloads
-      # nothing, and a library the image lacks fails the build at once, by name.
-      # --offline does not reach the WRAPPER, which would still fetch its
-      # distribution, so this asks first whether the one it wants is there --
-      # by the wrapper's own rule, read out of gradle-wrapper.jar: the folder it
-      # names after a hash of distributionUrl, the .ok marker it leaves after
-      # unpacking, and in it one Gradle with one launcher jar.
-      # [android] gradle_offline = false, for a game that adds a dependency of
-      # its own, drops --offline and says the job downloads.
+      # Every stage is tools/ci/android.sh's: the same on GitLab and here
+      # (tools/dev_shell.sh ./rmp ci android build) -- the configuration, the
+      # image's Gradle, the debug APK, the release AAB signed with the upload
+      # key or a throwaway one, its size, its manifest against rmp.toml, its
+      # flags, its signature, and the release `rmp package android` makes.
+      # Its output `signing` says which key signed it.
       #
-      # It replaces a cache step that never once hit: that saved ~/.gradle,
-      # which is /github/home in a container, and Gradle wrote to /root/.gradle.
-      - name: Gradle, from the image
-        id: gradle
-        run: |
-          set -euo pipefail
-          OFFLINE=$(sed -n 's/^gradle\.offline=//p' raymob/generated.properties)
-          case "$OFFLINE" in
-            true) ;;
-            false)
-              echo "::warning title=Gradle downloads::[android] gradle_offline = false: Gradle downloads what the build image does not carry, so this job needs the network."
-              echo "offline=" >> "$GITHUB_OUTPUT"
-              exit 0 ;;
-            *)
-              echo "FAIL: raymob/generated.properties says gradle.offline=[$OFFLINE]; tools/configure.py writes true or false there."
-              exit 1 ;;
-          esac
-          python3 - <<'PY'
-          import hashlib
-          import os
-          import re
-          import sys
-          import urllib.parse
-          from pathlib import Path
-
-          home = os.environ.get("GRADLE_USER_HOME", "")
-          if not home:
-              sys.exit("FAIL: GRADLE_USER_HOME is not set, so this build image carries no warmed "
-                       "Gradle home. Build with one that does, or set [android] gradle_offline = false.")
-          props = {}
-          for line in Path("raymob/gradle/wrapper/gradle-wrapper.properties").read_text().splitlines():
-              key, sep, value = line.partition("=")
-              if sep and not line.lstrip().startswith("#"):
-                  props[key.strip()] = re.sub(r"\\(.)", r"\1", value.strip())
-          for key in ("distributionBase", "zipStoreBase"):
-              if props.get(key) != "GRADLE_USER_HOME":
-                  sys.exit(f"FAIL: gradle-wrapper.properties has {key}={props.get(key)}; the "
-                           "image's Gradle is under GRADLE_USER_HOME, so the wrapper would not look there.")
-          # Download.safeUri and PathAssembler, in gradle-wrapper.jar: the URL
-          # without its user info, its MD5 in base 36, under the zip's name.
-          url = urllib.parse.urlsplit(props["distributionUrl"])
-          safe = url._replace(netloc=url.netloc.rpartition("@")[2]).geturl()
-          number = int(hashlib.md5(safe.encode()).hexdigest(), 16)
-          digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-          hashed = ""
-          while number:
-              number, rest = divmod(number, 36)
-              hashed = digits[rest] + hashed
-          zip_name = url.path.rpartition("/")[2]
-          folder = f"{zip_name.rpartition('.')[0]}/{hashed}"
-          dist = Path(home) / props["distributionPath"] / folder
-          marker = Path(home) / props["zipStorePath"] / folder / (zip_name + ".ok")
-          homes = sorted(p for p in dist.iterdir() if p.is_dir()) if dist.is_dir() else []
-          jars = [j for h in homes for j in (h / "lib").glob("gradle-launcher-*.jar")]
-          if not marker.is_file() or len(homes) != 1 or len(jars) != 1:
-              sys.exit(f"FAIL: the image does not carry the Gradle the wrapper asks for, {safe}.\n"
-                       f"  The wrapper looks in {dist} and wants {marker.name} there, one "
-                       f"folder in it and one lib/gradle-launcher-*.jar in that; it found "
-                       f"{'the marker' if marker.is_file() else 'no marker'}, {len(homes)} "
-                       f"folder(s) and {len(jars)} launcher jar(s), so it would download.\n"
-                       "  Bump the build image to one warmed for this wrapper, or set "
-                       "[android] gradle_offline = false.")
-          print(f"ok    {safe}\n      is in the image, at {homes[0]}")
-          PY
-          echo "offline=--offline" >> "$GITHUB_OUTPUT"
-
-      - name: Build debug APK
-        working-directory: raymob
-        run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon ${{ steps.gradle.outputs.offline }}
-
-      - name: Test (static) — APK exists, is a valid zip with manifest + native lib
-        run: |
-          set -e
-          APK=$(find raymob/app/build/outputs/apk/debug -name '*.apk' | head -1)
-          test -s "$APK" || { echo "FAIL: APK missing or empty"; exit 1; }
-          echo "ok: $APK ($(stat -c%s "$APK") bytes)"
-          # Listing captured once, then grepped from a variable. `unzip -l | grep -q`
-          # looks fine and is a trap under `shell: bash`, which GitHub runs with
-          # -o pipefail: grep -q exits at the first match, unzip dies of SIGPIPE,
-          # and pipefail turns that into a failed step on a perfectly good APK.
-          LIST=$(unzip -l "$APK")
-          grep -q "AndroidManifest.xml" <<<"$LIST" || { echo "FAIL: no AndroidManifest.xml"; exit 1; }
-          grep -q "\.so"                <<<"$LIST" || { echo "FAIL: no native .so"; exit 1; }
-          echo "PASS: APK checks"
+      # To publish for real, add these repository secrets -- and the variable
+      # ANDROID_SIGNER_CN, your upload key's CN:
+      #   ANDROID_KEYSTORE_BASE64    base64 -w0 your-upload-keystore.jks
+      #   ANDROID_KEYSTORE_PASSWORD
+      #   ANDROID_KEY_ALIAS
+      #   ANDROID_KEY_PASSWORD
+      - name: rmp ci android build
+        id: android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNER_CN: ${{ vars.ANDROID_SIGNER_CN }}
+        run: ./rmp ci android build
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -163,217 +73,27 @@ jobs:
           path: raymob/app/build/outputs/apk/debug/*.apk
           retention-days: 7
 
-      # --- Release AAB -----------------------------------------------------
-      # To publish for real, add these repository secrets:
-      #   ANDROID_KEYSTORE_BASE64    base64 -w0 your-upload-keystore.jks
-      #   ANDROID_KEYSTORE_PASSWORD
-      #   ANDROID_KEY_ALIAS
-      #   ANDROID_KEY_PASSWORD
-      - name: Prepare signing key
-        id: signing
-        working-directory: raymob
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
-            echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "Using the configured upload key."
-          else
-            # Throwaway key, generated fresh every run and never reused. Its CN
-            # is asserted below, which is what stops a CI-signed bundle passing
-            # itself off as a real one.
-            keytool -genkeypair \
-              -keystore release.keystore -storetype PKCS12 \
-              -alias ci-throwaway -keyalg RSA -keysize 2048 -validity 3650 \
-              -storepass ci-throwaway -keypass ci-throwaway \
-              -dname "CN=CI THROWAWAY NOT FOR PLAY, OU=CI, O=raylib-template, C=ZZ"
-            echo "mode=ci" >> "$GITHUB_OUTPUT"
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; signing the AAB with a throwaway CI key. It is NOT publishable to Google Play."
-          fi
-
-      - name: Build release AAB
-        working-directory: raymob
-        env:
-          # Absolute path: Gradle resolves relative file() paths against the app
-          # module dir (raymob/app), not the step working directory.
-          ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/raymob/release.keystore
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'ci-throwaway' }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'ci-throwaway' }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'ci-throwaway' }}
-        run: |
-          chmod +x ./gradlew
-          ./gradlew bundleRelease --no-daemon ${{ steps.gradle.outputs.offline }}
-
-      # Every native library in the release bundle, one per ABI, as it sits
-      # there -- what a device of that ABI installs -- each held to its
-      # android/<abi> line in tools/size_budget.txt (past 1.5% a warning, past
-      # 10% a failure). The measured lines are printed either way, so this log
-      # is all it takes to update them.
-      - name: Within its size budget
-        run: |
-          set -euo pipefail
-          BUNDLE=$(find raymob/app/build/outputs/bundle/release -name '*.aab' | head -1)
-          python3 tools/size_check.py android "$BUNDLE"
-
-      # What rmp.toml says, read back out of the bundle's manifest as Gradle
-      # wrote it (tools/toml_check.py): [android] application_id, min_sdk,
-      # gl_version, permissions and features, and [window] orientation. A
-      # setting Gradle or a library's manifest overrode still builds and
-      # installs; only this sees it.
-      - name: The bundle is what rmp.toml says
-        run: |
-          set -euo pipefail
-          BUNDLE=$(find raymob/app/build/outputs/bundle/release -name '*.aab' | head -1)
-          python3 tools/toml_check.py android "$BUNDLE"
-
-      # Gradle never passed PRODUCTION_BUILD, so raymob's CMake took its debug
-      # branch for the release variant too: every release APK and AAB was
-      # compiled at -O0 with _DEBUG. The build type decides now; this reads
-      # what the compiler was actually told, from AGP's compile database.
-      - name: The release was compiled as a release
-        run: python3 tools/android_release_check.py raymob/app/.cxx
-
-      - name: Test (static) — AAB is well-formed and correctly signed
-        run: |
-          set -euo pipefail
-          BUNDLE=$(find raymob/app/build/outputs/bundle/release -name '*.aab' | head -1)
-          test -s "$BUNDLE" || { echo "FAIL: AAB missing or empty"; exit 1; }
-          echo "ok: $BUNDLE ($(stat -c%s "$BUNDLE") bytes)"
-          # Same SIGPIPE-under-pipefail trap as the APK check above.
-          grep -q "BundleConfig.pb" <<<"$(unzip -l "$BUNDLE")" || { echo "FAIL: no BundleConfig.pb"; exit 1; }
-
-          # `unzip -l | grep META-INF/.*\.SF` only proves a signature block is
-          # present, not whose it is or whether it verifies. jarsigner checks it.
-          jarsigner -verify -strict "$BUNDLE" > /tmp/jarsigner.txt 2>&1 || true
-          cat /tmp/jarsigner.txt
-          grep -q "jar verified" /tmp/jarsigner.txt || { echo "FAIL: AAB signature does not verify"; exit 1; }
-
-          # NO PIPE, and no `|| true`. This was
-          #     SIGNER=$(keytool -printcert -jarfile "$BUNDLE" | grep -m1 "Owner:" || true)
-          # and under `bash -eo pipefail` the `grep -m1` exits early, keytool
-          # takes SIGPIPE, the pipeline returns 141, `|| true` swallows it and
-          # SIGNER ends up EMPTY. An empty string does not match "CI THROWAWAY",
-          # so the release branch below printed "signed with the configured
-          # upload key" having verified nothing whatsoever about the signer.
-          keytool -printcert -jarfile "$BUNDLE" > /tmp/cert.txt
-          SIGNER=$(grep -m1 "Owner:" /tmp/cert.txt || true)
-          echo "signer: $SIGNER"
-          if [ -z "$SIGNER" ]; then
-            echo "FAIL: keytool printed no Owner line, so there is nothing to check."
-            echo "      That is the fail-open this assertion existed to avoid."
-            head -40 /tmp/cert.txt
-            exit 1
-          fi
-
-          case "${{ steps.signing.outputs.mode }}" in
-            release)
-              # A real key must not be the throwaway one — that would mean the
-              # secret was empty and we silently shipped a CI signature.
-              if echo "$SIGNER" | grep -q "CI THROWAWAY"; then
-                echo "FAIL: mode=release but the bundle is signed with the throwaway CI key"; exit 1
-              fi
-              # "jar verified" is a PREFIX of "jar verified, with signer
-              # errors". On the throwaway key that second half is expected (it
-              # is self-signed, so the chain does not validate); on a real
-              # upload key it means something is wrong with the certificate and
-              # the upload to Play is going to be refused anyway.
-              if grep -q "with signer errors" /tmp/jarsigner.txt; then
-                echo "FAIL: mode=release and jarsigner reports signer errors:"
-                grep -A5 "with signer errors" /tmp/jarsigner.txt
-                exit 1
-              fi
-              # The POSITIVE assertion. "not the throwaway" is a test that
-              # passes for every wrong key in the world; this one names the key
-              # that is supposed to be there. Set the repository variable
-              # ANDROID_SIGNER_CN to the CN of your upload key.
-              EXPECT_CN='${{ vars.ANDROID_SIGNER_CN }}'
-              if [ -n "$EXPECT_CN" ]; then
-                if ! echo "$SIGNER" | grep -qF "CN=$EXPECT_CN"; then
-                  echo "FAIL: the bundle is signed by [$SIGNER]"
-                  echo "      but vars.ANDROID_SIGNER_CN says it should be CN=$EXPECT_CN"
-                  exit 1
-                fi
-                echo "PASS: AAB verified and signed with CN=$EXPECT_CN"
-              else
-                echo "::warning::Set the repository variable ANDROID_SIGNER_CN to your upload key's CN. Without it this step can only check that the signer is not the throwaway key, which every wrong key also passes."
-                echo "PASS: AAB verified and signed with a key that is not the CI throwaway"
-              fi ;;
-            *)
-              if ! echo "$SIGNER" | grep -q "CI THROWAWAY"; then
-                echo "FAIL: mode=ci but the signer is not the throwaway key"; exit 1
-              fi
-              # "with signer errors" is EXPECTED here and is not checked: the
-              # throwaway key is self-signed, so jarsigner has no chain to
-              # validate and says so on every single CI run.
-              echo "PASS: AAB verified (throwaway CI signature, not publishable)" ;;
-          esac
-
-      # What a developer types to make this release on their own machine:
-      # `rmp package android`, with their upload key in the same four
-      # variables. It runs Gradle again over the build above (offline, inside
-      # this image) and must leave a signed .aab and .apk in build/package/.
-      - name: rmp package android makes the signed release
-        env:
-          ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/raymob/release.keystore
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'ci-throwaway' }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'ci-throwaway' }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'ci-throwaway' }}
-        run: |
-          set -euo pipefail
-          ./rmp package android
-          # <name>-android.aab and .apk, the name being the project's.
-          AAB=$(find build/package -maxdepth 1 -name '*-android.aab' | head -1)
-          APK=$(find build/package -maxdepth 1 -name '*-android.apk' | head -1)
-          test -s "$AAB" || { echo "FAIL: rmp package android left no build/package/*-android.aab"; exit 1; }
-          test -s "$APK" || { echo "FAIL: rmp package android left no build/package/*-android.apk"; exit 1; }
-          jarsigner -verify -strict "$AAB" > /tmp/package-aab.txt 2>&1 || true
-          grep -q "jar verified" /tmp/package-aab.txt || { cat /tmp/package-aab.txt; echo "FAIL: $AAB does not verify"; exit 1; }
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)
-          test -n "$APKSIGNER" || { echo "FAIL: no apksigner under $ANDROID_HOME/build-tools"; exit 1; }
-          "$APKSIGNER" verify --print-certs "$APK"
-          echo "PASS: rmp package android: $AAB and $APK, both signed"
-
       # Two artifact names, on purpose. Only `android-release-aab` is attached to
       # the GitHub release, so a throwaway-signed bundle physically cannot end up
-      # as a release asset.
+      # as a release asset: the script renames it *-NOT-FOR-PLAY.aab.
       - name: Upload release AAB (real upload key)
-        if: steps.signing.outputs.mode == 'release'
+        if: steps.android.outputs.signing == 'release'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: android-release-aab
           path: raymob/app/build/outputs/bundle/release/*.aab
           retention-days: 7
 
-      - name: Rename CI-signed AAB
-        if: steps.signing.outputs.mode != 'release'
-        run: |
-          set -euo pipefail
-          BUNDLE=$(find raymob/app/build/outputs/bundle/release -name '*.aab' | head -1)
-          mv "$BUNDLE" "${BUNDLE%.aab}-NOT-FOR-PLAY.aab"
-          ls -la raymob/app/build/outputs/bundle/release/
-
       - name: Upload CI-signed AAB
-        if: steps.signing.outputs.mode != 'release'
+        if: steps.android.outputs.signing == 'ci'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: android-unsigned-aab
           path: raymob/app/build/outputs/bundle/release/*-NOT-FOR-PLAY.aab
           retention-days: 7
 
-      # raymob's preBuild rewrites tracked sources in place (package renames in
-      # thirdparty/raymob/*.c and app/src/main/java/**) and only puts them back
-      # in gradle.buildFinished. A cancelled, timed-out or OOM-killed build
-      # therefore leaves the working tree quietly corrupted, and the NEXT run
-      # then "restores" the wrong thing. Fail loudly instead of carrying on.
-      - name: Guard — Gradle restored the sources it rewrote
+      # Whatever happened above: a cancelled, timed-out or killed Gradle leaves
+      # the sources it rewrote changed, and this says so.
+      - name: rmp ci android guard
         if: always()
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git diff --exit-code -- \
-            thirdparty/raymob \
-            raymob/app/src/main/java \
-            raymob/app/proguard-rules.pro \
-            || { echo "FAIL: Gradle left the working tree modified (preBuild rewrite not restored)"; exit 1; }
-          echo "PASS: working tree clean"
+        run: ./rmp ci android guard
