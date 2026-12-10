@@ -66,7 +66,7 @@ jobs:
         run: ./rmp ci bsd prepare "${{ matrix.os }}" "${{ matrix.arch }}"
 
       - name: Start ${{ matrix.os }} ${{ matrix.version }} (${{ matrix.arch }}) VM
-        uses: cross-platform-actions/action@24ef01df165c76df1ed2b9f9e9212e78dc2fc963  # v1.4.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360  # v1.8.0
         with:
           operating_system: ${{ matrix.os }}
           version: ${{ matrix.version }}
