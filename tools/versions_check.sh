@@ -68,7 +68,7 @@ check() {
 # `compileSdk 36` and `compileSdk = 36`, quoted or not.
 gradle_val() {
     sed -nE "s/^[[:space:]]*$2[[:space:]]*=?[[:space:]]*'?\"?([^'\"[:space:]]+)'?\"?.*/\1/p" "$1" \
-        | head -1
+        | sed -n 1p
 }
 
 echo "== Android (raymob/) =="
@@ -82,7 +82,7 @@ check "targetSdk"         android_target_sdk   "$(gradle_val $APP targetSdk)"
 GEN_PROPS=raymob/generated.properties
 if [ -r "$GEN_PROPS" ]; then
     check "minSdk" android_min_sdk \
-        "$(sed -nE 's/^app\.min_sdk=(.*)$/\1/p' "$GEN_PROPS" | head -1)"
+        "$(sed -nE 's/^app\.min_sdk=(.*)$/\1/p' "$GEN_PROPS" | sed -n 1p)"
 else
     echo "  skip  minSdk                     $GEN_PROPS not generated yet (run tools/configure.py)"
 fi
@@ -90,16 +90,16 @@ check "buildToolsVersion" android_build_tools  "$(gradle_val $APP buildToolsVers
 check "ndkVersion"        android_ndk          "$(gradle_val $APP ndkVersion)"
 # The externalNativeBuild `version` line, not the CMakeLists path above it.
 check "externalNativeBuild cmake" android_sdk_cmake \
-    "$(awk '/externalNativeBuild/,/^    }/' $APP | sed -nE "s/^[[:space:]]*version[[:space:]]*'([^']+)'.*/\1/p" | head -1)"
+    "$(awk '/externalNativeBuild/,/^    }/' $APP | sed -nE "s/^[[:space:]]*version[[:space:]]*'([^']+)'.*/\1/p" | sed -n 1p)"
 check "AGP" agp \
-    "$(sed -nE "s/.*com\.android\.application' version '([^']+)'.*/\1/p" raymob/build.gradle | head -1)"
+    "$(sed -nE "s/.*com\.android\.application' version '([^']+)'.*/\1/p" raymob/build.gradle | sed -n 1p)"
 check "play-services-ads" play_services_ads \
-    "$(sed -nE "s/.*com\.google\.android\.gms:play-services-ads:([0-9.]+)'.*/\1/p" $APP | head -1)"
+    "$(sed -nE "s/.*com\.google\.android\.gms:play-services-ads:([0-9.]+)'.*/\1/p" $APP | sed -n 1p)"
 
 echo "== Gradle wrapper =="
 WRAP=raymob/gradle/wrapper/gradle-wrapper.properties
-check "gradle"        gradle        "$(sed -nE 's#.*/gradle-([0-9.]+)-bin\.zip.*#\1#p' $WRAP | head -1)"
-check "gradle sha256" gradle_sha256 "$(sed -nE 's/^distributionSha256Sum=(.*)$/\1/p' $WRAP | head -1)"
+check "gradle"        gradle        "$(sed -nE 's#.*/gradle-([0-9.]+)-bin\.zip.*#\1#p' $WRAP | sed -n 1p)"
+check "gradle sha256" gradle_sha256 "$(sed -nE 's/^distributionSha256Sum=(.*)$/\1/p' $WRAP | sed -n 1p)"
 
 # The formatter and the linter, checked against the binary that is actually on
 # PATH rather than against another file. This is the one check here that
@@ -120,7 +120,7 @@ else
         key="${tool//-/_}"
         if command -v "$tool" >/dev/null 2>&1; then
             check "$tool" "$key" \
-                "$("$tool" --version | sed -nE 's/.*version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -1)"
+                "$("$tool" --version | sed -nE 's/.*version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sed -n 1p)"
         else
             printf '  skip  %-26s not installed here\n' "$tool"
         fi
@@ -235,7 +235,7 @@ fi
 # --- the check that actually matters, when we can make it ------------------
 if [ -r "$IMAGE_MANIFEST" ]; then
     echo "== Running build image ($IMAGE_MANIFEST) =="
-    m() { sed -nE "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" "$IMAGE_MANIFEST" | head -1; }
+    m() { sed -nE "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" "$IMAGE_MANIFEST" | sed -n 1p; }
 
     # The host toolchain the Linux jobs compile with. Unchecked until now, and
     # the cost of that is specific: tools/linux_build.sh uses the image's zig

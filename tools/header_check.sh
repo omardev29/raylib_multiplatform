@@ -52,7 +52,7 @@ CPP
     echo "  ok    rmp/$name"
   else
     echo "  FAIL  rmp/$name — alone, it does not compile or does not reach the config"
-    echo "$out" | head -5 | sed 's/^/          /'
+    echo "$out" | sed -n '1,5p' | sed 's/^/          /'
     fails=$((fails + 1))
   fi
 done

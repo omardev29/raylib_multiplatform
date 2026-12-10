@@ -76,7 +76,7 @@ llvm_tool() {
     return 1
   fi
   local got
-  got=$("$found" --version 2>/dev/null | sed -nE 's/.*LLVM version ([0-9]+).*/\1/p' | head -1)
+  got=$("$found" --version 2>/dev/null | sed -nE 's/.*LLVM version ([0-9]+).*/\1/p' | sed -n 1p)
   if [ "$got" != "$MAJOR" ]; then
     echo "FAIL: $found is LLVM ${got:-unknown} and clang++ is $MAJOR." >&2
     return 1
@@ -86,7 +86,7 @@ llvm_tool() {
 PROFDATA=$(llvm_tool llvm-profdata) || { hint; exit 1; }
 LLVMCOV=$(llvm_tool llvm-cov) || { hint; exit 1; }
 CXXFILT=$(llvm_tool llvm-cxxfilt) || { hint; exit 1; }
-echo "  clang $MAJOR: $(clang++ --version | head -1)"
+echo "  clang $MAJOR: $(clang++ --version | sed -n 1p)"
 echo "  $PROFDATA, $LLVMCOV, $CXXFILT"
 
 PROBE="$BUILD/probe"
@@ -99,7 +99,7 @@ int main(int argc, char **) { return ran(argc) > argc ? 0 : 1; }
 EOF
 probe_failed() {
   echo "FAIL: $1"
-  if [ -s "$PROBE/log" ]; then sed 's/^/      /' "$PROBE/log" | head -12; fi
+  if [ -s "$PROBE/log" ]; then sed 's/^/      /' "$PROBE/log" | sed -n '1,12p'; fi
   hint
   exit 1
 }
@@ -151,7 +151,7 @@ run() {  # name, the line that says it passed, arguments...
   shift 2
   out=$(LLVM_PROFILE_FILE="$PWD/$PROF/$name-%p.profraw" "$BUILD/$name" "$@" 2>&1 < /dev/null) \
     || status=$?
-  if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q "$pass"; then
+  if [ "$status" -ne 0 ] || ! grep -q "$pass" <<< "$out"; then
     printf '%s\n' "$out" | tail -30 | sed 's/^/      /'
     echo "FAIL: $name did not pass under coverage (exit $status)"
     exit 1
@@ -179,7 +179,7 @@ smoke=$(RAY_TEST_MAX_FRAMES=40 RAY_TEST_WINDOW=640x360 "$BUILD/input_play" < /de
 unset LLVM_PROFILE_FILE
 for marker in '^INPUT PASS$' 'RAY_TEST_WINDOW 640x360' 'RAY_TEST_SAVE_OK' \
               'RAY_TEST_BOOT_OK assets_failed=0 ' 'RAY_TEST_REPORTS=0$'; do
-  if [ "$smoke_status" -ne 0 ] || ! printf '%s\n' "$smoke" | grep -q "$marker"; then
+  if [ "$smoke_status" -ne 0 ] || ! grep -q "$marker" <<< "$smoke"; then
     printf '%s\n' "$smoke" | tail -30 | sed 's/^/      /'
     echo "FAIL: input_play under the smoke test did not say $marker (exit $smoke_status)"
     exit 1
@@ -201,7 +201,7 @@ failed=$(RAY_TEST_MAX_FRAMES=5 RAY_TEST_WINDOW=nope "$BUILD/input_play" < /dev/n
   || failed_status=$?
 unset LLVM_PROFILE_FILE
 for marker in 'RAY_TEST_BOOT_FAIL RAY_TEST_WINDOW="nope"' 'APP: the boot failed'; do
-  if [ "$failed_status" -ne 1 ] || ! printf '%s\n' "$failed" | grep -q "$marker"; then
+  if [ "$failed_status" -ne 1 ] || ! grep -q "$marker" <<< "$failed"; then
     printf '%s\n' "$failed" | tail -30 | sed 's/^/      /'
     echo "FAIL: input_play with RAY_TEST_WINDOW=nope did not say $marker and exit 1 (exit $failed_status)"
     exit 1

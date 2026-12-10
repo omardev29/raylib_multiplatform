@@ -163,9 +163,9 @@ play_e2e() {
   # A script's own ceiling (above), for every launch in here.
   local LIMIT="$E2E_LIMIT"
   scripts=$(find tests/e2e -name '*.e2e' | sort)
-  nscripts=$(printf '%s\n' "$scripts" | grep -c . || true)
+  nscripts=$(grep -c . <<< "$scripts" || true)
   e2e_targets=$(cat "$BUILD/e2e_targets.txt")
-  nmade=$(printf '%s\n' "$e2e_targets" | grep -c . || true)
+  nmade=$(grep -c . <<< "$e2e_targets" || true)
   if [ "$nmade" -ne "$nscripts" ]; then
     echo "FAIL: $nmade e2e targets were configured for $nscripts scripts under tests/e2e/."
     echo "      CMakeLists.txt (rmp_add_e2e) no longer finds every script."
@@ -229,12 +229,12 @@ play_e2e() {
     seconds=$(cat "$logs/$t.seconds")
     out=$(cat "$logs/$t.out")
     played=$((played + 1))
-    printf '%s\n' "$out" | grep -E '^E2E (FAIL|DIFF|NOTE|RECORDED) |^E2E [a-z]' | sed 's/^/  /' || true
+    grep -E '^E2E (FAIL|DIFF|NOTE|RECORDED) |^E2E [a-z]' <<< "$out" | sed 's/^/  /' || true
     ok=1
-    printf '%s\n' "$out" | grep -q '^E2E PASS$' || ok=0
-    if printf '%s\n' "$out" | grep -q '^E2E FAIL '; then ok=0; fi
-    printf '%s\n' "$out" | grep -q 'RAY_TEST_BOOT_OK assets_failed=0 ' || ok=0
-    if printf '%s\n' "$out" | grep -qE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:'; then
+    grep -q '^E2E PASS$' <<< "$out" || ok=0
+    if grep -q '^E2E FAIL ' <<< "$out"; then ok=0; fi
+    grep -q 'RAY_TEST_BOOT_OK assets_failed=0 ' <<< "$out" || ok=0
+    if grep -qE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' <<< "$out"; then
       printf '%s\n' "$out" | awk '/ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:/ { n = 40 } n-- > 0' \
         | sed 's/^/          /'
       ok=0
@@ -248,16 +248,16 @@ play_e2e() {
       # crash, a sanitizer, a game that never reached `end` -- is in the tail,
       # after which of the marks it was held to it did not print: a run that
       # ended with 0 and every check passed said nothing else.
-      if ! printf '%s\n' "$out" | grep -q '^E2E FAIL '; then
-        if ! printf '%s\n' "$out" | grep -q '^E2E PASS$'; then
+      if ! grep -q '^E2E FAIL ' <<< "$out"; then
+        if ! grep -q '^E2E PASS$' <<< "$out"; then
           echo "          no \"E2E PASS\": the script never reached its end"
         fi
-        if ! printf '%s\n' "$out" | grep -q 'RAY_TEST_BOOT_OK assets_failed=0 '; then
+        if ! grep -q 'RAY_TEST_BOOT_OK assets_failed=0 ' <<< "$out"; then
           echo "          it never said it booted with every asset loaded; what it said of its boot and its files:"
           sed -n '/RAY_TEST_BOOT\|WARNING: FILEIO\|WARNING: ASSETS\|WARNING: IMAGE\|WARNING: FONT: Failed/p' <<< "$out" \
             | sed -n '1,20s/^/            /p'
         fi
-        printf '%s\n' "$out" | grep -v '^E2E ' | tail -15 | sed 's/^/          /'
+        grep -v '^E2E ' <<< "$out" | tail -15 | sed 's/^/          /'
       fi
     fi
   done
@@ -291,12 +291,12 @@ bash tools/examples_check.sh
 echo "== examples: build =="
 # The directories that ARE examples: one src/main.cpp or src/main.c each.
 mains=$(find examples -path '*/src/main.cpp' -o -path '*/src/main.c' | sort)
-expected=$(printf '%s\n' "$mains" | grep -c . || true)
+expected=$(grep -c . <<< "$mains" || true)
 # Plus the header-only ones: a src/ with .cpp files and no main.
 headers=0
 for d in $(find examples -type d -name src | sort); do
   if [ ! -f "$d/main.cpp" ] && [ ! -f "$d/main.c" ]; then
-    if find "$d" -name '*.cpp' | grep -q .; then headers=$((headers + 1)); fi
+    if [ -n "$(find "$d" -name '*.cpp')" ]; then headers=$((headers + 1)); fi
   fi
 done
 echo "  $expected examples with an entry point, $headers header-only"
@@ -306,7 +306,7 @@ cmake --build "$BUILD" > "$BUILD.build.log" 2>&1 \
   || { tail -60 "$BUILD.build.log"; echo "FAIL: an example did not build"; exit 1; }
 
 targets=$(cat "$BUILD/example_targets.txt")
-made=$(printf '%s\n' "$targets" | grep -c . || true)
+made=$(grep -c . <<< "$targets" || true)
 if [ "$made" -ne $((expected + headers)) ]; then
   echo "FAIL: $made example targets were configured for $expected + $headers example directories."
   echo "      The glob in CMakeLists.txt (RMP_BUILD_EXAMPLES) no longer matches the tree."
@@ -340,9 +340,9 @@ for t in $targets; do
   out=$(RAY_TEST_MAX_FRAMES="$FRAMES" RAY_TEST_SCREENSHOT="$shot" $LIMIT "$exe" 2>&1 < /dev/null) || status=$?
   ran=$((ran + 1))
   ok=1
-  echo "$out" | grep -q "RAY_TEST_BOOT_OK assets_failed=0 " || ok=0
-  echo "$out" | grep -q "RAY_TEST_RENDER_OK" || ok=0
-  echo "$out" | grep -q "RAY_TEST_DONE_FRAMES" || ok=0
+  grep -q "RAY_TEST_BOOT_OK assets_failed=0 " <<< "$out" || ok=0
+  grep -q "RAY_TEST_RENDER_OK" <<< "$out" || ok=0
+  grep -q "RAY_TEST_DONE_FRAMES" <<< "$out" || ok=0
   [ -s "$shot" ] || ok=0
   # Every mistake of the example's that the framework said once
   # (RMP_REPORT_ONCE: a widget outside begin()/end(), an action nobody
@@ -350,17 +350,17 @@ for t in $targets; do
   # example is what people copy: it makes none. A report is a WARNING line
   # of the log, and in a debug build a line on the screen too.
   reported=0
-  if ! printf '%s\n' "$plain_c" | grep -qx "$t"; then
-    echo "$out" | grep -q 'RAY_TEST_REPORTS=0$' || reported=1
+  if ! grep -qx "$t" <<< "$plain_c"; then
+    grep -q 'RAY_TEST_REPORTS=0$' <<< "$out" || reported=1
   fi
   if [ "$ok" -eq 1 ] && [ "$reported" -eq 0 ] && [ "$status" -eq 0 ]; then
-    echo "  ok    $t  $(echo "$out" | grep -o 'pixels=[0-9]* ratio=[0-9.]*' | head -1)"
+    echo "  ok    $t  $(grep -o 'pixels=[0-9]* ratio=[0-9.]*' <<< "$out" | sed -n 1p)"
   else
     failed=$((failed + 1))
     echo "  FAIL  $t  (exit $status)"
     if [ "$reported" -eq 1 ]; then
       echo "        the framework reported a mistake in it, and an example makes none:"
-      echo "$out" | grep -E 'WARNING|RAY_TEST_REPORTS' | sed 's/^/          /'
+      grep -E 'WARNING|RAY_TEST_REPORTS' <<< "$out" | sed 's/^/          /'
     fi
     echo "$out" | tail -25 | sed 's/^/          /'
   fi
@@ -400,7 +400,7 @@ for size in 450x800 1280x450; do
   ok=1
   for marker in "RAY_TEST_WINDOW $size\$" 'RAY_TEST_BOOT_OK assets_failed=0 ' \
                 RAY_TEST_RENDER_OK 'RAY_TEST_REPORTS=0$'; do
-    printf '%s\n' "$out" | grep -q "$marker" || ok=0
+    grep -q "$marker" <<< "$out" || ok=0
   done
   if [ "$ok" -ne 1 ] || [ "$status" -ne 0 ] || [ ! -s "$shot" ]; then
     printf '%s\n' "$out" | tail -25 | sed 's/^/          /'
@@ -543,7 +543,7 @@ fi
 status=0
 out=$($LIMIT "$BUILD/platformer_play" 2>&1 < /dev/null) || status=$?
 printf '%s\n' "$out" | grep '^PLAY' | sed 's/^/  /'
-if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^PLAY PASS$'; then
+if [ "$status" -ne 0 ] || ! grep -q '^PLAY PASS$' <<< "$out"; then
   printf '%s\n' "$out" | tail -15 | sed 's/^/          /'
   echo "FAIL: the platformer could not be played to the end (exit $status)"
   exit 1
@@ -561,7 +561,7 @@ fi
 status=0
 out=$($LIMIT "$BUILD/input_play" 2>&1 < /dev/null) || status=$?
 printf '%s\n' "$out" | grep '^INPUT' | sed 's/^/  /'
-if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^INPUT PASS$'; then
+if [ "$status" -ne 0 ] || ! grep -q '^INPUT PASS$' <<< "$out"; then
   printf '%s\n' "$out" | tail -15 | sed 's/^/          /'
   echo "FAIL: rmp::input missed a press, or saw one twice (exit $status)"
   exit 1

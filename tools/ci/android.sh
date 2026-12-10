@@ -163,7 +163,7 @@ build() {
   # The listing is read once and grepped from a variable: `unzip -l | grep -q`
   # under pipefail fails a good APK when grep stops reading first.
   ci_stage "The APK has a manifest and a native library"
-  apk=$(find raymob/app/build/outputs/apk/debug -name '*.apk' | sort | head -1)
+  apk=$(find raymob/app/build/outputs/apk/debug -name '*.apk' | sort | sed -n 1p)
   [ -s "$apk" ] || ci_fail "no debug APK, or an empty one"
   echo "ok: $apk ($(wc -c < "$apk" | tr -d ' ') bytes)"
   list=$(unzip -l "$apk")
@@ -277,8 +277,8 @@ build() {
   # .apk in build/package/.
   ci_stage "rmp package android makes the signed release"
   ./rmp package android
-  aab=$(find build/package -maxdepth 1 -name '*-android.aab' | sort | head -1)
-  apk=$(find build/package -maxdepth 1 -name '*-android.apk' | sort | head -1)
+  aab=$(find build/package -maxdepth 1 -name '*-android.aab' | sort | sed -n 1p)
+  apk=$(find build/package -maxdepth 1 -name '*-android.apk' | sort | sed -n 1p)
   [ -s "$aab" ] || ci_fail "rmp package android left no build/package/*-android.aab"
   [ -s "$apk" ] || ci_fail "rmp package android left no build/package/*-android.apk"
   jarsigner -verify -strict "$aab" > "$CI_DIR/package-aab.txt" 2>&1 \

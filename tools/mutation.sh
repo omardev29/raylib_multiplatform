@@ -83,7 +83,7 @@ watch_processes() {
       ps -eo pid,ppid,etimes,pcpu,stat,args --sort=-etimes 2> /dev/null \
         | awk -v age=$((SECONDS - began)) \
             'NR == 1 || ($3 > 30 && $3 <= age && $0 !~ /mull-runner|sleep 30|ps -eo|awk -v/)' \
-        | cut -c1-200 | head -40
+        | cut -c1-200 | sed -n '1,40p'
       df -h . 2> /dev/null | tail -1
     } >> "$out"
   done

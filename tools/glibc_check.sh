@@ -101,7 +101,7 @@ if ! DUMP=$(LC_ALL=C objdump -T "$BINARY" 2>&1); then
     exit 0
   fi
   echo "  FAIL  objdump cannot read $BINARY as a program:"
-  printf '%s\n' "$DUMP" | head -3 | sed 's/^/          /'
+  printf '%s\n' "$DUMP" | sed -n '1,3p' | sed 's/^/          /'
   exit 1
 fi
 
@@ -141,7 +141,7 @@ printf '%s\n' "$DUMP" | grep "(GLIBC_" \
   | while read -r ver sym; do
       top=$(printf '%s\n%s\n' "$WANT" "${ver#GLIBC_}" | sort -V | tail -1)
       if [ "$top" != "$WANT" ]; then printf '          %-14s %s\n' "$ver" "$sym"; fi
-    done | sort -uV | head -20
+    done | sort -uV | sed -n '1,20p'
 echo
 echo "        This binary will not start on anything older, with"
 echo "        \"version GLIBC_$HIGHEST not found\" and nothing else."

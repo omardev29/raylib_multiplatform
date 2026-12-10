@@ -41,7 +41,7 @@ degraded() {
 }
 
 WANTED=$(python3 tools/configure.py --print-upx)
-if ! printf '%s' "$WANTED" | grep -q "\"$TARGET\""; then
+if ! grep -q "\"$TARGET\"" <<< "$WANTED"; then
   echo "  upx: $TARGET is not in [upx] enabled — leaving the binary alone"
   exit 0
 fi

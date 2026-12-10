@@ -19,7 +19,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # One source of truth, the same one CI reads.
 IMAGE_DIGEST=$(sed -nE 's/^build_image_digest[[:space:]]+(.*)$/\1/p' \
-                 "$ROOT/thirdparty/FROZEN_VERSIONS.md" | head -1)
+                 "$ROOT/thirdparty/FROZEN_VERSIONS.md" | sed -n 1p)
 if [ -z "$IMAGE_DIGEST" ]; then
     echo "dev_shell: no build_image_digest in thirdparty/FROZEN_VERSIONS.md" >&2
     exit 1

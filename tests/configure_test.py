@@ -3868,7 +3868,7 @@ class ExamplesReportNoMistakeTest(unittest.TestCase):
         found = []
         boot = text[text.index('echo "== examples: boot =="'):
                     text.index('echo "PASS: $ran examples booted')]
-        if "grep -q 'RAY_TEST_REPORTS=0$' || reported=1" not in boot:
+        if "grep -q 'RAY_TEST_REPORTS=0$' <<< \"$out\" || reported=1" not in boot:
             found.append("the boot does not require RAY_TEST_REPORTS=0")
         if '[ "$ok" -eq 1 ] && [ "$reported" -eq 0 ] && [ "$status" -eq 0 ]' not in boot:
             found.append("a report does not fail the boot")
@@ -3899,7 +3899,8 @@ class ExamplesReportNoMistakeTest(unittest.TestCase):
 
     def test_the_check_sees_what_it_is_for(self):
         text = self.SCRIPT.read_text()
-        for broken in (text.replace("grep -q 'RAY_TEST_REPORTS=0$' || reported=1", "true"),
+        for broken in (text.replace("grep -q 'RAY_TEST_REPORTS=0$' <<< \"$out\" || reported=1",
+                                    "true"),
                        text.replace('[ "$reported" -eq 0 ] && ', ""),
                        text.replace("'*/src/main.c'", "'*/src/main.c*'"),
                        text.replace("for size in 450x800 1280x450; do", "for size in 800x450; do"),
@@ -12058,6 +12059,51 @@ class ActionsArePinnedByShaTest(unittest.TestCase):
         self.assertEqual(self.problems("probe.yml", text),
                          ["probe.yml:2 uses actions/checkout@v4: pin it to a commit",
                           "probe.yml:3 does not say which version"])
+
+
+class E2eVerdictReadsTheWholeOutputTest(unittest.TestCase):
+    """tools/examples_build.sh decides each e2e script's verdict from its
+    output, held in a variable. It asked `printf '%s\\n' "$out" | grep -q`, and
+    under pipefail grep stops at the first match and printf dies of SIGPIPE
+    writing the rest: ui/11_localization, 41 KB of output with its boot mark
+    near the top, failed on GitHub's runner with every check passed and the
+    mark in its log -- 3 runs of 5, never here. Run on an output larger than a
+    pipe holds, the old lines fail every time; the verdict reads it whole."""
+
+    def verdict(self, text: str) -> str:
+        script = (REPO / "tools" / "examples_build.sh").read_text()
+        start = script.index("    ok=1\n")
+        end = script.index('    if [ "$ok" -eq 1 ] && [ "$status" -eq 0 ]; then', start)
+        block = script[start:end]
+        self.assertIn("RAY_TEST_BOOT_OK assets_failed=0 ", block)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            out.write_text(text)
+            got = subprocess.run(
+                ["bash", "-c", 'set -euo pipefail\nout=$(cat "$1")\n' + block + 'echo "ok=$ok"\n',
+                 "verdict", str(out)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return got.stdout.strip().splitlines()[-1]
+
+    def test_a_long_output_with_every_mark_passes(self):
+        filler = "WARNING: FONT: Requested codepoints glyphs found: [202/331]\n" * 20000
+        text = ("E2E START ui/x: 1 frame(s)\n"
+                "INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=5\n"
+                + filler + "E2E ui/x: 1 check(s) over 1 frame(s), 0 failed\nE2E PASS\n")
+        self.assertGreater(len(text), 1 << 20)
+        self.assertEqual(self.verdict(text), "ok=1")
+
+    def test_each_missing_mark_still_fails(self):
+        whole = ("INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=5\n"
+                 "E2E PASS\n")
+        for label, text in {
+            "no PASS": whole.replace("E2E PASS\n", ""),
+            "an asset failed": whole.replace("assets_failed=0", "assets_failed=1"),
+            "a failed check": whole + "E2E FAIL 3: shot en differs\n",
+            "a sanitizer": whole + "==1==ERROR: AddressSanitizer: heap-use-after-free\n",
+        }.items():
+            with self.subTest(label):
+                self.assertEqual(self.verdict(text), "ok=0")
 
 
 class E2eScriptsTest(unittest.TestCase):
