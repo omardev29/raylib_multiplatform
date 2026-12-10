@@ -4610,14 +4610,16 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
     def test_the_containers_start_the_release_from_the_root(self):
         text = without_comments((REPO / "tools" / "ci" / "linux.sh").read_text())
         self.assertNotIn("-w /app", text)
-        # Four: musl's headless build and its shipped archive on Alpine, the
-        # DRM archive on vkms, and the same with no card, to fail its boot
-        # (AFailedBootFailsTheRunTest) -- each from /, the archive at /app.
-        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 4)
+        # Five: musl's headless build and its shipped archive on Alpine, that
+        # archive again beside an input device it cannot query
+        # (StaleGlfwErrorTest), the DRM archive on vkms, and the same with no
+        # card, to fail its boot (AFailedBootFailsTheRunTest) -- each from /,
+        # the archive at /app.
+        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 5)
         self.assertEqual(text.count('-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10'),
                          1)
-        self.assertEqual(text.count('"/app/$name" > "$'), 4)
-        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 3)
+        self.assertEqual(text.count('"/app/$name" > "$'), 5)
+        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 4)
 
     def test_windows_starts_the_exe_from_another_folder_next_to_its_pack(self):
         text = (self.WORKFLOWS / "_windows.yml").read_text()
