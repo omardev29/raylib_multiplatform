@@ -253,7 +253,7 @@ play_e2e() {
           echo "          no \"E2E PASS\": the script never reached its end"
         fi
         if ! printf '%s\n' "$out" | grep -q 'RAY_TEST_BOOT_OK assets_failed=0 '; then
-          echo "          no \"RAY_TEST_BOOT_OK assets_failed=0\"; what it said of its boot and its files:"
+          echo "          it never said it booted with every asset loaded; what it said of its boot and its files:"
           sed -n '/RAY_TEST_BOOT\|WARNING: FILEIO\|WARNING: ASSETS\|WARNING: IMAGE\|WARNING: FONT: Failed/p' <<< "$out" \
             | sed -n '1,20s/^/            /p'
         fi
