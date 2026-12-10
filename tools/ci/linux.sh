@@ -485,6 +485,26 @@ musl_run() {
   [ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"
   ci_boot_check "$out"
   echo "PASS: the archive's binary booted and rendered on Alpine"
+
+  # Again, beside an input device GLFW cannot query: /dev/null as an evdev
+  # node answers its ioctl with ENOTTY, as every device does under QEMU's user
+  # mode. GLFW reports that as a platform error, and raylib read the error as
+  # its context failing and stopped at "Failed to initialize graphics device"
+  # (thirdparty/raylib/PATCHES.md, rcore_desktop_glfw.c).
+  ci_stage "And beside an input device it cannot query"
+  if docker run --rm --init --network none \
+      -v "$PWD/build/ci/musl-ship:/app:ro" \
+      -v /dev/null:/dev/input/event0:ro \
+      -w / -e RAY_TEST_MAX_FRAMES=10 \
+      "$image" \
+      timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
+      "/app/$name" > "$out" 2>&1 < /dev/null; then rc=0; else rc=$?; fi
+  tail -20 "$out"
+  grep -q "Failed to query input device" "$out" \
+    || ci_fail "GLFW never met the device: this start proves nothing about it"
+  [ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"
+  ci_boot_check "$out"
+  echo "PASS: it starts beside an input device it cannot query"
 }
 
 # DRM has no windowing system, so there is nothing for Xvfb to fake: the
