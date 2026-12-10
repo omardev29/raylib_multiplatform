@@ -2119,6 +2119,62 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
         self.assertIn("        shell: bash\n", step.rsplit("      - name:", 1)[1])
 
 
+class UpxVersionIsReadWholeTest(unittest.TestCase):
+    """tools/upx_pack.sh asks upx its version, and read the first line with
+    `head -1`: head closed the pipe, upx died of SIGPIPE writing the rest, and
+    under pipefail the image's own upx read as "not the pinned one" -- or ended
+    the musl job with status 141, which a local run of `rmp ci linux release
+    linux-x64-musl` did. Seen red with `head -1` put back: a upx that says
+    more than a pipe holds is never used."""
+
+    def run_pack(self, script: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "upx_pack.sh").write_text(script)
+            (root / "thirdparty").mkdir()
+            (root / "thirdparty" / "FROZEN_VERSIONS.md").write_text(
+                "upx 5.2.0\nupx_sha256_amd64 aa\nupx_sha256_arm64 bb\n")
+            (root / "bin").mkdir()
+            stubs = {
+                "python3": 'case "$*" in *--print-upx-max-bytes*) echo 99999999 ;; '
+                           '*--print-upx*) echo \'["linux-x64-glibc"]\' ;; esac',
+                # A version line, then more than a pipe holds.
+                "upx": 'case "$1" in --version) echo "upx 5.2.0"; '
+                       'head -c 300000 /dev/zero | tr "\\0" x; echo ;; '
+                       '--best) printf small > "$4" ;; -t) exit 0 ;; esac',
+            }
+            for name, body in stubs.items():
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / "bin" / name).chmod(0o755)
+            # The shell's tools and no others: no curl, so the bug's way out
+            # -- download the pinned upx -- cannot reach the network.
+            (root / "sysbin").mkdir()
+            for name in (*CiSandbox.SYSTEM, "sha256sum", "tar"):
+                found = shutil.which(name, path="/usr/local/bin:/usr/bin:/bin")
+                if found:
+                    (root / "sysbin" / name).symlink_to(found)
+            game = root / "game"
+            game.write_bytes(b"x" * 4096)
+            got = subprocess.run(["bash", "tools/upx_pack.sh", "linux-x64-glibc", str(game)],
+                                 cwd=root, capture_output=True, text=True, timeout=60,
+                                 stdin=subprocess.DEVNULL,
+                                 env={**os.environ, "PATH": f"{root / 'bin'}:{root / 'sysbin'}"})
+            return got.returncode, got.stdout + got.stderr, game.read_bytes()
+
+    def test_a_upx_that_says_more_than_a_pipe_holds_is_used(self):
+        if sys.platform == "win32":
+            self.skipTest("the script is bash")
+        script = (REPO / "tools" / "upx_pack.sh").read_text()
+        code, out, packed = self.run_pack(script)
+        self.assertEqual(code, 0, out)
+        self.assertIn("using the upx already here", out)
+        self.assertEqual(packed, b"small")
+        self.assertNotIn("| head -1", script)
+        code, out, packed = self.run_pack(script.replace("| sed -n 1p", "| head -1"))
+        self.assertNotIn("using the upx already here", out)
+
+
 class UpxDefaultIsWhatCiStartsTest(unittest.TestCase):
     """[upx] enabled's default is EXACTLY the targets whose packed binary a CI
     job starts -- the .toml says so, and this holds it to the workflows: a job

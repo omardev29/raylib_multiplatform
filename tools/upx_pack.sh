@@ -80,8 +80,11 @@ SHA=$(awk -v k="upx_sha256_${ARCH}" '$1==k{print $2}' thirdparty/FROZEN_VERSIONS
 [ -n "$SHA" ] || { echo "FAIL: no upx_sha256_${ARCH} in thirdparty/FROZEN_VERSIONS.md"; exit 1; }
 
 # The image's copy first — see CLAUDE.md, a Linux job downloads nothing. The
-# download below is what makes this work on a laptop.
-if command -v upx > /dev/null 2>&1 && upx --version 2>/dev/null | head -1 | grep -q "$VERSION"; then
+# download below is what makes this work on a laptop. The version is read
+# whole with sed: `head -1` closed the pipe early, upx died of SIGPIPE writing
+# the rest, and under pipefail that read as "not the pinned upx" -- or, in the
+# second read below, ended the job with status 141.
+if command -v upx > /dev/null 2>&1 && upx --version 2>/dev/null | sed -n 1p | grep -q "$VERSION"; then
   UPX=$(command -v upx)
   echo "  using the upx already here: $UPX ($VERSION)"
 fi
@@ -92,7 +95,7 @@ fi
 # point of failure the image was built to remove.
 if [ -r /etc/rmp-image-build.json ] && [ -z "${UPX:-}" ]; then
   HAVE="no upx at all"
-  if command -v upx > /dev/null 2>&1; then HAVE=$(upx --version 2>/dev/null | head -1); fi
+  if command -v upx > /dev/null 2>&1; then HAVE=$(upx --version 2>/dev/null | sed -n 1p); fi
   echo "FAIL: inside the build image, but its upx is not the pinned $VERSION."
   echo "       have: $HAVE"
   echo "       Bump the image, or the pin in thirdparty/FROZEN_VERSIONS.md."
