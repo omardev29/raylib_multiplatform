@@ -100,7 +100,7 @@ main() {
         root='doas '
     fi
     # One package name per need; the X11 lists are the README's (apt) and the
-    # FreeBSD job's (.github/workflows/_bsd.yml), and the DRM/KMS ones (libdrm,
+    # FreeBSD job's (tools/ci/bsd_vm.sh), and the DRM/KMS ones (libdrm,
     # gbm, EGL, GLES) the build image's, which the DRM targets build against.
     # OpenBSD and NetBSD ship X11 and a compiler in their base sets.
     package() {

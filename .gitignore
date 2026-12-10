@@ -10,6 +10,10 @@ Makefile
 compile_commands.json
 # Generated resource pack (created by `rmp pack`, or CI)
 /resources/resources.rres
+# What a CI job leaves at the top, here as on a runner (`rmp ci`): the folder
+# an archive is packed from, and the archive it ships.
+/package/
+/*-build.zip
 /temp_apk
 /raymob/app/src/main/assets/*
 !/raymob/app/src/main/assets/.gitkeep

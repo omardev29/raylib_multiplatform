@@ -267,6 +267,10 @@ jobs:
           # passed the literal pattern straight through as a filename.
           actionlint -color
           echo "PASS: actionlint clean (with shellcheck)"
+          # And the scripts the jobs run, which actionlint does not open: what
+          # a `run:` block held moved into tools/ci/, and shellcheck goes with it.
+          shellcheck -x tools/ci/*.sh
+          echo "PASS: shellcheck clean over tools/ci/"
 
       # What actionlint cannot see: it reads one file at a time, so a reusable
       # workflow asking for a permission its caller does not grant sails past

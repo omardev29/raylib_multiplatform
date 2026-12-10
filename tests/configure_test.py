@@ -31,6 +31,7 @@ import contextlib
 import copy
 import re
 import shutil
+import textwrap
 import subprocess
 import importlib.util
 import io
@@ -1773,7 +1774,7 @@ class WarningsZipTest(unittest.TestCase):
     def test_every_shipping_job_uploads_its_lines(self):
         for workflow, job, target in self.SHIPPING:
             with self.subTest(workflow=workflow, job=job):
-                block = job_block(self.WORKFLOWS / workflow, job)
+                block = job_code(self.WORKFLOWS / workflow, job)
                 self.assertIn(f"name: warnings-{target}\n", block + "\n")
                 step = block[block.rindex("- uses: actions/upload-artifact", 0,
                                           block.index(f"name: warnings-{target}")):]
@@ -1949,63 +1950,43 @@ class LinuxJobsReadTheHardeningTest(unittest.TestCase):
         linux = REPO / ".github" / "workflows" / "_linux.yml"
         for job in self.JOBS:
             with self.subTest(job=job):
-                text = job_block(linux, job)
+                text = job_code(linux, job)
                 self.assertIn("python3 tools/binary_check.py elf", text)
                 self.assertIn("RMP_RELEASE_PIE:BOOL=ON", text)
                 if "upx_pack.sh" in text:
                     self.assertLess(text.index("binary_check.py elf"), text.index("upx_pack.sh"))
 
-    def run_step(self, job, cache):
-        """The job's `Linked hardened` step, run in a folder holding `cache` as
-        build/release/CMakeCache.txt (None: no cache), with a python3 that
-        writes down what it was asked."""
-        import subprocess
-        import textwrap
-        step = step_block(job_block(REPO / ".github" / "workflows" / "_linux.yml", job),
-                          "Linked hardened")
-        self.assertIn("        run: |\n", step)
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        script = script.replace("${{ inputs.project_name }}", "demo")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "bin").mkdir()
-            stub = root / "bin" / "python3"
-            stub.write_text('#!/bin/sh\necho "$*" > "$(dirname "$0")/asked"\n')
-            stub.chmod(0o755)
-            if cache is not None:
-                (root / "build" / "release").mkdir(parents=True)
-                (root / "build" / "release" / "CMakeCache.txt").write_text(cache)
-            got = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True,
-                                 text=True, env=dict(os.environ, PATH=f"{root / 'bin'}:"
-                                                     f"{os.environ['PATH']}"))
-            asked = (root / "bin" / "asked").read_text() if (root / "bin" / "asked").exists() \
-                else None
-        return got.returncode, asked, got.stdout + got.stderr
+    TARGETS = {"x64": "linux-x64-glibc", "arm64": "linux-arm64-glibc",
+               "musl-x64": "linux-x64-musl", "riscv64": "linux-riscv64-glibc",
+               "drm-x64": "linux-x64-glibc-drm", "drm-arm64": "linux-arm64-glibc-drm"}
 
     def test_the_step_reads_the_release_cache_and_a_missing_one_fails_it(self):
         """`if grep -q ... build/CMakeCache.txt` read a cache that was not
         there as "PIE off", and the check ran without --pie and passed: what
         the step did the day the release moved to build/release. Seen red on
-        that step -- exit 0 with no cache, and no --pie with one."""
+        that step -- exit 0 with no cache, and no --pie with one -- and on
+        tools/ci/linux.sh with the cache's test taken out."""
         if sys.platform == "win32":
-            self.skipTest("the step is bash")
-        for job in self.JOBS:
+            self.skipTest("the job is bash")
+        self.assertEqual(set(self.TARGETS), set(self.JOBS))
+        for job, target in self.TARGETS.items():
             with self.subTest(job=job):
-                code, asked, out = self.run_step(job, None)
+                self.assertIn(f"rmp ci linux release {target}\n",
+                              job_block(REPO / ".github" / "workflows" / "_linux.yml", job) + "\n")
+                code, out, calls = linux_release(target, None)
                 self.assertNotEqual(code, 0, out)
-                self.assertIsNone(asked, "the check ran without the cache")
+                self.assertFalse([c for c in calls if "binary_check" in c],
+                                 "the check ran without the cache")
                 self.assertIn("says nothing of RMP_RELEASE_PIE", out)
                 # musl's release is also read for what it asks of the system:
                 # musl's loader and libc.so, and nothing else.
                 musl = ["--musl"] if job == "musl-x64" else []
-                code, asked, out = self.run_step(job, "RMP_RELEASE_PIE:BOOL=ON\n")
-                self.assertEqual(code, 0, out)
-                self.assertEqual(asked.split(), ["tools/binary_check.py", "elf", "--pie", *musl,
-                                                 "build/release/demo"])
-                code, asked, out = self.run_step(job, "RMP_RELEASE_PIE:BOOL=OFF\n")
-                self.assertEqual(code, 0, out)
-                self.assertEqual(asked.split(), ["tools/binary_check.py", "elf", *musl,
-                                                 "build/release/demo"])
+                for cache, pie in (("RMP_RELEASE_PIE:BOOL=ON\n", ["--pie"]),
+                                   ("RMP_RELEASE_PIE:BOOL=OFF\n", [])):
+                    code, out, calls = linux_release(target, cache)
+                    asked = [c.split() for c in calls if "binary_check" in c]
+                    self.assertEqual(asked, [["python3", "tools/binary_check.py", "elf", *pie,
+                                              *musl, "build/release/demo"]], out)
 
 
 WORKFLOW_DIR = REPO / ".github" / "workflows"
@@ -2024,7 +2005,8 @@ SIZE_STEPS = {
     ("_windows.yml", "x64"): "windows-x64",
     ("_windows.yml", "arm64"): "windows-arm64",
     ("_apple.yml", "macos"): "macos",
-    ("_bsd.yml", "build"): "${{ matrix.target }}",
+    # tools/ci/bsd.sh's finish, handed ${{ matrix.target }} (BsdJobTest).
+    ("_bsd.yml", "build"): "$target",
     ("_web.yml", "build"): "web",
     ("_android.yml", "build"): "android",
 }
@@ -2037,26 +2019,42 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
     and the size as shipped from package/."""
 
     def step(self, wf: str, job: str) -> str:
-        text = job_block(WORKFLOW_DIR / wf, job)
-        self.assertIn("      - name: Within its size budget\n", text,
-                      f"{wf} {job} has no size step")
-        return step_block(text, "Within its size budget")
+        return stage_block(job_code(WORKFLOW_DIR / wf, job), "Within its size budget")
+
+    @staticmethod
+    def at(text: str, name: str) -> int:
+        """Where the step or stage called `name` starts (a prefix of its name)."""
+        found = [i for i in (text.find(f"- name: {name}"), text.find(f'ci_stage "{name}'))
+                 if i >= 0]
+        if not found:
+            raise AssertionError(f"no step or stage called {name!r}")
+        return min(found)
 
     def test_each_release_job_has_the_step_for_its_target(self):
         for (wf, job), target in SIZE_STEPS.items():
             with self.subTest(workflow=wf, job=job):
-                text = job_block(WORKFLOW_DIR / wf, job)
+                text = job_code(WORKFLOW_DIR / wf, job)
                 step = self.step(wf, job)
                 self.assertIn("tools/size_check.py", step)
                 called = re.search(r"python3? tools/size_check\.py (\"[^\"]+\"|\S+) (.*)", step)
                 self.assertIsNotNone(called, step)
-                self.assertEqual(called.group(1).strip('"'), target)
-                after = "- name: Build release AAB" if wf == "_android.yml" else "- name: Package"
-                self.assertLess(text.index(after), text.index("- name: Within its size budget"),
+                if called.group(1) == '"$target"' and target != "$target":
+                    # A script's stage measures the target its job hands it.
+                    block = job_block(WORKFLOW_DIR / wf, job)
+                    self.assertRegex(block + "\n", rf"(rmp ci linux release {re.escape(target)}\n"
+                                     r"|bash tools/ci/linux\.sh board )")
+                else:
+                    self.assertEqual(called.group(1).strip('"'), target)
+                after = "Build release AAB" if wf == "_android.yml" else "Package"
+                self.assertLess(self.at(text, after), self.at(text, "Within its size budget"),
                                 "the size is read before the binary is final")
                 if "upx_pack.sh" in text:
                     self.assertLess(text.index("upx_pack.sh"), text.index("tools/size_check.py"))
-                    self.assertEqual(called.group(2).split(), [
+                    scripted = 'ci_stage "Within its size budget"' in step
+                    # A script's variables are what BsdJobTest runs it with.
+                    self.assertEqual(called.group(2).split(),
+                        (['"$bin"', '"package/$name"'] if wf == "_linux.yml" else ['"$bin"', '"$ship"'])
+                        if scripted else [
                         '"build/release/${{', 'inputs.project_name', '}}"',
                         '"package/${{', 'inputs.project_name', '}}"']
                         if wf != "_windows.yml" else [
@@ -2070,9 +2068,15 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
         for wf in sorted(WORKFLOW_DIR.glob("_*.yml")):
             jobs = re.findall(r"^  ([a-z0-9_-]+):\s*$", wf.read_text(), re.M)
             for job in jobs:
-                text = job_block(wf, job)
-                if re.search(r"zip -r [^\n]*-build\.zip|-DestinationPath \S*-build\.zip|"
-                             r"bundleRelease", text):
+                block = job_block(wf, job)
+                text = job_code(wf, job)
+                # A job ships when its block zips an archive, or when it hands
+                # the script that does its target: release, board or finish.
+                ships = re.search(r"zip -q?r [^\n]*-build\.zip|-DestinationPath \S*-build\.zip|"
+                                  r"bundleRelease", block) or \
+                    re.search(r"rmp ci linux release |tools/ci/linux\.sh board |rmp ci bsd finish ",
+                              block)
+                if ships:
                     found.add((wf.name, job))
                     with self.subTest(workflow=wf.name, job=job):
                         self.assertIn("tools/size_check.py", text)
@@ -2087,7 +2091,17 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
             for line in wf.read_text().splitlines():
                 if "upx_pack.sh" in line and not line.lstrip().startswith("#"):
                     calls.append((wf.name, line.strip()))
-        self.assertGreaterEqual(len(calls), 7, calls)
+        # The Linux and BSD jobs pack in their scripts: one call each, for
+        # every target they build, on the copy in package/.
+        scripts = {}
+        for name in ("linux.sh", "bsd.sh"):
+            text = (REPO / "tools" / "ci" / name).read_text()
+            scripts[name] = [l.strip() for l in text.splitlines()
+                             if "upx_pack.sh" in l and not l.lstrip().startswith("#")]
+        self.assertEqual(scripts["linux.sh"], ['bash tools/upx_pack.sh "$target" "package/$name"'])
+        self.assertEqual(scripts["bsd.sh"], ['upx_out=$(bash tools/upx_pack.sh "$target" "$ship")'])
+        self.assertIn('local ship="package/$name"', (REPO / "tools" / "ci" / "bsd.sh").read_text())
+        # And none left in a workflow's own text that would pack in place.
         for wf, line in calls:
             with self.subTest(workflow=wf, call=line):
                 self.assertRegex(line, r'upx_pack\.sh ("[^"]+"|\S+) '
@@ -2095,9 +2109,70 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
 
     def test_the_bsd_step_runs_on_the_runner(self):
         """Not in the VM's script: that one has a size limit and must be ASCII.
-        On the runner, after the workspace synced back."""
-        step = self.step("_bsd.yml", "build")
-        self.assertIn("        shell: bash\n", step)
+        On the runner, after the workspace synced back: tools/ci/bsd.sh's
+        finish, in a step of the job's that runs bash."""
+        self.assertIn('ci_stage "Within its size budget"',
+                      (REPO / "tools" / "ci" / "bsd.sh").read_text())
+        self.assertNotIn("size_check", (REPO / "tools" / "ci" / "bsd_vm.sh").read_text())
+        job = job_block(WORKFLOW_DIR / "_bsd.yml", "build")
+        step = job[job.index("rmp ci bsd finish") - 400:job.index("rmp ci bsd finish")]
+        self.assertIn("        shell: bash\n", step.rsplit("      - name:", 1)[1])
+
+
+class UpxVersionIsReadWholeTest(unittest.TestCase):
+    """tools/upx_pack.sh asks upx its version, and read the first line with
+    `head -1`: head closed the pipe, upx died of SIGPIPE writing the rest, and
+    under pipefail the image's own upx read as "not the pinned one" -- or ended
+    the musl job with status 141, which a local run of `rmp ci linux release
+    linux-x64-musl` did. Seen red with `head -1` put back: a upx that says
+    more than a pipe holds is never used."""
+
+    def run_pack(self, script: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "tools" / "upx_pack.sh").write_text(script)
+            (root / "thirdparty").mkdir()
+            (root / "thirdparty" / "FROZEN_VERSIONS.md").write_text(
+                "upx 5.2.0\nupx_sha256_amd64 aa\nupx_sha256_arm64 bb\n")
+            (root / "bin").mkdir()
+            stubs = {
+                "python3": 'case "$*" in *--print-upx-max-bytes*) echo 99999999 ;; '
+                           '*--print-upx*) echo \'["linux-x64-glibc"]\' ;; esac',
+                # A version line, then more than a pipe holds.
+                "upx": 'case "$1" in --version) echo "upx 5.2.0"; '
+                       'head -c 300000 /dev/zero | tr "\\0" x; echo ;; '
+                       '--best) printf small > "$4" ;; -t) exit 0 ;; esac',
+            }
+            for name, body in stubs.items():
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+                (root / "bin" / name).chmod(0o755)
+            # The shell's tools and no others: no curl, so the bug's way out
+            # -- download the pinned upx -- cannot reach the network.
+            (root / "sysbin").mkdir()
+            for name in (*CiSandbox.SYSTEM, "sha256sum", "tar"):
+                found = shutil.which(name, path="/usr/local/bin:/usr/bin:/bin")
+                if found:
+                    (root / "sysbin" / name).symlink_to(found)
+            game = root / "game"
+            game.write_bytes(b"x" * 4096)
+            got = subprocess.run(["bash", "tools/upx_pack.sh", "linux-x64-glibc", str(game)],
+                                 cwd=root, capture_output=True, text=True, timeout=60,
+                                 stdin=subprocess.DEVNULL,
+                                 env={**os.environ, "PATH": f"{root / 'bin'}:{root / 'sysbin'}"})
+            return got.returncode, got.stdout + got.stderr, game.read_bytes()
+
+    def test_a_upx_that_says_more_than_a_pipe_holds_is_used(self):
+        if sys.platform == "win32":
+            self.skipTest("the script is bash")
+        script = (REPO / "tools" / "upx_pack.sh").read_text()
+        code, out, packed = self.run_pack(script)
+        self.assertEqual(code, 0, out)
+        self.assertIn("using the upx already here", out)
+        self.assertEqual(packed, b"small")
+        self.assertNotIn("| head -1", script)
+        code, out, packed = self.run_pack(script.replace("| sed -n 1p", "| head -1"))
+        self.assertNotIn("using the upx already here", out)
 
 
 class UpxDefaultIsWhatCiStartsTest(unittest.TestCase):
@@ -2136,10 +2211,34 @@ class UpxDefaultIsWhatCiStartsTest(unittest.TestCase):
         enabled = re.search(r"^enabled\s*=\s*(\[[^\]]*\])", toml, re.M).group(1)
         self.assertEqual(json.loads(enabled), cfgmod.DEFAULTS["upx"]["enabled"])
 
-    def test_the_default_is_what_ci_starts(self):
+    def started_by_the_linux_jobs(self) -> tuple[set[str], set[str]]:
+        """(natively, emulated): the targets whose archive the Linux jobs
+        unzip and start, each run on the machine its job runs on --
+        tools/ci/linux.sh's release, and the two run jobs."""
+        if sys.platform == "win32":
+            self.skipTest("the jobs are bash")
+        native, emulated = set(), set()
+        for target, machine in (("linux-x64-glibc", "x86_64"), ("linux-arm64-glibc", "aarch64"),
+                                ("linux-riscv64-glibc", "riscv64"), ("linux-riscv64-glibc", "x86_64"),
+                                ("linux-x64-musl", "x86_64"), ("linux-x64-glibc-drm", "x86_64"),
+                                ("linux-arm64-glibc-drm", "aarch64")):
+            with linux_job(target, machine) as (code, out, calls, root):
+                self.assertEqual(code, 0, out)
+                unzip = [c for c in calls if c.startswith(f"unzip -q {target}-build.zip -d ")]
+                if unzip:
+                    ship = unzip[0].split(" -d ")[1]
+                    launch = next(c for c in calls if c.startswith("xvfb-run ")
+                                  and c.endswith(f"{ship}/demo"))
+                    (emulated if "qemu-" in launch else native).add(target)
         text = (WORKFLOW_DIR / "_linux.yml").read_text()
-        native = self.started_from_the_archive(text)
-        emulated = self.started_from_the_archive(text, emulated=True)
+        runs = RunJobsStartTheShippedBinaryTest()
+        for job, target in RunJobsStartTheShippedBinaryTest.JOBS.items():
+            if runs.started(text, job, target) == []:
+                native.add(target)
+        return native, emulated
+
+    def test_the_default_is_what_ci_starts(self):
+        native, emulated = self.started_by_the_linux_jobs()
         # Started and packable: the default, exactly.
         self.assertEqual((native | emulated) - set(cfgmod.UPX_BY_NAME_ONLY),
                          set(cfgmod.DEFAULTS["upx"]["enabled"]))
@@ -2149,12 +2248,12 @@ class UpxDefaultIsWhatCiStartsTest(unittest.TestCase):
         """Both of its jobs start its archive -- the board's natively, the
         fallback under the emulator -- and UPX packs it only when a game names
         it: never by default, never by a group (Omar, 2026-11-15)."""
-        text = (WORKFLOW_DIR / "_linux.yml").read_text()
+        native, emulated = self.started_by_the_linux_jobs()
         for target, emulator in self.EMULATED.items():
             with self.subTest(target=target):
-                self.assertIn(target, self.started_from_the_archive(text))
-                self.assertIn(target, self.started_from_the_archive(text, emulated=True))
-                self.assertIn(emulator, text)
+                self.assertIn(target, native)
+                self.assertIn(target, emulated)
+                self.assertIn(emulator, LINUX_SH.read_text())
                 self.assertNotIn(target, cfgmod.DEFAULTS["upx"]["enabled"])
                 self.assertIn(target, cfgmod.UPX_TARGETS)
                 self.assertNotIn(target, cfgmod.UPX_REFUSED)
@@ -2228,6 +2327,27 @@ class UpxDefaultIsWhatCiStartsTest(unittest.TestCase):
                              r"Measured on linux-x64-glibc at (commit )?[0-9a-f]{7}")
 
 
+LINUX_SH = REPO / "tools" / "ci" / "linux.sh"
+
+
+def linux_function(name: str, text: str | None = None) -> str:
+    """One function of tools/ci/linux.sh, with the bodies of the functions of
+    that file it calls appended: what a step of a Linux job runs."""
+    functions = shell_functions(text if text is not None else LINUX_SH.read_text())
+    out, todo, seen = [], [name], set()
+    while todo:
+        fn = todo.pop(0)
+        if fn in seen or fn not in functions:
+            continue
+        seen.add(fn)
+        body = functions[fn][2]
+        out.append(f"{fn}() {{\n{body}}}\n")
+        # A call starts a command: a line, a $( ), or after ; && || |.
+        todo += [f for f in functions
+                 if re.search(rf"(?m)(?:^\s*|\$\(|[;&|]\s*){re.escape(f)}(?=\s|$|\))", body)]
+    return "\n".join(out)
+
+
 class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
     """musl-x64-run and drm-x64-run start the binary in the archive their
     build job ships -- packed, where [upx] packs it -- and not a copy taken
@@ -2235,9 +2355,11 @@ class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
     turned on for them, which is what made turning it on unobservable."""
 
     JOBS = {"musl-x64-run": "linux-x64-musl", "drm-x64-run": "linux-x64-glibc-drm"}
+    FUNCTIONS = {"musl-x64-run": "musl_run", "drm-x64-run": "drm_run"}
 
-    def started(self, text: str, job: str, target: str) -> list[str]:
-        """What is wrong with `job` in the workflow `text`."""
+    def started(self, text: str, job: str, target: str, script: str | None = None) -> list[str]:
+        """What is wrong with `job` in the workflow `text`, and in the
+        function of tools/ci/linux.sh (or of `script`) it runs."""
         import tempfile as _tempfile
         with _tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "_linux.yml"
@@ -2246,19 +2368,30 @@ class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
         wrong = []
         if f"name: {target}-build\n" not in block:
             wrong.append(f"{job} does not download {target}-build, the archive that ships")
-        unzipped = re.search(rf"unzip -q (\S+)/{re.escape(target)}-build\.zip -d (\S+)\n", block)
-        if not unzipped:
-            wrong.append(f"{job} does not unzip {target}-build.zip")
-            return wrong
-        folder = unzipped.group(2)
-        if f'-v "$PWD/{folder}:/app:ro"' not in block:
+        code = block
+        if f"rmp ci linux run {target}" in block:
+            code += "\n" + linux_function(self.FUNCTIONS[job], script)
+        unzipped = re.search(rf"unzip -q (\S+)/{re.escape(target)}-build\.zip -d (\S+)\n", code)
+        if unzipped:
+            folder = unzipped.group(2)
+        else:
+            # The script's form: the archive the run job downloaded, unpacked
+            # by unpack() into a folder of its own.
+            zipped = re.search(rf'zip=\$\(artifact {re.escape(target)} {re.escape(target)}-build\.zip\)',
+                               code)
+            unpacked = re.search(r'unpack "\$zip" (\S+) "\$name"', code)
+            if not (zipped and unpacked and 'unzip -q "$zip" -d "$dir"' in code):
+                wrong.append(f"{job} does not unzip {target}-build.zip")
+                return wrong
+            folder = unpacked.group(1)
+        if f'-v "$PWD/{folder}:/app:ro"' not in code:
             wrong.append(f"{job} does not mount the unzipped archive ({folder}) as /app")
-        runs = re.findall(r'-v "\$PWD/([\w-]+):/app:ro"', block)
+        runs = re.findall(r'-v "\$PWD/([\w/-]+):/app:ro"', code)
         # The one that boots the binary that ships; a headless golden-frame run
         # beside it may mount its own folder, never the archive's.
         if folder not in runs:
             wrong.append(f"{job} starts nothing from {folder}")
-        if job == "drm-x64-run" and "-headless" in block:
+        if job == "drm-x64-run" and "-headless" in without_comments(code):
             wrong.append(f"{job} still downloads an unpacked copy")
         return wrong
 
@@ -2268,20 +2401,30 @@ class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertEqual(self.started(text, job, target), [])
 
+    def test_a_script_that_starts_a_copy_fails_it(self):
+        """Seen red: drm_run mounting the folder the archive was never
+        unpacked into."""
+        text = (WORKFLOW_DIR / "_linux.yml").read_text()
+        script = LINUX_SH.read_text().replace('unpack "$zip" build/ci/drm-bin "$name"',
+                                              'unpack "$zip" build/ci/drm-zip "$name"')
+        self.assertIn("drm-x64-run does not mount the unzipped archive (build/ci/drm-zip) as /app",
+                      self.started(text, "drm-x64-run", "linux-x64-glibc-drm", script))
+
     def test_musl_starts_it_under_xvfb_in_our_image(self):
-        block = job_block(WORKFLOW_DIR / "_linux.yml", "musl-x64-run")
-        step = step_block(block, "The archive it ships starts on Alpine")
+        block = linux_function("musl_run")
+        step = stage_block(block, "The archive it ships starts on Alpine")
         self.assertIn("timeout 180 xvfb-run", step)
         # Without an init, xvfb-run is PID 1 and waits for ever: see the step.
         self.assertIn("docker run --rm --init --network none", step)
-        self.assertIn('            "$RUN_IMAGE" \\\n            timeout 180 xvfb-run', step)
-        self.assertIn('then RC=0; else RC=$?; fi', step)
+        self.assertIn('      "$image" \\\n      timeout 180 xvfb-run', step)
+        self.assertIn('then rc=0; else rc=$?; fi', step)
         # The desktop comes with the image now; nothing is installed.
         self.assertNotIn("apk", step)
-        # The headless golden frame stays, after the read of what it needs.
-        headless = step_block(block, "Boot and render the headless build on Alpine")
-        self.assertIn('"$RUN_IMAGE"', headless)
-        self.assertIn("RAY_TEST_RENDER_OK", headless)
+        # The headless golden frame stays, after the read of what it needs,
+        # held to every marker -- RAY_TEST_RENDER_OK too (ci_boot_check).
+        headless = stage_block(block, "Boot and render the headless build on Alpine")
+        self.assertIn('"$image"', headless)
+        self.assertRegex(headless, r'ci_boot_check "\$out"\n')
 
     def test_the_old_jobs_fail_it(self):
         """Seen red: the jobs as they were, started from copies uploaded before
@@ -2307,104 +2450,111 @@ class Riscv64StartsUnderQemuTest(unittest.TestCase):
     Xvfb with riscv64 Mesa's llvmpipe, held to the markers every other boot is
     held to, its exit status read, and nothing installed at job time."""
 
-    STEP = "The archive starts from any folder, under QEMU"
     GLFW = REPO / "thirdparty" / "raylib" / "src" / "external" / "glfw" / "src"
 
-    def block(self) -> str:
-        return job_block(WORKFLOW_DIR / "_linux.yml", "riscv64")
-
-    def wrong(self, block: str) -> list[str]:
-        """What is wrong with the riscv64 job `block`: empty when it starts the
-        binary it ships the way the docstring says."""
-        if f"      - name: {self.STEP}\n" not in block:
-            return [f"no step '{self.STEP}': the riscv64 binary is never started"]
-        step = step_block(block, self.STEP)
-        code = without_comments(step)
+    def wrong(self, mutate: tuple[str, str] | None = None) -> list[str]:
+        """What is wrong with how tools/ci/linux.sh (with `mutate` made to it)
+        starts the riscv64 archive on an x86-64 machine: empty when it starts
+        the binary it ships the way the docstring says. Run, every way it can
+        go wrong, in a CiSandbox."""
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
         wrong = []
-        if not re.search(r"^        timeout-minutes: \d+$", step, re.M):
-            wrong.append("the step has no timeout-minutes of its own")
-        zipped = block.find("zip -r ../linux-riscv64-glibc-build.zip")
-        if zipped < 0 or zipped > block.index(f"- name: {self.STEP}"):
-            wrong.append("it runs before Package has made the archive")
-        for part, why in (
-                ('unzip -q linux-riscv64-glibc-build.zip -d "$SHIP"',
-                 "it does not unzip the archive that ships"),
-                ("ELSEWHERE=$(mktemp -d)", "it is not started from a fresh folder"),
-                ('test "$RC" -eq 0', "its exit status is never read"),
-                ('grep -q "RAY_TEST_BOOT_OK assets_failed=0 " "$OUT"',
-                 "it does not require the boot marker with every asset loaded"),
-                ('grep -q "RAY_TEST_RENDER_OK" "$OUT"', "it does not require a rendered frame"),
-                ('grep -q "RAY_TEST_DONE_FRAMES" "$OUT"', "it does not require the last frame")):
-            if part not in code:
-                wrong.append(why)
-        for tool in ("qemu-riscv64-static", "xvfb-run"):
-            if not re.search(rf"command -v {tool} > /dev/null \\?\n?\s*\|\| \{{ echo \"FAIL: "
-                             rf"[^\n]*\"; exit 1; \}}", code):
-                wrong.append(f"a missing {tool} is not a failure that names it")
-        if re.search(r"\bexit 0\b|skip", code, re.I):
-            wrong.append("it has a way to pass without starting the game")
+        target = "linux-riscv64-glibc"
+        with linux_job(target, mutate=mutate) as (code, out, calls, root):
+            if code != 0:
+                return [f"a good start fails: {out.strip().splitlines()[-1]}"]
+            zipped = [i for i, c in enumerate(calls) if c.startswith(f"zip -qr ../{target}-build.zip")]
+            unzip = [i for i, c in enumerate(calls) if c.startswith(f"unzip -q {target}-build.zip -d ")]
+            if not unzip:
+                return ["it does not unzip the archive that ships: the binary is never started"]
+            if not zipped or zipped[0] > unzip[0]:
+                wrong.append("it runs before Package has made the archive")
+            ship = calls[unzip[0]].split(" -d ")[1]
+            starts = [c for c in calls[unzip[0]:] if c.startswith("xvfb-run ")]
+            outer = [c for c in calls[unzip[0]:] if c.startswith("timeout ") and " xvfb-run " in c]
+            if len(starts) != 1:
+                return wrong + [f"{len(starts)} launches of the game, not one"]
+            launch = starts[0]
+            for part, why in (
+                    (f"qemu-riscv64-static -L {root / 'sysroot'} {ship}/demo",
+                     "it does not start the unzipped binary under QEMU with the image as sysroot"),
+                    ("xvfb-run -a -s -screen 0 1280x720x24", "it has no X server"),
+                    ("LIBGL_ALWAYS_SOFTWARE=1", "Mesa may go looking for hardware"),
+                    (" timeout ", "nothing ends an emulator that hangs")):
+                if part not in launch:
+                    wrong.append(why)
+            if not outer:
+                wrong.append("nothing ends an X server that hangs")
+            where = (root / "calls.log.cwd").read_text().split()[-1]
+            if Path(where).resolve() in (root.resolve(), Path(ship).resolve()):
+                wrong.append("it is not started from the folder with no resources/")
+        for env, why in (({"XVFB_RC": "1"}, "its exit status is never read"),
+                         ({"XVFB_RC": "124"}, "a hang is not said to be one"),
+                         ({"XVFB_MARKERS": BOOT_MARKERS.replace("RAY_TEST_RENDER_OK", "x")},
+                          "it does not require a rendered frame"),
+                         ({"XVFB_MARKERS": BOOT_MARKERS.replace("assets_failed=0", "assets_failed=1")},
+                          "it does not require the boot marker with every asset loaded"),
+                         ({"XVFB_MARKERS": BOOT_MARKERS.replace("RAY_TEST_DONE_FRAMES", "x")},
+                          "it does not require the last frame")):
+            with linux_job(target, env=env, mutate=mutate) as (code, out, calls, root):
+                if code == 0:
+                    wrong.append(why)
+                elif env.get("XVFB_RC") == "124" and "did not finish within 120 s" not in out:
+                    wrong.append(why)
+        for tool in ("qemu-riscv64-static", "xvfb-run", "libXrandr.so.2", "ld-linux-riscv64-lp64d.so.1"):
+            with linux_job(target, without=(tool,), mutate=mutate) as (code, out, calls, root):
+                if code == 0 or tool not in out.split("FAIL:")[-1]:
+                    wrong.append(f"a missing {tool} is not a failure that names it")
+        code = without_comments(stage_block(LINUX_SH.read_text() if not mutate else
+                                            LINUX_SH.read_text().replace(*mutate),
+                                            "The archive starts from any folder"))
+        riscv = without_comments(linux_function("archive_from_anywhere", LINUX_SH.read_text()
+                                                if not mutate else LINUX_SH.read_text().replace(*mutate)))
         for fetch in ("apt-get", "apt ", "curl ", "wget ", "pip ", "docker ", "podman "):
-            if fetch in code:
+            if fetch in riscv:
                 wrong.append(f"it fetches something at job time ({fetch.strip()})")
-        launches = [line for _, line in logical_lines(code) if "RAY_TEST_MAX_FRAMES=" in line]
-        if len(launches) != 1:
-            return wrong + [f"{len(launches)} launches of the game, not one"]
-        launch = launches[0]
-        for part, why in (
-                ('qemu-riscv64-static -L / "$SHIP/${{ inputs.project_name }}"',
-                 "it does not start the unzipped binary under QEMU with the image as sysroot"),
-                ('xvfb-run -a -s "-screen 0 1280x720x24"', "it has no X server"),
-                ("LIBGL_ALWAYS_SOFTWARE=1", "Mesa may go looking for hardware"),
-                ("timeout ", "nothing ends an emulator that hangs"),
-                ("< /dev/null", "the game can read the step's stdin"),
-                ("; then RC=0; else RC=$?; fi", "its exit status is not kept")):
-            if part not in launch:
-                wrong.append(why)
-        if re.search(r"\|\|\s*true\b", launch):
-            wrong.append("its exit status is thrown away")
-        cd = code.find('cd "$ELSEWHERE"\n')
-        if cd < 0 or cd > code.index("RAY_TEST_MAX_FRAMES="):
-            wrong.append("it is not started from the folder with no resources/")
+        if re.search(r"\bexit 0\b|skip", riscv, re.I):
+            wrong.append("it has a way to pass without starting the game")
         return wrong
 
     def test_the_job_starts_what_it_ships(self):
-        self.assertEqual(self.wrong(self.block()), [])
+        self.assertEqual(self.wrong(), [])
+        self.assertIn("rmp ci linux release linux-riscv64-glibc\n",
+                      job_block(WORKFLOW_DIR / "_linux.yml", "riscv64") + "\n")
 
     def test_the_static_only_job_fails_it(self):
-        """Seen red: the job as it was, with no step that starts anything."""
-        block = self.block()
-        at = block.index(f"      - name: {self.STEP}\n")
-        end = block.find("\n      - ", at + 1)
-        old = block[:at] + (block[end + 1:] if end >= 0 else "")
-        self.assertEqual(self.wrong(old), [f"no step '{self.STEP}': the riscv64 binary is "
-                                           "never started"])
+        """Seen red: the job as it was, with nothing that starts the archive."""
+        self.assertEqual(self.wrong(('    linux-riscv64-glibc)\n      if native "$target"; then\n'
+                                     '        limit=300',
+                                     '    linux-riscv64-glibc)\n      return 0\n'
+                                     '      if native "$target"; then\n        limit=300')),
+                         ["it does not unzip the archive that ships: the binary is never started"])
 
     def test_every_way_of_getting_it_wrong_fails(self):
-        block = self.block()
-        step = step_block(block, self.STEP)
         mutations = {
-            "no stdin from /dev/null": ("< /dev/null", ""),
-            "the status thrown away": ("; then RC=0; else RC=$?; fi", " || true"),
-            "the status never read": ('test "$RC" -eq 0', "true"),
-            "no sysroot": ("qemu-riscv64-static -L / ", "qemu-riscv64-static "),
-            "not emulated": ("qemu-riscv64-static -L / ", ""),
-            "hardware GL": ("LIBGL_ALWAYS_SOFTWARE=1 ", ""),
-            "no timeout": ("timeout ", "nice "),
-            "started from the archive's folder": ('cd "$ELSEWHERE"\n', 'cd "$SHIP"\n'),
-            "no render marker": ('grep -q "RAY_TEST_RENDER_OK" "$OUT"', "true"),
-            "assets may fail": ("RAY_TEST_BOOT_OK assets_failed=0 ", "RAY_TEST_BOOT_OK"),
-            "a skip": ("set -euo pipefail\n", "set -euo pipefail\n"
-                       "          command -v qemu-riscv64-static || exit 0\n"),
-            "an install": ("set -euo pipefail\n", "set -euo pipefail\n"
-                           "          apt-get install -y qemu-user-static\n"),
-            "no step timeout": (re.search(r"        timeout-minutes: \d+\n", step).group(0), ""),
-            "a missing qemu passes": ("command -v qemu-riscv64-static > /dev/null",
-                                      "command -v qemu-riscv64-static > /dev/null || true"),
+            "the status never read": ('[ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"', "true"),
+            "a hang not said": ('[ "$rc" -ne 124 ] || ci_fail "it did not finish within $limit s"', "true"),
+            "no sysroot": ('qemu-riscv64-static -L "$root")', "qemu-riscv64-static)"),
+            "not emulated": ('run=(env LIBGL_ALWAYS_SOFTWARE=1 qemu-riscv64-static -L "$root")',
+                             "run=(env LIBGL_ALWAYS_SOFTWARE=1)"),
+            "hardware GL": ('run=(env LIBGL_ALWAYS_SOFTWARE=1 qemu-riscv64-static', "run=(env qemu-riscv64-static"),
+            "no timeout": ('        timeout "$limit" ${run[@]', '        ${run[@]'),
+            "no X server timeout": ('RAY_TEST_MAX_FRAMES=10 timeout "$((limit + 60))" \\\n        xvfb-run',
+                                    'RAY_TEST_MAX_FRAMES=10 \\\n        xvfb-run'),
+            "started from the archive's folder": ('(cd "$elsewhere" &&', '(cd "$ship" &&'),
+            "no markers read": ('  ci_boot_check "$out"\n  echo "PASS: the archive runs from any folder"',
+                                '  echo "PASS: the archive runs from any folder"'),
+            "a skip": ('        command -v qemu-riscv64-static > /dev/null || ci_fail "the image has no qemu-riscv64-static"',
+                       '        command -v qemu-riscv64-static > /dev/null || exit 0'),
+            "an install": ('        local root=${RMP_CI_SYSROOT:-/}',
+                           '        local root=${RMP_CI_SYSROOT:-/}\n        apt-get install -y qemu-user-static'),
+            "a missing qemu passes": ('command -v qemu-riscv64-static > /dev/null || ci_fail',
+                                      'command -v qemu-riscv64-static > /dev/null || true || ci_fail'),
         }
-        for name, (old, new) in mutations.items():
+        for name, change in mutations.items():
             with self.subTest(mutation=name):
-                self.assertIn(old, step)
-                self.assertNotEqual(self.wrong(block.replace(step, step.replace(old, new))), [])
+                self.assertNotEqual(self.wrong(change), [])
 
     def glfw_opens(self) -> set[str]:
         """The sonames GLFW dlopens on X11 with GLX: x11_init.c and glx_context.c."""
@@ -2414,8 +2564,8 @@ class Riscv64StartsUnderQemuTest(unittest.TestCase):
         return names
 
     def asked_for(self, step: str) -> set[str]:
-        """The riscv64 libraries the step requires before it starts the game."""
-        loop = re.search(r"for LIB in ([^;]*); do", " ".join(without_comments(step)
+        """The riscv64 libraries the script requires before it starts the game."""
+        loop = re.search(r"for lib in ([^;]*); do", " ".join(without_comments(step)
                                                                 .replace("\\\n", " ").split()))
         return set(loop.group(1).split()) if loop else set()
 
@@ -2426,7 +2576,7 @@ class Riscv64StartsUnderQemuTest(unittest.TestCase):
         opens = self.glfw_opens()
         self.assertGreaterEqual(len(opens), 10, opens)
         self.assertTrue({"libX11.so.6", "libGLX.so.0", "libXrandr.so.2"} <= opens, opens)
-        step = step_block(self.block(), self.STEP)
+        step = linux_function("archive_from_anywhere")
         asked = self.asked_for(step)
         self.assertEqual(opens - asked, set(), "the step does not ask for these")
         # And what is not GLFW's: the loader, and Mesa's GLX with its rasteriser.
@@ -2437,8 +2587,8 @@ class Riscv64StartsUnderQemuTest(unittest.TestCase):
                          {"libXrandr.so.2"})
 
     def test_nothing_says_it_is_never_run(self):
-        for path in (WORKFLOW_DIR / "_linux.yml", REPO / "README.md", REPO / "TECHNICAL.md",
-                     REPO / "CLAUDE.md", REPO / "rmp.toml"):
+        for path in (WORKFLOW_DIR / "_linux.yml", LINUX_SH, REPO / "README.md",
+                     REPO / "TECHNICAL.md", REPO / "CLAUDE.md", REPO / "rmp.toml"):
             text = " ".join(path.read_text().replace("#", " ").split())
             for said in (r"Static checks only", r"no riscv64 runner to boot",
                          r"RISC-V has no runner", r"RISC-V[^.]* never run",
@@ -2551,6 +2701,62 @@ def workflow_images(text: str) -> list[tuple[int, str, str]]:
     return found
 
 
+def shell_functions(text: str) -> dict[str, tuple[int, int, str]]:
+    """name -> (first line, last line, body) of every `name() {` ... `}` at
+    the left margin of a shell script."""
+    out = {}
+    for m in re.finditer(r"(?m)^([a-z_][a-z0-9_]*)\(\) \{\n(.*?)^\}$", text, re.S):
+        first = text.count("\n", 0, m.start()) + 1
+        out[m.group(1)] = (first, first + m.group(0).count("\n"), m.group(2))
+    return out
+
+
+def ci_script_images(folder: Path = REPO / "tools" / "ci") -> list[tuple[str, int, str, str]]:
+    """(script, line, how it is named, the image) for every image a tools/ci/
+    script pulls or starts, its `"$image"` followed to what the function it is
+    in assigns: $(build_image) and $(run_image) to the image they default to
+    (with thirdparty/FROZEN_VERSIONS.md's digest), and an argument to the
+    pattern the function holds it to. What cannot be followed stays "$image",
+    which not_ghcr() refuses."""
+    pins = cfgmod.frozen_versions()
+    found = []
+    for path in sorted(folder.glob("*.sh")):
+        text = without_comments(path.read_text(encoding="utf-8"))
+        functions = shell_functions(text)
+
+        def default_of(fn: str) -> str:
+            body = functions.get(fn, (0, 0, ""))[2]
+            m = re.search(r'\$\{[A-Z_]+:-([^}@]+)@\$\(frozen ([a-z0-9_]+)\)\}', body)
+            return f"{m.group(1)}@{pins.get(m.group(2), '?')}" if m else f"$({fn})"
+
+        for number, line in logical_lines(text):
+            for command in re.finditer(r"\b(docker|podman)\s+(run|pull|create)\b(.*)", line):
+                words = re.findall(r'"[^"]*"|\'[^\']*\'|\S+', command.group(3))
+                skip = False
+                for word in words:
+                    if skip:
+                        skip = False
+                        continue
+                    if word.startswith("-"):
+                        skip = "=" not in word and word not in DOCKER_FLAGS
+                        continue
+                    image = word.strip("'\"")
+                    body = next((b for first, last, b in functions.values()
+                                 if first <= number <= last), "")
+                    if image == "$image":
+                        assigned = re.search(r'image=(?:\$\((build_image|run_image)\)|(\$\{1:-\}))',
+                                             body)
+                        if assigned and assigned.group(1):
+                            image = default_of(assigned.group(1))
+                        elif assigned:
+                            held = re.search(r'^\s+(ghcr\.io/[\w./-]+@sha256:)\*\)', body, re.M)
+                            image = held.group(1) + "*" if held else image
+                    found.append((path.name, number, f"{command.group(1)} {command.group(2)}",
+                                  image))
+                    break
+    return found
+
+
 def not_ghcr(image: str) -> str | None:
     """Why `image` is not one of ours on ghcr.io, or None when it is."""
     if image in BUILD_IMAGE_EXPRESSIONS:
@@ -2612,8 +2818,31 @@ class NoDockerHubImageTest(unittest.TestCase):
         found = []
         for path in sorted(WORKFLOW_DIR.glob("*.yml")):
             found += self.offenders(path.name, path.read_text(encoding="utf-8"))
+        # And the scripts the jobs run, where their containers are started.
+        for name, number, how, image in ci_script_images():
+            why = not_ghcr(image)
+            if why and (name, image) not in self.ALLOWED:
+                found.append(f"tools/ci/{name}:{number}: {how} {image} -- {why}")
+        for path in sorted((REPO / "tools" / "ci").glob("*.sh")):
+            if "docker.io" in without_comments(path.read_text(encoding="utf-8")):
+                found.append(f"tools/ci/{path.name}: names docker.io")
         self.assertEqual(found, [], "pull it from an image of ours on ghcr.io, or add it "
                                     "to ALLOWED with the reason:\n  " + "\n  ".join(found))
+
+    def test_a_script_that_starts_another_registrys_image_is_found(self):
+        """Seen red: a job's script starting Docker Hub's alpine, by name and
+        through a variable nothing pins."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "job.sh").write_text(
+                'boot() {\n  docker run --rm --init alpine:3.20 /app/game\n}\n'
+                'other() {\n  image=$SOMETHING\n  docker run --rm --init "$image" x\n}\n'
+                'held() {\n  local image=${1:-}\n  case "$image" in\n'
+                '    ghcr.io/omardev29/rmp-image-build-riscv64@sha256:*) ;;\n  esac\n'
+                '  docker pull -q "$image"\n}\n')
+            found = [(how, image, not_ghcr(image)) for _, _, how, image in ci_script_images(folder)]
+        self.assertEqual([(h, i) for h, i, why in found if why],
+                         [("docker run", "alpine:3.20"), ("docker run", "$image")], found)
 
     def test_it_reads_every_image_the_workflows_name(self):
         """The ones that are there, found: a reader that finds nothing passes
@@ -2623,13 +2852,22 @@ class NoDockerHubImageTest(unittest.TestCase):
         build = "ghcr.io/omardev29/rmp-image-build@sha256:"
         self.assertIn(("_linux.yml", "image:", "${{ inputs.build_image }}"), images)
         self.assertIn(("ci.yml", "image:", "${{ needs.config.outputs.build_image }}"), images)
-        self.assertIn(("_linux.yml", "docker run", "${{ inputs.build_image }}"), images)
         self.assertTrue(any(n == "web-backends.yml" and i.startswith(build)
                             for n, _, i in images))
-        musl = {i for n, how, i in images if n == "_linux.yml" and how == "docker run"
+        # tools/ci/linux.sh starts the build image (DRM), the run image
+        # (musl) and, on a RISC-V board, the riscv64 image: each followed to
+        # its pin.
+        scripts = {(n, how, i) for n, _, how, i in ci_script_images()}
+        pins = cfgmod.frozen_versions()
+        self.assertIn(("linux.sh", "docker run",
+                       f"ghcr.io/omardev29/rmp-image-build@{pins['build_image_digest']}"), scripts)
+        musl = {i for n, how, i in scripts if n == "linux.sh" and how == "docker run"
                 and "rmp-image-run-alpine" in i}
-        self.assertEqual(len(musl), 1, images)
+        self.assertEqual(len(musl), 1, scripts)
         self.assertRegex(musl.pop(), RUN_IMAGE_RE)
+        self.assertIn(("linux.sh", "docker run", "ghcr.io/omardev29/rmp-image-build-riscv64@sha256:*"),
+                      scripts)
+        self.assertFalse([i for _, _, i in scripts if i.startswith("$")], scripts)
 
     def test_the_old_musl_job_fails_it(self):
         """Seen red: musl-x64-run as it was, two pulls of alpine@sha256:."""
@@ -2695,8 +2933,17 @@ class MuslRunImageTest(unittest.TestCase):
     LINUX = WORKFLOW_DIR / "_linux.yml"
 
     def wrong_with(self, block: str) -> list[str]:
-        """What is wrong with the musl-x64-run job `block`."""
+        """What is wrong with the musl-x64-run job `block` and, when it runs
+        `rmp ci linux run linux-x64-musl`, with tools/ci/linux.sh's musl_run."""
         wrong = []
+        if "rmp ci linux run linux-x64-musl" in block:
+            script = linux_function("musl_run")
+            # Its image is RUN_IMAGE, or the digest FROZEN_VERSIONS.md pins.
+            if "image=$(run_image)" not in script or \
+                    'echo "${RUN_IMAGE:-ghcr.io/omardev29/rmp-image-run-alpine@$(frozen run_alpine_digest)}"' \
+                    not in LINUX_SH.read_text():
+                wrong.append("musl_run does not start RUN_IMAGE")
+            block = block + "\n" + script.replace('"$image"', '"$RUN_IMAGE"')
         code = without_comments(block)
         image = re.search(r"^      RUN_IMAGE: '(.*)'$", block, re.M)
         if not image or not RUN_IMAGE_RE.fullmatch(image.group(1)):
@@ -2743,38 +2990,36 @@ class MuslRunImageTest(unittest.TestCase):
         self.assertEqual(everywhere, ["_linux.yml"])
 
     def test_what_it_needs_is_read_before_it_boots(self):
-        block = job_block(self.LINUX, "musl-x64-run")
-        read = step_block(block, "It needs nothing but musl")
-        self.assertIn('python3 tools/binary_check.py elf --musl '
-                      '"musl-bin/${{ inputs.project_name }}"', read)
-        self.assertLess(block.index("- name: It needs nothing but musl"),
-                        block.index("- name: Boot and render the headless build on Alpine"))
+        block = linux_function("musl_run")
+        read = stage_block(block, "It needs nothing but musl")
+        self.assertIn('headless=$(artifact linux-x64-musl "build/memory/$name")', read)
+        self.assertIn('python3 tools/binary_check.py elf --musl "$headless"', read)
+        self.assertLess(block.index('ci_stage "It needs nothing but musl"'),
+                        block.index('ci_stage "Boot and render the headless build on Alpine"'))
+        # What the job downloads is where artifact() looks.
+        job = job_block(self.LINUX, "musl-x64-run")
+        self.assertIn("name: linux-x64-musl-headless\n          path: build/ci/linux-x64-musl/build/memory\n", job)
+        self.assertIn("name: linux-x64-musl-build\n          path: build/ci/linux-x64-musl\n", job)
 
     def run_manifest_step(self, image: str):
-        """The job's first step, with RUN_IMAGE set to `image` and a docker
-        that writes down what it was asked."""
-        import subprocess
-        import textwrap
-        step = step_block(job_block(self.LINUX, "musl-x64-run"), "Run image manifest")
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        script = script.replace("${{ github.token }}", "t").replace("${{ github.actor }}", "a")
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            stub = root / "docker"
-            stub.write_text('#!/bin/sh\necho "$*" >> "$(dirname "$0")/asked"\ncat > /dev/null\n')
-            stub.chmod(0o755)
-            got = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True,
-                                 text=True, stdin=subprocess.DEVNULL, timeout=60,
-                                 env=dict(os.environ, RUN_IMAGE=image,
-                                          PATH=f"{root}:{os.environ['PATH']}"))
-            asked = (root / "asked").read_text() if (root / "asked").exists() else ""
-        return got.returncode, got.stdout + got.stderr, asked
+        """`rmp ci linux run linux-x64-musl` with RUN_IMAGE set to `image`, a
+        docker that writes down what it was asked, and nothing downloaded."""
+        box = CiSandbox({**LINUX_STUBS, "docker": "cat > /dev/null"})
+        try:
+            (box.root / "thirdparty").mkdir()
+            (box.root / "thirdparty" / "FROZEN_VERSIONS.md").write_text("")
+            code, out = box.run("tools/ci/linux.sh", "run", "linux-x64-musl",
+                                env={"RUN_IMAGE": image})
+            asked = "\n".join(c for c in box.calls() if c.startswith("docker "))
+        finally:
+            box.close()
+        return code, out, asked
 
     def test_the_placeholder_fails_the_job_saying_so(self):
         """Seen red: the zeros that stand in before the image is published
         stop the job at its first step, with what to do, and pull nothing."""
         if sys.platform == "win32":
-            self.skipTest("the step is bash")
+            self.skipTest("the job is bash")
         zeros = "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "0" * 64
         code, out, asked = self.run_manifest_step(zeros)
         self.assertNotEqual(code, 0, out)
@@ -2783,7 +3028,9 @@ class MuslRunImageTest(unittest.TestCase):
         self.assertEqual(asked, "")
         real = "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "0" * 63 + "1"
         code, out, asked = self.run_manifest_step(real)
-        self.assertEqual(code, 0, out)
+        # Past the manifest, it stops where nothing was downloaded.
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("no build/memory/demo: run `rmp ci linux release linux-x64-musl` first", out)
         self.assertIn(f"pull -q {real}", asked)
         self.assertIn(f"run --rm --network none {real} cat /etc/rmp-image-run-alpine.json", asked)
 
@@ -3823,24 +4070,24 @@ class AFailedBootFailsTheRunTest(unittest.TestCase):
         elif "#else" not in stop[exit_at:] or stop.find("#endif", exit_at) < stop.find("#else",
                                                                                         exit_at):
             out.append("a failed boot is not said where no status is read")
-        step = linux[linux.index("- name: Boot and render through DRM/KMS"):]
-        step = step[:step.index("\n      - ", 1)]
-        nocard = step.find("NOCARD=$(docker run")
-        if nocard < 0:
+        # drm-x64-run's stage of tools/ci/linux.sh (drm_run).
+        step = stage_block(linux_function("drm_run", linux), "Boot and render through DRM/KMS")
+        end = step.find('> "$nocard" 2>&1 < /dev/null; then rc=0; else rc=$?; fi')
+        start = step.rfind("if docker run", 0, end)
+        if end < 0 or start < 0:
             out.append("drm-x64-run does not start the binary with no card")
         else:
-            command = step[nocard:step.index("2>&1); then RC=0", nocard)]
+            command = step[start:end]
             if "--device" in command or "RAY_TEST_MAX_FRAMES" not in command:
                 out.append("the no-card start is handed a card, or no frame budget")
-            for wanted in ('grep -q "RAY_TEST_BOOT_FAIL no window" <<< "$NOCARD"',
-                           'test "$RC" -eq 1'):
-                if wanted not in step[nocard:]:
+            for wanted in ('grep -q "RAY_TEST_BOOT_FAIL no window" "$nocard"',
+                           '[ "$rc" -eq 1 ]'):
+                if wanted not in step[end:]:
                     out.append(f"the no-card start does not require: {wanted}")
         return out
 
     def sources(self):
-        return ((REPO / "src" / "rmp" / "app" / "app.cpp").read_text(),
-                (WORKFLOW_DIR / "_linux.yml").read_text())
+        return ((REPO / "src" / "rmp" / "app" / "app.cpp").read_text(), LINUX_SH.read_text())
 
     def test_a_failed_boot_ends_the_run_with_a_failing_status(self):
         self.assertEqual(self.problems(*self.sources()), [])
@@ -3855,12 +4102,13 @@ class AFailedBootFailsTheRunTest(unittest.TestCase):
             with self.subTest(app=old):
                 self.assertIn(old, app)
                 self.assertNotEqual(self.problems(app.replace(old, new, 1), linux), [])
-        for old, new in (("NOCARD=$(docker run", "NOCARD=$(true"),
-                         ('-v "$PWD/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10 \\\n'
-                          '              "${{ inputs.build_image }}"',
-                          '-v "$PWD/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10 \\\n'
-                          '              --device /dev/dri "${{ inputs.build_image }}"'),
-                         ('test "$RC" -eq 1', 'test "$RC" -ne 0')):
+        for old, new in (('if docker run --rm --init --network none \\\n        -v "$PWD/build/ci/drm-bin',
+                          'if true --rm --init --network none \\\n        -v "$PWD/build/ci/drm-bin'),
+                         ('-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10 \\\n'
+                          '        "$image"',
+                          '-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10 \\\n'
+                          '        --device /dev/dri "$image"'),
+                         ('[ "$rc" -eq 1 ]', '[ "$rc" -ne 0 ]')):
             with self.subTest(linux=old):
                 self.assertIn(old, linux)
                 self.assertNotEqual(self.problems(app, linux.replace(old, new, 1)), [])
@@ -4337,25 +4585,39 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
         self.assertIn("this system does not say where the executable is", script)
 
     def test_linux_starts_the_unzipped_archive_from_another_folder(self):
-        text = (self.WORKFLOWS / "_linux.yml").read_text()
-        for target in ("linux-x64-glibc", "linux-arm64-glibc", "linux-riscv64-glibc"):
-            with self.subTest(target=target):
-                self.assertIn(f'unzip -q {target}-build.zip -d "$SHIP"', text)
-        # x64 and arm64 natively, riscv64 under QEMU (Riscv64StartsUnderQemuTest).
-        self.assertEqual(text.count("- name: The archive starts from any folder"), 3)
-        self.assertEqual(text.count('          cd "$ELSEWHERE"\n          RAY_TEST_MAX_FRAMES=10'), 2)
-        self.assertEqual(text.count('          cd "$ELSEWHERE"\n          if RAY_TEST_MAX_FRAMES=10'), 1)
+        """x64 and arm64 natively, riscv64 on a board and under QEMU
+        (Riscv64StartsUnderQemuTest): the archive, unzipped into a folder of
+        its own, started from another, with no resources/ in it."""
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
+        for target, machine in (("linux-x64-glibc", "x86_64"), ("linux-arm64-glibc", "aarch64"),
+                                ("linux-riscv64-glibc", "riscv64"),
+                                ("linux-riscv64-glibc", "x86_64")):
+            with self.subTest(target=target, machine=machine), \
+                    linux_job(target, machine) as (code, out, calls, root):
+                self.assertEqual(code, 0, out)
+                unzip = [c for c in calls if c.startswith(f"unzip -q {target}-build.zip -d ")]
+                self.assertEqual(len(unzip), 1, calls)
+                ship = unzip[0].split(" -d ")[1]
+                started = next(c for c in calls[calls.index(unzip[0]):] if c.startswith("xvfb-run "))
+                self.assertTrue(started.startswith("xvfb-run ") and started.endswith(f" {ship}/demo"),
+                                started)
+                where = (root / "calls.log.cwd").read_text().split()[-1]
+                self.assertNotEqual(Path(where).resolve(), root.resolve())
+                self.assertFalse((Path(ship).parent / Path(where).name / "resources").exists())
+                self.assertIn("PASS: the archive runs from any folder", out)
 
     def test_the_containers_start_the_release_from_the_root(self):
-        text = (self.WORKFLOWS / "_linux.yml").read_text()
+        text = without_comments((REPO / "tools" / "ci" / "linux.sh").read_text())
         self.assertNotIn("-w /app", text)
-        # Three: musl's headless build and its shipped archive on Alpine, and
-        # the DRM archive on vkms -- which starts a fourth time, with no card,
-        # to fail its boot (AFailedBootFailsTheRunTest).
-        self.assertEqual(text.count("            -w / -e RAY_TEST_MAX_FRAMES=10"), 3)
-        self.assertEqual(text.count('"/app/${{ inputs.project_name }}" 2>&1'), 4)
-        self.assertEqual(text.count('-v "$PWD/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10'),
+        # Four: musl's headless build and its shipped archive on Alpine, the
+        # DRM archive on vkms, and the same with no card, to fail its boot
+        # (AFailedBootFailsTheRunTest) -- each from /, the archive at /app.
+        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 4)
+        self.assertEqual(text.count('-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10'),
                          1)
+        self.assertEqual(text.count('"/app/$name" > "$'), 4)
+        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 3)
 
     def test_windows_starts_the_exe_from_another_folder_next_to_its_pack(self):
         text = (self.WORKFLOWS / "_windows.yml").read_text()
@@ -4365,7 +4627,7 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
     def test_macos_and_the_bsds_run_the_shipped_check(self):
         self.assertIn('sh tools/shipped_check.sh Ninja "" "${{ inputs.project_name }}"',
                       (self.WORKFLOWS / "_apple.yml").read_text())
-        bsd = (self.WORKFLOWS / "_bsd.yml").read_text()
+        bsd = job_code(self.WORKFLOWS / "_bsd.yml", "build")
         self.assertIn('sh tools/shipped_check.sh "$GENERATOR" "$EXTRA_CMAKE"', bsd)
         self.assertLess(bsd.index("tools/shipped_check.sh"), bsd.index("tools/render_check.sh"))
 
@@ -4487,14 +4749,62 @@ class EveryBootRequiresNoReportTest(unittest.TestCase):
                 found.append("SRC_RMP is not $PWD/src/rmp asked before the step's cd")
         return found
 
+    @staticmethod
+    def script_boots(folder: Path = REPO / "tools" / "ci") -> list[tuple[str, str]]:
+        """(where, stage) of every stage of a tools/ci/ script that starts a
+        game under a frame budget: each is held to ci_boot_check (lib.sh),
+        which is held to problems() itself."""
+        out = []
+        for path in sorted(folder.glob("*.sh")):
+            text = without_comments(path.read_text())
+            for m in re.finditer(r'ci_stage "([^"]+)"', text):
+                stage = stage_block(text[m.start():], m.group(1))
+                if "RAY_TEST_MAX_FRAMES" in stage:
+                    out.append((f"{path.name}: {m.group(1)}", stage))
+        return out
+
+    @classmethod
+    def script_problems(cls, stage: str) -> list[str]:
+        found = []
+        launch = stage.find("RAY_TEST_MAX_FRAMES")
+        if stage.find("ci_boot_check ", launch) < 0:
+            found.append("it reads no marker after it starts the game: no ci_boot_check")
+        cd = stage.find("cd ")
+        if 0 <= cd < launch and not 0 <= stage.find("SRC_RMP=$PWD/src/rmp") < cd:
+            found.append("it starts the game from another folder and does not ask "
+                         "SRC_RMP=$PWD/src/rmp before its cd")
+        return found
+
     def test_every_boot_step_requires_no_report(self):
         steps = self.boot_steps()
         for where, run in steps:
             with self.subTest(step=where):
                 self.assertEqual(self.problems(run), [])
-        # x64 and arm64 twice each, riscv64, musl's two, DRM's two, Windows, iOS.
-        self.assertGreaterEqual(len(steps), 11, [w for w, _ in steps])
+        # Windows and iOS in their workflows; x64 and arm64 twice each,
+        # riscv64, musl's two, DRM's two in tools/ci/linux.sh.
+        boots = self.script_boots()
+        for where, stage in boots:
+            with self.subTest(stage=where):
+                self.assertEqual(self.script_problems(stage), [])
+        check = shell_functions((REPO / "tools" / "ci" / "lib.sh").read_text())["ci_boot_check"][2]
+        self.assertEqual(self.problems(check), [])
+        self.assertGreaterEqual(len(steps) + len(boots), 8,
+                                [w for w, _ in steps] + [w for w, _ in boots])
         self.assertFalse([w for w, run in steps if "web_boot_test" in run])
+
+    def test_a_script_stage_that_reads_no_count_is_found(self):
+        """Seen red: the Linux boot with its ci_boot_check taken out, the
+        archive's start from another folder with SRC_RMP asked after the cd,
+        and ci_boot_check without the count."""
+        stages = dict(self.script_boots())
+        here = stages["linux.sh: Test (runtime) -- boot headless, render frames, verify pixels"]
+        self.assertNotEqual(self.script_problems(here.replace("ci_boot_check ", "true ")), [])
+        away = stages["linux.sh: The archive starts from any folder"]
+        self.assertEqual(self.script_problems(away), [])
+        self.assertNotEqual(self.script_problems(
+            away.replace("SRC_RMP=$PWD/src/rmp", "SRC_RMP=src/rmp")), [])
+        check = shell_functions((REPO / "tools" / "ci" / "lib.sh").read_text())["ci_boot_check"][2]
+        self.assertNotEqual(self.problems(check.replace("RAY_TEST_REPORTS=0$", "RAY_TEST_REPORTS")), [])
 
     def test_the_check_sees_what_it_is_for(self):
         steps = dict(self.boot_steps())
@@ -4505,9 +4815,10 @@ class EveryBootRequiresNoReportTest(unittest.TestCase):
                 spared = run.replace("[ -d src/rmp ] && ", "").replace(
                     '[ -d "$SRC_RMP" ] && ', "").replace("(Test-Path src/rmp) -and ", "")
                 self.assertNotEqual(self.problems(spared), [], "nothing spares plain C")
-        moved = next(run for run in steps.values() if "$SRC_RMP" in run)
-        late = moved.replace("SRC_RMP=$PWD/src/rmp", "SRC_RMP=src/rmp")
-        self.assertNotEqual(self.problems(late), [])
+        moved = next((run for run in steps.values() if "$SRC_RMP" in run), None)
+        if moved is not None:
+            late = moved.replace("SRC_RMP=$PWD/src/rmp", "SRC_RMP=src/rmp")
+            self.assertNotEqual(self.problems(late), [])
 
     def test_the_scripts_require_it_of_every_launch(self):
         """render_check.sh starts the game once; shipped_check.sh three times,
@@ -4857,10 +5168,9 @@ class TomlCommentsAreTrueTest(unittest.TestCase):
         section = toml_section("upx")
         self.assertNotIn("every push starts the packed\n# binary", section)
         self.assertNotIn("nothing ever executes them", section)
-        linux = (REPO / ".github" / "workflows" / "_linux.yml").read_text()
-        x64 = linux[linux.index("\n  x64:\n"):linux.index("\n  arm64:\n")]
-        self.assertLess(x64.index("- name: Package"),
-                        x64.index("- name: The archive starts from any folder"),
+        release = shell_functions(LINUX_SH.read_text())["release"][2]
+        self.assertLess(release.index('  package "$target" "$name"'),
+                        release.index('  archive_from_anywhere "$target" "$name"'),
                         "the packed binary is the one started, after Package")
 
     def test_no_comment_promises_or_retells(self):
@@ -7635,22 +7945,29 @@ class ConfigureGlibcFloorTest(unittest.TestCase):
         -- while the .toml said the floor was every Linux binary's. Each glibc
         job now gates a floor -- [linux] glibc's, or riscv64's own -- or prints
         the one it has."""
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
         jobs = self.linux_jobs()
-        gated = {"x64", "arm64"}
-        own_floor = {"riscv64"}
-        reported = {"drm-x64", "drm-arm64"}
-        for job in gated | own_floor | reported:
+        gated = {"x64": ("linux-x64-glibc", "x86_64"), "arm64": ("linux-arm64-glibc", "aarch64")}
+        own_floor = {"riscv64": ("linux-riscv64-glibc", "x86_64"),
+                     "riscv64-native": ("linux-riscv64-glibc", "riscv64")}
+        reported = {"drm-x64": ("linux-x64-glibc-drm", "x86_64"),
+                    "drm-arm64": ("linux-arm64-glibc-drm", "aarch64")}
+        for job, (target, machine) in {**gated, **own_floor, **reported}.items():
             with self.subTest(job=job):
                 self.assertIn(job, jobs)
-                body = jobs[job]
-                self.assertIn("tools/glibc_check.sh", body)
+                self.assertRegex(jobs[job], rf"rmp ci linux release {target}\n|linux\.sh board ")
+                with linux_job(target, machine) as (code, out, calls, root):
+                    self.assertEqual(code, 0, out)
+                floors = [c for c in calls if c.startswith("tools/glibc_check.sh ")]
+                self.assertEqual(len(floors), 1, calls)
                 if job in gated:
-                    self.assertIn("tools/linux_build.sh", body)
-                    self.assertNotRegex(body, r"glibc_check\.sh [^\n]* report")
+                    self.assertIn("tools/linux_build.sh build/release", calls)
+                    self.assertEqual(floors[0], "tools/glibc_check.sh build/release/demo")
                 elif job in own_floor:
-                    self.assertRegex(body, r"glibc_check\.sh [^\n]* \d+\.\d+\n")
+                    self.assertRegex(floors[0], r"^tools/glibc_check\.sh build/release/demo \d+\.\d+$")
                 else:
-                    self.assertRegex(body, r"glibc_check\.sh [^\n]* report")
+                    self.assertEqual(floors[0], "tools/glibc_check.sh build/release/demo report")
 
     def test_the_toml_says_the_floor_riscv64_is_held_to(self):
         """linux-riscv64-glibc is cross-compiled against Ubuntu 24.04's riscv64
@@ -7658,9 +7975,8 @@ class ConfigureGlibcFloorTest(unittest.TestCase):
         its floor is "the build machine's glibc" -- which is 2.39, while the
         binary needs 2.38 (__isoc23_strtol). The job holds the binary to a
         number, and that number is the one the .toml's note gives."""
-        body = self.linux_jobs()["riscv64"]
-        held = re.search(r"glibc_check\.sh build/release/\$\{\{ inputs\.project_name \}\} "
-                         r"(\d+\.\d+)\n", body)
+        held = re.search(r'bash tools/glibc_check\.sh "\$bin" (\d+\.\d+) ;;\n',
+                         linux_function("glibc_floor"))
         self.assertIsNotNone(held, "the riscv64 job does not hold the binary to a floor")
         text = (REPO / "rmp.toml").read_text()
         linux = text[text.index("\n[linux]"):]
@@ -8074,26 +8390,35 @@ class ConfigureDrmTargetTest(unittest.TestCase):
         all (see the next test), so the only way to get an aarch64 DRM binary is
         an aarch64 runner. On ubuntu-24.04 it would quietly make an x86-64 one,
         which is why the ELF machine byte is checked in the job."""
-        workflow = (REPO / ".github" / "workflows" / "_linux.yml").read_text()
-        block = re.split(r"\n  \S", workflow.split("\n  drm-arm64:", 1)[1], maxsplit=1)[0]
+        block = job_block(WORKFLOW_DIR / "_linux.yml", "drm-arm64")
         self.assertIn("runs-on: ubuntu-24.04-arm", block)
-        self.assertIn("b700", block)          # e_machine for aarch64
+        self.assertIn("rmp ci linux release linux-arm64-glibc-drm\n", block + "\n")
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
+        # e_machine for aarch64, read off the binary: an x86-64 one fails.
+        with linux_job("linux-arm64-glibc-drm", "x86_64", elf=ELF_MACHINE["linux-x64"]) as \
+                (code, out, calls, root):
+            self.assertEqual(code, 1, out)
+            self.assertIn("not a linux-arm64-glibc-drm binary (e_machine=3e00)", out)
 
     def test_drm_cannot_honour_the_glibc_floor_and_says_so_instead(self):
         """Both DRM jobs report their real floor rather than gating on one they
         cannot meet. libdrm, libgbm and libEGL come from the distribution and
         are built against ITS glibc, so linking them against an older stub set
         fails on the .so and not on anything we wrote."""
-        workflow = (REPO / ".github" / "workflows" / "_linux.yml").read_text()
-        for job in ("drm-x64", "drm-arm64"):
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
+        for job, target, machine in (("drm-x64", "linux-x64-glibc-drm", "x86_64"),
+                                     ("drm-arm64", "linux-arm64-glibc-drm", "aarch64")):
             with self.subTest(job=job):
-                block = re.split(r"\n  \S", workflow.split("\n  " + job + ":", 1)[1],
-                                 maxsplit=1)[0]
-                # The invocation, not the word. Written as assertIn("report",
-                # block) this passed with the step deleted, because the comment
-                # above it says "`report`, not a gate" -- a test that green-lit
-                # its own absence, caught by running it against the deletion.
-                self.assertRegex(block, r"glibc_check\.sh[^\n]* report\b")
+                self.assertIn(f"rmp ci linux release {target}\n",
+                              job_block(WORKFLOW_DIR / "_linux.yml", job) + "\n")
+                # The invocation, not the word: what the job ran. Written as
+                # assertIn("report", block) this passed with the step deleted,
+                # because the comment above it says "`report`, not a gate".
+                with linux_job(target, machine) as (code, out, calls, root):
+                    self.assertEqual(code, 0, out)
+                    self.assertIn("tools/glibc_check.sh build/release/demo report", calls)
         check = (REPO / "tools" / "glibc_check.sh").read_text()
         self.assertIn('[ "$WANT" = "report" ]', check)
         self.assertIn("libdrm", check)
@@ -8110,18 +8435,25 @@ class ConfigureDrmTargetTest(unittest.TestCase):
         """A job that only checks `ldd` proves the build, not the backend. DRM
         has no windowing system for xvfb to fake, so the kernel supplies a
         virtual one: vkms plus Mesa's kms_swrast."""
-        workflow = (REPO / ".github" / "workflows" / "_linux.yml").read_text()
-        self.assertIn("\n  drm-x64-run:", workflow)
-        block = re.split(r"\n  \S", workflow.split("\n  drm-x64-run:", 1)[1], maxsplit=1)[0]
-        self.assertIn("modprobe vkms", block)
+        self.assertIn("rmp ci linux run linux-x64-glibc-drm\n",
+                      job_block(WORKFLOW_DIR / "_linux.yml", "drm-x64-run") + "\n")
+        block = without_comments(linux_function("drm_run"))
+        self.assertIn("sudo modprobe vkms", block)
         # vkms and nothing else, whatever number the runner gave it: the
         # runner's own display was card1 on Azure, and raylib took it.
-        self.assertIn("sudo python3 tools/vkms_display.py --github-env \"$GITHUB_ENV\"", block)
+        self.assertIn('sudo python3 tools/vkms_display.py --github-env "$found"', block)
+        # Where root writes the card's name: not a file of the runner's in
+        # /tmp, which root may not open to write (fs.protected_regular) --
+        # PermissionError, run 48411535259.
+        self.assertIn("local found=build/ci/vkms.env\n", block)
+        self.assertNotIn("found=$(mktemp)", block)
         self.assertEqual(block.count('--device "$VKMS_CARD:/dev/dri/card0"'), 3, block)
         self.assertNotIn("--device /dev/dri", block)
-        for marker in ("RAY_TEST_BOOT_OK", "RAY_TEST_RENDER_OK", "RAY_TEST_DONE_FRAMES"):
-            with self.subTest(marker=marker):
-                self.assertIn(marker, block)
+        # Every marker: ci_boot_check (CiLibTest), after the boot and after
+        # `rmp run`.
+        boot = stage_block(block, "Boot and render through DRM/KMS")
+        self.assertIn('ci_boot_check "$out"\n', boot)
+        self.assertIn('ci_boot_check "$out"\n', stage_block(block, "rmp run on a console -- chose DRM/KMS, built, booted"))
 
     def test_the_drm_run_job_does_not_nest_a_mount_under_a_read_only_one(self):
         """docker cannot create a mountpoint inside a read-only rootfs and
@@ -8183,7 +8515,7 @@ class DocumentedTargetCountTest(unittest.TestCase):
     DOCS = ("README.md", "TECHNICAL.md", "rmp.toml", "CLAUDE.md",
             "examples/README.md", "src/main.cpp", "rmp", "rmp.ps1", "rmp.cmd")
     GLOBS = (".github/workflows/*.yml", ".github/scripts/*.py", ".github/scripts/*.js",
-             "tools/*.sh", "tools/*.py", "tests/*.py", "tests/*.h", "include/rmp/*.h",
+             "tools/*.sh", "tools/ci/*.sh", "tools/*.py", "tests/*.py", "tests/*.h", "include/rmp/*.h",
              ".claude/skills/*/SKILL.md")
 
     # One character in, one character out, so offsets survive and the line
@@ -10462,8 +10794,7 @@ class RenderGoldenTest(unittest.TestCase):
         self.assertIn("no golden hash: checked the boot, the pixels and a clean exit", text)
 
     def test_the_musl_job_compares_only_when_it_exists(self):
-        text = (REPO / ".github" / "workflows" / "_linux.yml").read_text()
-        self.assertIn("if [ -f tests/fixtures/render_hash.txt ]; then", text)
+        self.assertIn("if [ -f tests/fixtures/render_hash.txt ]; then", linux_function("musl_run"))
 
 
 class GameResourcesTest(unittest.TestCase):
@@ -10939,6 +11270,31 @@ def job_block(path: Path, job: str) -> str:
     return "\n".join(out)
 
 
+def ci_scripts_called(text: str) -> list[Path]:
+    """The tools/ci/ scripts `text` calls -- as `rmp ci <job>` or by their
+    path -- and, in turn, the ones they call, each once."""
+    seen: list[Path] = []
+    todo = [text]
+    while todo:
+        body = without_comments(todo.pop())
+        names = re.findall(r"\brmp ci ([a-z0-9_]+)", body) + \
+            re.findall(r"tools/ci/([a-z0-9_]+)\.sh", body)
+        for name in names:
+            path = REPO / "tools" / "ci" / f"{name}.sh"
+            if path.is_file() and path not in seen:
+                seen.append(path)
+                todo.append(path.read_text(encoding="utf-8"))
+    return seen
+
+
+def job_code(path: Path, job: str) -> str:
+    """A job's block and every tools/ci/ script it runs: the code of the job,
+    wherever it is written. A step's logic moved out of the YAML into
+    tools/ci/ is still the job's, and is held to what it was held to there."""
+    block = job_block(path, job)
+    return "\n".join([block, *(p.read_text(encoding="utf-8") for p in ci_scripts_called(block))])
+
+
 class ReleaseAttachesEveryTargetTest(unittest.TestCase):
     """Every target that produces an artifact is attached to the release.
 
@@ -11082,9 +11438,11 @@ class NoJobLevelContinueOnErrorTest(unittest.TestCase):
                 self.assertIn('echo "shipped=true" >> "$GITHUB_OUTPUT"', allowed)
                 self.assertIn("!cancelled()", taker)
                 self.assertNotIn("continue-on-error", taker)
-                # Said where it is read, not in silence.
-                self.assertIn("::warning title=", taker)
-                self.assertIn("GITHUB_STEP_SUMMARY", taker)
+                # Said where it is read, not in silence: tools/ci/linux.sh warns
+                # when RMP_RISCV64 names a board (LinuxJobTest runs it).
+                self.assertIn("RMP_RISCV64: ${{ inputs.riscv64 }}", taker)
+                self.assertIn('ci_warning "linux-riscv64-glibc fell back to the cross build"',
+                              LINUX_SH.read_text())
                 # Both ship the same artifact: the fallback IS the target.
                 for block in (allowed, taker):
                     self.assertIn("name: linux-riscv64-glibc-build", block)
@@ -11208,6 +11566,165 @@ def step_block(job: str, name: str) -> str:
     return job[at:] if end < 0 else job[at:end]
 
 
+def stage_block(code: str, name: str) -> str:
+    """One step of a job's code (job_code()), by its name: a workflow's
+    `- name: <name>` or a tools/ci/ script's `ci_stage "<name>"`, to the next
+    step or stage."""
+    marks = (f"      - name: {name}\n", f'ci_stage "{name}"')
+    at = min((code.index(m) for m in marks if m in code), default=-1)
+    if at < 0:
+        raise AssertionError(f"no step or stage called {name!r}")
+    ends = [e for e in (code.find("\n      - ", at + 1), code.find("ci_stage ", at + 1))
+            if e >= 0]
+    return code[at:min(ends)] if ends else code[at:]
+
+
+class CiSandbox:
+    """tools/ci/ copied into a folder of its own, with a stand-in for every
+    tool and program its scripts start: each writes down how it was called,
+    in calls.log, and does what `stubs` says. Runs a job the way CI does and
+    lets a test read what it asked for -- the way a YAML step was once
+    extracted and run."""
+
+    # The programs a job's script may find on PATH when the sandbox is
+    # isolated: the shell's tools, and nothing the job is about -- those are
+    # stand-ins, or absent.
+    SYSTEM = ("bash", "sh", "env", "cat", "cp", "rm", "mkdir", "mktemp", "chmod", "ls", "mv",
+              "sed", "grep", "awk", "tr", "cut", "od", "wc", "head", "tail", "sort", "uname",
+              "date", "dirname", "basename", "touch", "printf", "getconf", "df", "tee", "true",
+              "false", "sleep")
+
+    def __init__(self, stubs: dict[str, str] | None = None, isolate: bool = False):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.isolate = isolate
+        if isolate:
+            (self.root / "sysbin").mkdir()
+            for name in self.SYSTEM:
+                found = shutil.which(name, path="/usr/local/bin:/usr/bin:/bin")
+                if found:
+                    (self.root / "sysbin" / name).symlink_to(found)
+        shutil.copytree(REPO / "tools" / "ci", self.root / "tools" / "ci")
+        (self.root / "bin").mkdir()
+        self.log = self.root / "calls.log"
+        self.log.touch()
+        for name, body in {"python3": "", **(stubs or {})}.items():
+            path = (self.root / name) if "/" in name else (self.root / "bin" / name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.log}"\n{body}\n')
+            path.chmod(0o755)
+
+    def run(self, *argv: str, env: dict | None = None):
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("GITHUB_ACTIONS", "GITLAB_CI", "GITHUB_OUTPUT",
+                              "GITHUB_STEP_SUMMARY", "CI")}
+        clean["PATH"] = f"{self.root / 'bin'}:" + (str(self.root / "sysbin") if self.isolate
+                                                    else clean["PATH"])
+        got = subprocess.run(["bash", *argv], cwd=self.root, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=120, env={**clean, **(env or {})})
+        return got.returncode, got.stdout + got.stderr
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines()
+
+    def close(self):
+        self._tmp.cleanup()
+
+
+# A python3 that answers what a job asks tools/configure.py and records the
+# rest; cmake, the build scripts and the checks as stand-ins. What
+# linux_release() runs `rmp ci linux release` with.
+LINUX_STUBS = {
+    "python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+    "cmake": "", "xvfb-run": "", "objdump": "", "ldd": "", "zip": "", "unzip": "",
+    "tools/linux_build.sh": "", "tools/glibc_check.sh": "", "tools/upx_pack.sh": "",
+    "tools/ship_resources.sh": "",
+}
+
+
+def linux_release(target: str, cache: str | None = "RMP_RELEASE_PIE:BOOL=ON\n",
+                  machine: str = "x86_64", stubs: dict | None = None, env: dict | None = None):
+    """`rmp ci linux release TARGET` in a CiSandbox on an `machine`, with
+    build/release/CMakeCache.txt holding `cache` (None: no cache) and a
+    binary that is not an ELF: (exit status, output, the calls it made).
+    Everything it asks before it reads the binary is real."""
+    box = CiSandbox({**LINUX_STUBS, **(stubs or {})})
+    try:
+        if cache is not None:
+            (box.root / "build" / "release").mkdir(parents=True)
+            (box.root / "build" / "release" / "CMakeCache.txt").write_text(cache)
+        code, out = box.run("tools/ci/linux.sh", "release", target,
+                            env={"RMP_CI_MACHINE": machine, **(env or {})})
+        return code, out, box.calls()
+    finally:
+        box.close()
+
+
+ELF_MACHINE = {"linux-x64": b"\x3e\x00", "linux-arm64": b"\xb7\x00", "linux-riscv64": b"\xf3\x00"}
+BOOT_MARKERS = ("INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=1\n"
+                "INFO: RAY_TEST_RENDER_OK frame=5 hash=0badf00d\n"
+                "INFO: RAY_TEST_DONE_FRAMES rendered=10\nINFO: RAY_TEST_REPORTS=0\n")
+
+
+@contextlib.contextmanager
+def linux_job(target: str, machine: str = "x86_64", stubs: dict | None = None,
+              env: dict | None = None, mutate: tuple[str, str] | None = None,
+              without: tuple[str, ...] = (), elf: bytes | None = None):
+    """`rmp ci linux release TARGET` run all the way in a CiSandbox on an
+    `machine`: an ELF of the target's machine as what the build made, a
+    cache with PIE on, an xvfb-run that records where it was started and
+    prints every marker, an ldd that says libdrm, a riscv64 sysroot with
+    what QEMU is asked for. Yields (exit status, output, calls, root) while
+    the folder is still there."""
+    # The X server and the game in one: where it was started, then what the
+    # game prints (XVFB_MARKERS, every marker by default) and how it ends
+    # (XVFB_RC). A `timeout` that writes itself down and runs the rest.
+    xvfb = ('pwd >> "{log}.cwd"\nprintf \'%b\' "${XVFB_MARKERS-' + BOOT_MARKERS.replace("\n", "\\n")
+            + '}"\nexit "${XVFB_RC:-0}"')
+    every = {**LINUX_STUBS, "xvfb-run": "", "ldd": 'echo "libdrm.so.2 => /x"',
+             "qemu-riscv64-static": "", "timeout": 'shift; exec "$@"', **(stubs or {})}
+    box = CiSandbox({k: v for k, v in every.items() if k not in without}, isolate=True)
+    try:
+        root = box.root
+        if "xvfb-run" not in without:
+            (root / "bin" / "xvfb-run").write_text(
+                f'#!/bin/sh\necho "xvfb-run $*" >> "{box.log}"\n'
+                + xvfb.replace("{log}", str(box.log)) + "\n")
+        if mutate:
+            script = root / "tools" / "ci" / "linux.sh"
+            text = script.read_text()
+            assert mutate[0] in text, mutate[0]
+            script.write_text(text.replace(mutate[0], mutate[1]))
+        release = root / "build" / "release"
+        release.mkdir(parents=True)
+        (release / "CMakeCache.txt").write_text("RMP_RELEASE_PIE:BOOL=ON\n")
+        arch = "-".join(target.split("-")[:2])
+        (release / "demo").write_bytes(b"\x7fELF" + b"\x00" * 14 + (elf or ELF_MACHINE[arch])
+                                       + b"\x00" * 40)
+        (release / "demo").chmod(0o755)
+        (root / "resources").mkdir()
+        (root / "resources" / "a.png").write_bytes(b"png")
+        (root / "cmake" / "generated").mkdir(parents=True)
+        (root / "cmake" / "generated" / "LICENSES.txt").write_text("licences\n")
+        sysroot = root / "sysroot"
+        for lib in ("lib/ld-linux-riscv64-lp64d.so.1", *(
+                f"usr/lib/riscv64-linux-gnu/{n}" for n in (
+                    "libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXext.so.6",
+                    "libXi.so.6", "libXinerama.so.1", "libXrandr.so.2", "libXrender.so.1",
+                    "libXxf86vm.so.1", "libGL.so.1", "libGLX.so.0", "libGLX_mesa.so.0",
+                    "dri/swrast_dri.so"))):
+            if lib.rsplit("/", 1)[-1] in without:
+                continue
+            (sysroot / lib).parent.mkdir(parents=True, exist_ok=True)
+            (sysroot / lib).write_bytes(b"")
+        code, out = box.run("tools/ci/linux.sh", "release", target,
+                            env={"RMP_CI_MACHINE": machine, "RMP_CI_SYSROOT": str(sysroot),
+                                 **(env or {})})
+        yield code, out, box.calls(), root
+    finally:
+        box.close()
+
+
 class CiRequiresSanitizersTest(unittest.TestCase):
     """Where CI builds the framework in Debug, a configure that could not
     instrument it has to fail -- cmake/sanitize.cmake warns and goes on
@@ -11292,16 +11809,28 @@ class PackagingShipsOneArchiveShapeTest(unittest.TestCase):
                 text = "\n".join(body)
                 if "package/resources" in text:
                     out.append((path.name, text))
+            # A step a job's script holds: its Package stage, named for the
+            # workflow that runs it.
+            for script in ci_scripts_called(path.read_text()):
+                if script.name == "linux.sh":
+                    continue  # one stage for every target: run by LINUX_SHAPES below
+                code = script.read_text()
+                for m in re.finditer(r'ci_stage "Package\b', code):
+                    text = stage_block(code[m.start():], code[m.start():].split('"')[1])
+                    if "package/resources" in text:
+                        out.append((path.name, text))
         return out
 
     def test_there_are_as_many_packaging_steps_as_there_are_archives(self):
         steps = self.package_steps()
-        # six Linux, one macOS, two Windows, one BSD.
-        self.assertGreaterEqual(len(steps), 10,
+        # One macOS, two Windows, one BSD; the six Linux ones are one stage of
+        # tools/ci/linux.sh, run by LINUX_SHAPES.
+        self.assertGreaterEqual(len(steps), 4,
                                 "the Package steps stopped parsing, and a scan that "
                                 "finds nothing passes every assertion below")
-        self.assertEqual({"_linux.yml", "_apple.yml", "_windows.yml", "_bsd.yml"},
+        self.assertEqual({"_apple.yml", "_windows.yml", "_bsd.yml"},
                          {name for name, _ in steps})
+        self.assertIn('ci_stage "Package"', (REPO / "tools" / "ci" / "linux.sh").read_text())
 
     def test_every_native_archive_ships_through_the_one_script(self):
         """`cp resources/resources.rres package/resources/` was the whole of it,
@@ -11360,6 +11889,36 @@ class PackagingShipsOneArchiveShapeTest(unittest.TestCase):
                         "other archive carries resources.rres, and an undocumented "
                         "difference is the bug this test exists for.")
 
+    # tools/ci/linux.sh packs every Linux target in one stage, so it is run:
+    # each target on the machine its CI job builds it on.
+    LINUX_SHAPES = {("linux-x64-glibc", "x86_64"): "pack", ("linux-arm64-glibc", "aarch64"): "pack",
+                    ("linux-x64-glibc-drm", "x86_64"): "pack",
+                    ("linux-arm64-glibc-drm", "aarch64"): "pack",
+                    ("linux-riscv64-glibc", "riscv64"): "pack",
+                    ("linux-riscv64-glibc", "x86_64"): "loose", ("linux-x64-musl", "x86_64"): "loose"}
+
+    def linux_shapes(self) -> dict[tuple[str, str], str]:
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
+        shapes = {}
+        for (target, machine) in self.LINUX_SHAPES:
+            with linux_job(target, machine) as (code, out, calls, root):
+                self.assertEqual(code, 0, out)
+                package = root / "package"
+                self.assertTrue((package / "LICENSES.txt").is_file(), target)
+                packs = "tools/ship_resources.sh package" in calls
+                note = package / "resources" / "PACK_SKIPPED.txt"
+                loose = (package / "resources" / "a.png").is_file() and note.is_file()
+                self.assertFalse(packs and loose, f"{target} ships both shapes")
+                self.assertTrue(packs or loose, f"{target} ships no resources at all")
+                if loose:
+                    self.assertIn(f"{target} is cross-compiled", note.read_text())
+                shapes[(target, machine)] = "pack" if packs else "loose"
+        return shapes
+
+    def test_each_linux_target_packs_where_its_packer_runs(self):
+        self.assertEqual(self.linux_shapes(), self.LINUX_SHAPES)
+
     def test_the_cross_compiled_targets_are_the_only_loose_ones(self):
         loose = []
         for name, body in self.package_steps():
@@ -11367,12 +11926,14 @@ class PackagingShipsOneArchiveShapeTest(unittest.TestCase):
             # native archive can be; this counts the ones that are always loose.
             if "PACK_SKIPPED.txt" in body and "ship_resources" not in body:
                 loose.append(body)
-        self.assertEqual(len(loose), len(self.CROSS),
-                         f"expected exactly {len(self.CROSS)} loose-resource archives "
-                         f"({', '.join(self.CROSS)}), found {len(loose)}")
         joined = "\n".join(loose)
-        for target in self.CROSS:
-            self.assertIn(target, joined)
+        cross = {t for (t, machine), shape in self.linux_shapes().items()
+                 if shape == "loose" and machine == "x86_64"}
+        found = cross | {t for t in self.CROSS if t in joined}
+        self.assertEqual(len(loose) + len(cross), len(self.CROSS),
+                         f"expected exactly {len(self.CROSS)} loose-resource archives "
+                         f"({', '.join(self.CROSS)}), found {len(loose) + len(cross)}")
+        self.assertEqual(found, set(self.CROSS))
 
     def test_every_archive_carries_the_licence_notice(self):
         for name, body in self.package_steps():
@@ -11727,7 +12288,8 @@ class GameContainersHaveAnInitTest(unittest.TestCase):
     in a workflow that starts a game -- one that sets RAY_TEST_MAX_FRAMES, runs
     xvfb-run or runs `./rmp run` -- carries `--init`."""
 
-    STARTS_A_GAME = re.compile(r"RAY_TEST_MAX_FRAMES=|\bxvfb-run\b|\./rmp run\b")
+    # A CI job's script run in a container starts games too: its boots.
+    STARTS_A_GAME = re.compile(r"RAY_TEST_MAX_FRAMES=|\bxvfb-run\b|\./rmp run\b|tools/ci/\w+\.sh")
     RUN = re.compile(r"\b(?:docker|podman)\s+run\b")
 
     @classmethod
@@ -11740,7 +12302,7 @@ class GameContainersHaveAnInitTest(unittest.TestCase):
 
     def test_every_container_that_starts_a_game_has_an_init(self):
         seen = 0
-        for wf in sorted(WORKFLOW_DIR.glob("*.yml")):
+        for wf in [*sorted(WORKFLOW_DIR.glob("*.yml")), *sorted((REPO / "tools" / "ci").glob("*.sh"))]:
             text = wf.read_text()
             seen += sum(1 for _, line in logical_lines(without_comments(text))
                         if self.RUN.search(line) and self.STARTS_A_GAME.search(line))
@@ -11785,9 +12347,10 @@ class GameLaunchesReadNothingFromStdinTest(unittest.TestCase):
     LAUNCH = re.compile(r'\bRAY_TEST_MAX_FRAMES=|\$LIMIT\s+"\$BUILD/')
 
     def launches(self):
-        for f in sorted((REPO / "tools").glob("*.sh")):
-            for n, line in enumerate(f.read_text().splitlines(), 1):
-                code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
+        for f in sorted([*(REPO / "tools").glob("*.sh"), *(REPO / "tools" / "ci").glob("*.sh")]):
+            # A launch written over lines with `\` is one command.
+            for n, line in logical_lines(without_comments(f.read_text())):
+                code = line.split(" #", 1)[0]
                 if self.LAUNCH.search(code):
                     yield f.name, n, code
 
@@ -12318,6 +12881,235 @@ class ShippedCheckReadsTheCountTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("PASS: the release found its resources/", out)
 
+class BsdJobTest(unittest.TestCase):
+    """The BSD jobs, as tools/ci/bsd.sh runs them on the runner: `prepare`
+    refuses a machine that cannot hold the VM -- with what it lacks, before
+    the VM can take the runner down with it, as it did on the 2-core runners
+    GitHub gives a private repository -- and `finish` packs what came back.
+    Run in a CiSandbox: the machine is the RMP_CI_* stand-ins, every tool a
+    stand-in that writes down how it was called. Seen red: with the memory
+    check taken out, test_a_runner_too_small_is_refused_with_what_it_lacks
+    passed a 7 GB runner."""
+
+    BIG = {"RMP_CI_CPUS": "4", "RMP_CI_DISK_KIB": str(20 * 1048576),
+           "RMP_CI_MACHINE": "x86_64"}
+
+    def setUp(self):
+        if sys.platform == "win32":
+            self.skipTest("the job is bash")
+        self.box = CiSandbox()
+        self.addCleanup(self.box.close)
+        self.kvm = self.box.root / "kvm"
+
+    def machine(self, gib: float, kvm: bool = True, **over) -> dict:
+        meminfo = self.box.root / f"meminfo-{gib}"
+        meminfo.write_text(f"MemTotal: {int(gib * 1048576)} kB\n")
+        env = {**self.BIG, "RMP_CI_MEMINFO": str(meminfo),
+               "RMP_CI_KVM": "/dev/null" if kvm else str(self.kvm), **over}
+        return env
+
+    def prepare(self, os_name, arch, env):
+        return self.box.run("tools/ci/bsd.sh", "prepare", os_name, arch, env=env)
+
+    def test_a_runner_too_small_is_refused_with_what_it_lacks(self):
+        code, out = self.prepare("freebsd", "x86-64", self.machine(6.8, RMP_CI_CPUS="2"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("2 cores, and the VM takes 2 with 1 more", out)
+        self.assertIn("6 GiB of memory, and the VM takes 6 with 2 more beside it: 8 GiB", out)
+        self.assertIn("FAIL: this machine cannot hold the freebsd x86-64 VM", out)
+        self.assertIn('[targets] disabled = ["bsd"]', out)
+        self.assertEqual(self.box.calls(), [], "it went on to configure")
+        self.assertFalse((self.box.root / "build" / "ci" / "outputs.env").exists())
+
+    def test_each_shortfall_alone_is_refused(self):
+        for why, env in (("cores", self.machine(16, RMP_CI_CPUS="2")),
+                         ("memory", self.machine(7.9)),
+                         ("free in", self.machine(16, RMP_CI_DISK_KIB=str(7 * 1048576))),
+                         ("no ", self.machine(16, kvm=False))):
+            with self.subTest(short_of=why):
+                code, out = self.prepare("netbsd", "x86-64", env)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(out.count("\n  - "), 1, out)
+                self.assertIn(why, out.split("\n  - ")[1])
+
+    def test_a_vm_of_another_architecture_needs_no_kvm(self):
+        """QEMU translates an arm64 VM on an x86-64 runner whatever it has."""
+        code, out = self.prepare("openbsd", "arm64", self.machine(16, kvm=False))
+        self.assertEqual(code, 0, out)
+        self.assertIn("translated by QEMU on this x86-64 machine", out)
+
+    def test_a_runner_large_enough_says_the_vm_size_and_configures(self):
+        github = self.box.root / "github_output"
+        env = {**self.machine(15.6), "GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": str(github)}
+        code, out = self.prepare("freebsd", "x86-64", env)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(github.read_text(), "vm_cpus=2\nvm_memory=6G\n")
+        self.assertIn("::group::This machine can hold a freebsd x86-64 VM", out)
+        self.assertEqual(self.box.calls(), ["python3 tools/configure.py"])
+
+    def test_a_refusal_on_github_is_an_annotation_named_for_its_step(self):
+        env = {**self.machine(6.8), "GITHUB_ACTIONS": "true"}
+        code, out = self.prepare("freebsd", "x86-64", env)
+        self.assertEqual(code, 1, out)
+        self.assertIn("::endgroup::", out)
+        self.assertIn("::error title=This machine can hold a freebsd x86-64 VM::"
+                      "this machine cannot hold the freebsd x86-64 VM", out)
+
+    def test_the_vm_size_is_said_once(self):
+        """The workflow reads it from prepare's outputs, never a number of its own."""
+        job = job_block(WORKFLOW_DIR / "_bsd.yml", "build")
+        self.assertIn("memory: ${{ steps.host.outputs.vm_memory }}", job)
+        self.assertIn("cpu_count: ${{ steps.host.outputs.vm_cpus }}", job)
+        self.assertLess(job.index("rmp ci bsd prepare"), job.index("cross-platform-actions/action"))
+
+    def finish(self, os_name="freebsd", marker=True, upx="leaving the binary alone",
+               ksh_help=None):
+        root = self.box.root
+        (root / "build" / "release").mkdir(parents=True, exist_ok=True)
+        (root / "build" / "release" / "demo").write_bytes(b"\x7fELF" + b"x" * 100)
+        if marker:
+            (root / "build" / "memory").mkdir(parents=True, exist_ok=True)
+            (root / "build" / "memory" / ".rmp-render-complete").write_text("reached-the-end\n")
+        if ksh_help is not None:
+            (root / "build" / "ksh").mkdir(parents=True, exist_ok=True)
+            (root / "build" / "ksh" / "help.txt").write_text(ksh_help)
+            (root / "build" / "ksh" / "pythons.txt").write_text("python3.12\n")
+        for name, body in (("tools/ship_resources.sh", ""),
+                           ("tools/upx_pack.sh", f'echo "{upx}"'),
+                           ("bin/zip", "")):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{self.box.log}"\n{body}\n')
+            path.chmod(0o755)
+        return self.box.run("tools/ci/bsd.sh", "finish", f"{os_name}-x64", os_name, "x86-64",
+                            "demo")
+
+    def test_finish_packs_then_measures_then_reads_the_toml(self):
+        code, out = self.finish()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.box.calls(), [
+            "tools/ship_resources.sh package",
+            "tools/upx_pack.sh freebsd-x64 package/demo",
+            "bin/zip -qr ../bsd-freebsd-x86-64-build.zip .",
+            "python3 tools/size_check.py freebsd-x64 build/release/demo package/demo",
+            "python3 tools/toml_check.py freebsd-x64 build/release/demo package/demo"])
+        self.assertIn("upx did not apply to freebsd-x64; the binary is untouched", out)
+
+    def test_finish_fails_when_the_vm_script_stopped_early(self):
+        code, out = self.finish(marker=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL: the VM script did not reach its end", out)
+        self.assertEqual(self.box.calls(), [])
+
+    def test_finish_fails_an_upx_that_ran_and_did_not_shrink_it(self):
+        code, out = self.finish(upx="packed")
+        self.assertEqual(code, 1, out)
+        self.assertIn("upx ran on freebsd-x64 and the binary did not shrink", out)
+
+    def test_openbsd_reads_back_rmp_under_ksh(self):
+        for help_text, why in ((None, "the ksh check in the VM left no output"),
+                               ("sh: syntax error\n", "ksh ./rmp help printed no usage"),
+                               ("usage: rmp\nexit 1\n", "ksh ./rmp help failed")):
+            with self.subTest(why=why):
+                shutil.rmtree(self.box.root / "build", ignore_errors=True)
+                code, out = self.finish("openbsd", ksh_help=help_text)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"FAIL: {why}", out)
+        shutil.rmtree(self.box.root / "build", ignore_errors=True)
+        code, out = self.finish("openbsd", ksh_help="usage: rmp COMMAND\n")
+        self.assertEqual(code, 0, out)
+        self.assertIn("rmp runs under OpenBSD's ksh", out)
+
+
+class CiLibTest(unittest.TestCase):
+    """tools/ci/lib.sh: what a job asks of the service it runs on, said for
+    GitHub, GitLab and a developer's machine."""
+
+    def setUp(self):
+        if sys.platform == "win32":
+            self.skipTest("the scripts are bash")
+        self.box = CiSandbox()
+        self.addCleanup(self.box.close)
+
+    def script(self, body: str, env: dict | None = None):
+        path = self.box.root / "job.sh"
+        path.write_text("set -euo pipefail\n. tools/ci/lib.sh\nci_trap\n" + body + "\n")
+        return self.box.run(str(path), env=env)
+
+    def test_a_stage_is_a_group_a_section_or_a_heading(self):
+        for env, start, end in (({"GITHUB_ACTIONS": "true"}, "::group::Build it", "::endgroup::"),
+                                # GitLab's \r reads as a line end here (text mode).
+                                ({"GITLAB_CI": "true"}, ":Build_it[collapsed=true]\n\x1b[0KBuild it",
+                                 "section_end:"),
+                                ({}, "=== Build it", None)):
+            with self.subTest(env=env):
+                code, out = self.script('ci_stage "Build it"\necho inside', env)
+                self.assertEqual(code, 0, out)
+                self.assertIn(start, out)
+                self.assertLess(out.index(start), out.index("inside"))
+                if end:
+                    self.assertIn(end, out[out.index("inside"):])
+
+    def test_a_failure_names_its_stage_outside_it(self):
+        code, out = self.script('ci_stage "Pack"\nci_fail "no pack"', {"GITHUB_ACTIONS": "true"})
+        self.assertEqual(code, 1, out)
+        self.assertLess(out.index("FAIL: no pack"), out.index("::endgroup::"))
+        self.assertLess(out.index("::endgroup::"), out.index('FAIL in "Pack": no pack'))
+        self.assertIn("::error title=Pack::no pack", out)
+        code, out = self.script('ci_stage "Pack"\nfalse')
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL in "Pack": a command failed with status 1', out)
+
+    def test_outputs_reach_github_and_the_file_gitlab_reads(self):
+        github = self.box.root / "gh_out"
+        code, out = self.script("ci_output answer 42",
+                                {"GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": str(github)})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(github.read_text(), "answer=42\n")
+        self.assertEqual((self.box.root / "build/ci/outputs.env").read_text(), "answer=42\n")
+        code, out = self.script("ci_output other 1", {"GITLAB_CI": "true"})
+        self.assertEqual((self.box.root / "build/ci/outputs.env").read_text(),
+                         "answer=42\nother=1\n")
+
+    def test_a_warning_reaches_the_page_and_the_summary(self):
+        summary = self.box.root / "summary"
+        code, out = self.script('ci_warning "Fell back" "the cross build ships"',
+                                {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)})
+        self.assertEqual(code, 0, out)
+        self.assertIn("::warning title=Fell back::the cross build ships", out)
+        self.assertEqual(summary.read_text(), "### Fell back\nthe cross build ships\n")
+        code, out = self.script('ci_warning "Fell back" "again"', {"GITLAB_CI": "true"})
+        self.assertIn("WARNING: Fell back: again", out)
+        self.assertIn("again", (self.box.root / "build/ci/summary.md").read_text())
+
+    def boot(self, text: str, framework: bool, render: str = "render"):
+        log = self.box.root / "out.txt"
+        log.write_text(text)
+        if framework:
+            (self.box.root / "src" / "rmp").mkdir(parents=True, exist_ok=True)
+        else:
+            shutil.rmtree(self.box.root / "src", ignore_errors=True)
+        return self.script(f"ci_boot_check {log} {render}")
+
+    def test_a_boot_is_held_to_every_marker(self):
+        good = "RAY_TEST_BOOT_OK assets_failed=0 w=1\nRAY_TEST_RENDER_OK\nRAY_TEST_DONE_FRAMES 10\n"
+        self.assertEqual(self.boot(good + "RAY_TEST_REPORTS=0\n", True)[0], 0)
+        self.assertEqual(self.boot(good, False)[0], 0, "a game in plain C counts no report")
+        for text, why in (
+                (good.replace("assets_failed=0", "assets_failed=1"), "did not boot"),
+                (good.replace("RAY_TEST_RENDER_OK\n", ""), "drew nothing"),
+                (good.replace("RAY_TEST_DONE_FRAMES 10\n", ""), "died before the end"),
+                (good, "printed no RAY_TEST_REPORTS line"),
+                (good + "RAY_TEST_REPORTS=2\n", "reported a mistake in the game")):
+            with self.subTest(why=why):
+                code, out = self.boot(text, True)
+                self.assertEqual(code, 1, out)
+                self.assertIn(why, out)
+        code, out = self.boot(good.replace("RAY_TEST_RENDER_OK\n", "") + "RAY_TEST_REPORTS=0\n",
+                              True, "no-render")
+        self.assertEqual(code, 0, out)
+
+
 class BsdInlineScriptSizeTest(unittest.TestCase):
     """The cpa.sh script has a size limit and nothing was measuring it.
 
@@ -12334,17 +13126,31 @@ class BsdInlineScriptSizeTest(unittest.TestCase):
 
     LIMIT = 4096
 
+    VM_SCRIPT = REPO / "tools" / "ci" / "bsd_vm.sh"
+
     def block(self):
-        lines = (REPO / ".github" / "workflows" / "_bsd.yml").read_text().splitlines()
-        start = next(i for i, l in enumerate(lines)
-                     if l.strip() == "run: |" and "Install deps" in lines[i - 1])
-        indent = len(lines[start]) - len(lines[start].lstrip())
-        out = []
-        for line in lines[start + 1:]:
-            if line.strip() and (len(line) - len(line.lstrip())) <= indent:
-                break
-            out.append(line[indent + 2:] if len(line) > indent else line)
-        return "\n".join(out)
+        """The `run:` of the one step the VM runs: the one with no `shell:` of
+        its own, in a job whose default is cpa.sh."""
+        job = job_block(REPO / ".github" / "workflows" / "_bsd.yml", "build")
+        self.assertIn("        shell: cpa.sh {0}\n", job)
+        vm = [step for step in re.split(r"\n(?=      - )", job)
+              if step.lstrip().startswith("- name:") and "\n        run:" in step
+              and "\n        shell:" not in step]
+        self.assertEqual(len(vm), 1, "one step runs in the VM, and it calls tools/ci/bsd_vm.sh")
+        run = vm[0].split("\n        run:", 1)[1]
+        if run.startswith(" |"):
+            body = []
+            for line in run.split("\n")[1:]:
+                if line.strip() and not line.startswith("          "):
+                    break
+                body.append(line)
+            return textwrap.dedent("\n".join(body))
+        return run.split("\n", 1)[0].strip()
+
+    def test_the_vm_step_calls_the_vm_script_with_nothing_on_stdin(self):
+        """The script lives in a file and the block is its one call: a game
+        started in a script fed on stdin reads the rest of it."""
+        self.assertRegex(self.block(), r'^sh tools/ci/bsd_vm\.sh .*< /dev/null$')
 
     def test_the_script_carried_into_the_vm_is_under_the_limit(self):
         size = len(self.block().encode("utf-8"))
@@ -12357,21 +13163,35 @@ class BsdInlineScriptSizeTest(unittest.TestCase):
         `sh: 83: Syntax error: Unterminated quoted string`, from a line number
         belonging to a generated script, in a step whose real job was to build
         the game."""
-        body = self.block()
-        bad = [c for c in body if ord(c) > 126 or (ord(c) < 32 and c not in "\n\t")]
-        self.assertEqual(bad, [], f"non-ASCII in the cpa.sh block: {bad!r}")
+        for name, body in (("the cpa.sh block", self.block()),
+                           ("tools/ci/bsd_vm.sh", self.VM_SCRIPT.read_text())):
+            bad = [c for c in body if ord(c) > 126 or (ord(c) < 32 and c not in "\n\t")]
+            self.assertEqual(bad, [], f"non-ASCII in {name}: {bad!r}")
 
     def test_portable_check_enforces_the_same_limit(self):
         text = (REPO / "tools" / "portable_check.sh").read_text()
         self.assertIn(f"BSD_LIMIT={self.LIMIT}", text,
                       "the script and this test have to agree on the number")
 
-    def test_the_last_line_of_the_vm_script_is_the_render_check(self):
-        """Anything after it can simply not be there: the truncation lands
-        where it lands, and the completion marker is written from inside
-        render_check.sh so there is nothing after the call to lose."""
-        last = [l for l in self.block().splitlines() if l.strip()][-1]
-        self.assertIn("tools/render_check.sh", last)
+    def test_the_last_build_of_the_vm_script_is_the_render_check(self):
+        """Its completion marker is written from inside render_check.sh, so a
+        script that stopped early and exited 0 is caught by `rmp ci bsd
+        finish`. After it only OpenBSD's ksh check, which installs Python --
+        with Python in the VM the CMake hook runs configure.py there, which
+        refuses the framework's sanitizers on OpenBSD: seen red on run
+        48411535259 with the check first -- and whose output finish requires
+        on its own (BsdJobTest)."""
+        code = [l for l in self.VM_SCRIPT.read_text().splitlines()
+                if l.strip() and not l.lstrip().startswith("#")]
+        render = next(i for i, l in enumerate(code) if "tools/render_check.sh" in l)
+        self.assertIn("tools/shipped_check.sh", code[render - 1])
+        self.assertEqual(code[render + 1], 'if [ "$OS" = openbsd ]; then')
+        self.assertEqual(code[-1], "fi")
+        tail = "\n".join(code[render + 1:])
+        for builds in ("cmake ", "make ", "render_check", "shipped_check"):
+            self.assertNotIn(builds, tail)
+        # And no Python is installed before the builds.
+        self.assertEqual([l for l in code[:render] if "python" in l], [])
 
 
 class ShellPatternCheckTest(unittest.TestCase):
@@ -14795,7 +15615,8 @@ class CiRiscv64Test(unittest.TestCase):
             r"fromJSON\('\[\"self-hosted\", \"milkv-pioneer\"\]'\) \|\| "
             r"'ubuntu-24\.04-riscv' \}\}$")
         # A board without Docker fails at once, so the fallback ships.
-        self.assertIn("command -v docker", native)
+        self.assertIn('bash tools/ci/linux.sh board "${{ inputs.riscv64_image }}"', native)
+        self.assertIn("command -v docker", linux_function("board"))
         # The cross build is the whole job on "cross", and the fallback of both.
         cross = job_block(linux, "riscv64")
         self.assertIn("inputs.riscv64 == 'cross' || needs.riscv64-native.outputs.shipped != 'true'",

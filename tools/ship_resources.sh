@@ -9,8 +9,8 @@
 # So without src/rmp/ the archive gets the loose files, and a PACK_SKIPPED.txt
 # that says why, the way the cross-compiled targets' archives do.
 #
-# One file, called by every POSIX packaging step (_linux.yml, _apple.yml,
-# _bsd.yml) and by tools/shipped_check.sh; _windows.yml says the same in
+# One file, called by every POSIX packaging step (tools/ci/linux.sh,
+# _apple.yml, tools/ci/bsd.sh) and by tools/shipped_check.sh; _windows.yml says the same in
 # PowerShell. Runnable here:
 #
 #     sh tools/ship_resources.sh package
