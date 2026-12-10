@@ -701,8 +701,9 @@ riscv64 = "rise"
 # ios too; false leaves them out of it, because a job that asks for a runner the
 # plan does not have waits in the queue forever. GitHub's macOS runners are
 # free for a public repository, and ci.yml uses them whatever this says.
-# Nothing generates the GitLab pipeline yet (it is planned, like "gitlab" in
-# [deploy] destinations): until it does, true only says so.
+# The GitLab pipeline (.gitlab-ci.yml) has no macos and ios jobs yet -- they
+# are YAML on GitHub until they move into tools/ci/: until then, true only
+# says so.
 gitlab_paid_runners = false
 
 [deploy]

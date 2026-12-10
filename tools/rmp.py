@@ -2270,6 +2270,7 @@ def make_release_here(ctx, tag: str, resolved: dict, ssh: dict | None) -> tuple[
 INCLUDE = (
     ".clang-format", ".clang-format-ignore", ".clangd", ".gitattributes", ".gitignore",
     ".devcontainer/devcontainer.json", ".gitmodules", ".github/scripts/web_boot_test.js",
+    ".gitlab-ci.yml",
     ".github/workflows/ci.yml", ".github/workflows/_android.yml",
     ".github/workflows/_apple.yml", ".github/workflows/_bsd.yml",
     ".github/workflows/_firebase.yml", ".github/workflows/_itch.yml",

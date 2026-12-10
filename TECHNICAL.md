@@ -1209,6 +1209,19 @@ already, and `rmp ci` lists them.
 | `_itch.yml` | itch.io upload with butler |
 | `_firebase.yml` | Firebase Test Lab robo test on a real Android device |
 
+### GitLab
+
+`.gitlab-ci.yml` is GitLab's half: one config job in the build image runs
+`python3 tools/configure.py --print-gitlab` and starts what it prints as a child pipeline, so
+the jobs follow `rmp.toml` the way `ci.yml`'s config job makes GitHub's follow it. They are the
+same `rmp ci` jobs: `rmp test`, `rmp ci linux release <target>` for every enabled Linux target
+(arm64 on GitLab's arm64 runners), and musl started on Alpine by `tools/ci/alpine.sh` with the
+run image as the job's image. A job called `not-on-gitlab-yet` says what is not there: DRM is
+built and not started (no vkms in a container), riscv64 is the cross build, the BSDs need KVM,
+and Windows, Apple, web and Android follow as their workflows move into `tools/ci/`. To run it,
+the code has to reach GitLab: a pull mirror of the GitHub repository with "Trigger pipelines for
+mirror updates" (Settings > Repository > Mirroring repositories) is the simplest.
+
 Three things bite everyone who splits workflows this way, so they are called out in comments
 in `ci.yml` too: workflow-level `env` does **not** cross the `workflow_call` boundary (hence
 `project_name` as an input); called workflows receive no secrets without `secrets: inherit`;

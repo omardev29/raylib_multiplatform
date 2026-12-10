@@ -359,6 +359,13 @@ release() {
   fi
   case "$target" in
     linux-x64-glibc|linux-arm64-glibc) boot_here "$bin" ;;
+    # WHAT THE HEADLESS BUILD NEEDS, read out of it, before Alpine boots it
+    # (tools/ci/alpine.sh): the Alpine it boots on carries X and Mesa for the
+    # shipped binary, so a boot there no longer says "it needs nothing but
+    # musl". It is static -- no interpreter, no DT_NEEDED.
+    linux-x64-musl)
+      ci_stage "It needs nothing but musl"
+      python3 tools/binary_check.py elf --musl "build/memory/$name" ;;
   esac
   package "$target" "$name"
 
@@ -422,7 +429,7 @@ unpack() {
 # SIGTERM it has no handler for, and xvfb-run as PID 1 hangs until the job's
 # timeout (GameContainersHaveAnInitTest). And no network: nothing is fetched.
 musl_run() {
-  local name image out rc headless zip
+  local name image headless zip
   name=$(ci_project_name)
   image=$(run_image)
   # A digest of zeros stood here before the image was first published.
@@ -430,81 +437,30 @@ musl_run() {
     *[!0]*) ;;
     *) ci_fail "RUN_IMAGE is the placeholder digest: publish rmp-image-run-alpine and pin its digest as run_alpine_digest in thirdparty/FROZEN_VERSIONS.md and in _linux.yml" ;;
   esac
-  ci_stage "Run image manifest"
+  ci_stage "Run image"
   docker pull -q "$image"
-  docker run --rm --network none "$image" cat /etc/rmp-image-run-alpine.json
-
-  # WHAT IT NEEDS, read out of the binary: the Alpine below carries X and Mesa
-  # for the shipped binary, so booting there no longer says "it needs nothing
-  # but musl". The headless build is static -- no interpreter, no DT_NEEDED.
-  ci_stage "It needs nothing but musl"
   headless=$(artifact linux-x64-musl "build/memory/$name")
-  python3 tools/binary_check.py elf --musl "$headless"
-
-  # The headless build renders the golden frame on Alpine, started from / and
-  # not from its folder: a release finds the resources/ next to itself.
-  ci_stage "Boot and render the headless build on Alpine"
-  rm -rf build/ci/musl-bin
-  mkdir -p build/ci/musl-bin
-  cp "$headless" build/ci/musl-bin/
-  chmod +x "build/ci/musl-bin/$name"
-  cp -r resources build/ci/musl-bin/resources
-  out=$(mktemp)
-  if docker run --rm --init --network none \
-      -v "$PWD/build/ci/musl-bin:/app:ro" \
-      -w / -e RAY_TEST_MAX_FRAMES=10 \
-      "$image" \
-      "/app/$name" > "$out" 2>&1 < /dev/null; then rc=0; else rc=$?; fi
-  tail -20 "$out"
-  ci_boot_check "$out"
-  # And its exit status: a crash on the way out is one a player sees.
-  [ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"
-  # The exact frame only where there is a golden one: the framework.
-  if [ -f tests/fixtures/render_hash.txt ]; then
-    local got want
-    got=$(grep -o "hash=[0-9a-f]*" "$out" | head -1 | cut -d= -f2)
-    want=$(cat tests/fixtures/render_hash.txt)
-    echo "  software-render hash=$got want=$want"
-    [ "$got" = "$want" ] || ci_fail "musl renders a different frame"
-  fi
-  echo "PASS: booted and rendered on Alpine"
-
-  # THE ARCHIVE A PLAYER DOWNLOADS, on an Alpine desktop: a desktop program
-  # needs what one has, an X server and Mesa, and the run image has them.
-  # --init, or xvfb-run as PID 1 hangs until the job times out.
-  ci_stage "The archive it ships starts on Alpine"
   zip=$(artifact linux-x64-musl linux-x64-musl-build.zip)
-  unpack "$zip" build/ci/musl-ship "$name"
-  if docker run --rm --init --network none \
-      -v "$PWD/build/ci/musl-ship:/app:ro" \
-      -w / -e RAY_TEST_MAX_FRAMES=10 \
-      "$image" \
-      timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
-      "/app/$name" > "$out" 2>&1 < /dev/null; then rc=0; else rc=$?; fi
-  tail -20 "$out"
-  [ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"
-  ci_boot_check "$out"
-  echo "PASS: the archive's binary booted and rendered on Alpine"
-
-  # Again, beside an input device GLFW cannot query: /dev/null as an evdev
-  # node answers its ioctl with ENOTTY, as every device does under QEMU's user
-  # mode. GLFW reports that as a platform error, and raylib read the error as
+  ci_stage_end
+  CI_STAGE=""
+  # The two starts are tools/ci/alpine.sh, in the image, the way GitLab runs
+  # it as its job's script. ALPINE IS NOT THIS JOB'S CONTAINER on GitHub: the
+  # runner injects its own Node into a container job, linked against glibc,
+  # and in a musl-only image it does not start. The workspace goes in read
+  # only; --init, or xvfb-run as PID 1 hangs until the job times out.
+  docker run --rm --init --network none -v "$PWD:/work:ro" -w /work \
+    -e CI -e GITHUB_ACTIONS -e GITLAB_CI \
+    "$image" sh tools/ci/alpine.sh "$name" "$headless" "$zip" < /dev/null
+  # And again in a container of its own, beside an input device GLFW cannot
+  # query: /dev/null as an evdev node answers its ioctl with ENOTTY, as every
+  # device does under QEMU's user mode. raylib read GLFW's error about it as
   # its context failing and stopped at "Failed to initialize graphics device"
-  # (thirdparty/raylib/PATCHES.md, rcore_desktop_glfw.c).
-  ci_stage "And beside an input device it cannot query"
-  if docker run --rm --init --network none \
-      -v "$PWD/build/ci/musl-ship:/app:ro" \
-      -v /dev/null:/dev/input/event0:ro \
-      -w / -e RAY_TEST_MAX_FRAMES=10 \
-      "$image" \
-      timeout 180 xvfb-run -a -s "-screen 0 1280x720x24" \
-      "/app/$name" > "$out" 2>&1 < /dev/null; then rc=0; else rc=$?; fi
-  tail -20 "$out"
-  grep -q "Failed to query input device" "$out" \
-    || ci_fail "GLFW never met the device: this start proves nothing about it"
-  [ "$rc" -eq 0 ] || ci_fail "it exited with status $rc"
-  ci_boot_check "$out"
-  echo "PASS: it starts beside an input device it cannot query"
+  # (thirdparty/raylib/PATCHES.md, rcore_desktop_glfw.c). A container of its
+  # own, so the start above is a plain one.
+  docker run --rm --init --network none -v "$PWD:/work:ro" -w /work \
+    -v /dev/null:/dev/input/event0:ro \
+    -e CI -e GITHUB_ACTIONS -e GITLAB_CI \
+    "$image" sh tools/ci/alpine.sh "$name" "$headless" "$zip" beside-device < /dev/null
 }
 
 # DRM has no windowing system, so there is nothing for Xvfb to fake: the

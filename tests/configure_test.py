@@ -30,6 +30,7 @@ import hashlib
 import contextlib
 import copy
 import re
+import shlex
 import shutil
 import textwrap
 import subprocess
@@ -2371,6 +2372,17 @@ class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
         code = block
         if f"rmp ci linux run {target}" in block:
             code += "\n" + linux_function(self.FUNCTIONS[job], script)
+        if 'sh tools/ci/alpine.sh "$name" "$headless" "$zip"' in code:
+            # musl: the archive goes to tools/ci/alpine.sh, which unpacks it
+            # in the run image and starts what is in it.
+            zipped = re.search(rf'zip=\$\(artifact {re.escape(target)} {re.escape(target)}-build\.zip\)',
+                               code)
+            alpine = without_comments((REPO / "tools" / "ci" / "alpine.sh").read_text())
+            if not zipped or 'unzip -q "$ZIP" -d "$SHIP"' not in alpine:
+                wrong.append(f"{job} does not unzip {target}-build.zip")
+            elif not re.search(r'xvfb-run [^\n]*\\\n\s+timeout \d+ "\$SHIP/\$NAME"', alpine):
+                wrong.append(f"{job} starts nothing from the unzipped archive")
+            return wrong
         unzipped = re.search(rf"unzip -q (\S+)/{re.escape(target)}-build\.zip -d (\S+)\n", code)
         if unzipped:
             folder = unzipped.group(2)
@@ -2411,20 +2423,25 @@ class RunJobsStartTheShippedBinaryTest(unittest.TestCase):
                       self.started(text, "drm-x64-run", "linux-x64-glibc-drm", script))
 
     def test_musl_starts_it_under_xvfb_in_our_image(self):
-        block = linux_function("musl_run")
-        step = stage_block(block, "The archive it ships starts on Alpine")
-        self.assertIn("timeout 180 xvfb-run", step)
         # Without an init, xvfb-run is PID 1 and waits for ever: see the step.
-        self.assertIn("docker run --rm --init --network none", step)
-        self.assertIn('      "$image" \\\n      timeout 180 xvfb-run', step)
-        self.assertIn('then rc=0; else rc=$?; fi', step)
+        self.assertIn('docker run --rm --init --network none -v "$PWD:/work:ro" -w /work',
+                      linux_function("musl_run"))
+        alpine = without_comments((REPO / "tools" / "ci" / "alpine.sh").read_text())
+        # The stage starts it through start_archive(), which the start beside
+        # an input device shares.
+        self.assertIn("start_archive", stage_block(alpine, "The archive it ships starts on Alpine"))
+        step = alpine[alpine.index("start_archive() {"):]
+        step = step[:step.index("\n}\n")]
+        self.assertRegex(step, r'xvfb-run -a -s "-screen 0 1280x720x24" \\\n\s+'
+                               r'timeout 180 "\$SHIP/\$NAME"')
+        self.assertIn("then RC=0; else RC=$?; fi", step)
+        self.assertIn('[ "$RC" -eq 0 ] || ci_fail', step)
         # The desktop comes with the image now; nothing is installed.
-        self.assertNotIn("apk", step)
-        # The headless golden frame stays, after the read of what it needs,
-        # held to every marker -- RAY_TEST_RENDER_OK too (ci_boot_check).
-        headless = stage_block(block, "Boot and render the headless build on Alpine")
-        self.assertIn('"$image"', headless)
-        self.assertRegex(headless, r'ci_boot_check "\$out"\n')
+        self.assertNotIn("apk", alpine)
+        # The headless golden frame stays, held to every marker --
+        # RAY_TEST_RENDER_OK too (ci_boot_check).
+        headless = stage_block(alpine, "Boot and render the headless build on Alpine")
+        self.assertRegex(headless, r'ci_boot_check "\$OUT"\n')
 
     def test_the_old_jobs_fail_it(self):
         """Seen red: the jobs as they were, started from copies uploaded before
@@ -2944,6 +2961,12 @@ class MuslRunImageTest(unittest.TestCase):
                     not in LINUX_SH.read_text():
                 wrong.append("musl_run does not start RUN_IMAGE")
             block = block + "\n" + script.replace('"$image"', '"$RUN_IMAGE"')
+            # What starts the game in it: tools/ci/alpine.sh, run by that one
+            # container, which reads the image's manifest and starts both.
+            alpine = (REPO / "tools" / "ci" / "alpine.sh").read_text()
+            if "/etc/rmp-image-run-alpine.json" not in alpine:
+                wrong.append("tools/ci/alpine.sh does not read the run image's manifest")
+            block = block + "\n" + alpine
         code = without_comments(block)
         image = re.search(r"^      RUN_IMAGE: '(.*)'$", block, re.M)
         if not image or not RUN_IMAGE_RE.fullmatch(image.group(1)):
@@ -2955,9 +2978,8 @@ class MuslRunImageTest(unittest.TestCase):
             if bad in code:
                 wrong.append(f"it names {bad.strip()}")
         runs = [line for _, line in logical_lines(code) if "docker run" in line]
-        if len(runs) < 3:
-            wrong.append(f"{len(runs)} docker runs, and the manifest, the headless build "
-                         "and the archive make three")
+        if not runs:
+            wrong.append("no docker run starts the run image")
         for line in runs:
             if '"$RUN_IMAGE"' not in line:
                 wrong.append(f"a docker run that does not start RUN_IMAGE: {line.strip()[:60]}")
@@ -2990,12 +3012,13 @@ class MuslRunImageTest(unittest.TestCase):
         self.assertEqual(everywhere, ["_linux.yml"])
 
     def test_what_it_needs_is_read_before_it_boots(self):
-        block = linux_function("musl_run")
-        read = stage_block(block, "It needs nothing but musl")
-        self.assertIn('headless=$(artifact linux-x64-musl "build/memory/$name")', read)
-        self.assertIn('python3 tools/binary_check.py elf --musl "$headless"', read)
-        self.assertLess(block.index('ci_stage "It needs nothing but musl"'),
-                        block.index('ci_stage "Boot and render the headless build on Alpine"'))
+        """In the musl job, before musl-x64-run, which needs it, boots it."""
+        release = linux_function("release")
+        read = stage_block(release, "It needs nothing but musl")
+        self.assertIn('python3 tools/binary_check.py elf --musl "build/memory/$name"', read)
+        self.assertEqual(job_block(self.LINUX, "musl-x64-run").count("needs: musl-x64\n"), 1)
+        self.assertIn('headless=$(artifact linux-x64-musl "build/memory/$name")',
+                      linux_function("musl_run"))
         # What the job downloads is where artifact() looks.
         job = job_block(self.LINUX, "musl-x64-run")
         self.assertIn("name: linux-x64-musl-headless\n          path: build/ci/linux-x64-musl/build/memory\n", job)
@@ -3028,11 +3051,10 @@ class MuslRunImageTest(unittest.TestCase):
         self.assertEqual(asked, "")
         real = "ghcr.io/omardev29/rmp-image-run-alpine@sha256:" + "0" * 63 + "1"
         code, out, asked = self.run_manifest_step(real)
-        # Past the manifest, it stops where nothing was downloaded.
+        # Past the pull, it stops where nothing was downloaded.
         self.assertNotEqual(code, 0, out)
         self.assertIn("no build/memory/demo: run `rmp ci linux release linux-x64-musl` first", out)
         self.assertIn(f"pull -q {real}", asked)
-        self.assertIn(f"run --rm --network none {real} cat /etc/rmp-image-run-alpine.json", asked)
 
 
 class VersionsCheckRunImageTest(unittest.TestCase):
@@ -4610,16 +4632,20 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
     def test_the_containers_start_the_release_from_the_root(self):
         text = without_comments((REPO / "tools" / "ci" / "linux.sh").read_text())
         self.assertNotIn("-w /app", text)
-        # Five: musl's headless build and its shipped archive on Alpine, that
-        # archive again beside an input device it cannot query
-        # (StaleGlfwErrorTest), the DRM archive on vkms, and the same with no
-        # card, to fail its boot (AFailedBootFailsTheRunTest) -- each from /,
-        # the archive at /app.
-        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 5)
+        # Two in the build image: the DRM archive on vkms, and the same with no
+        # card, to fail its boot (AFailedBootFailsTheRunTest) -- from /, the
+        # archive at /app.
+        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 2)
         self.assertEqual(text.count('-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10'),
                          1)
-        self.assertEqual(text.count('"/app/$name" > "$'), 5)
-        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 4)
+        self.assertEqual(text.count('"/app/$name" > "$'), 2)
+        # And two in Alpine, by tools/ci/alpine.sh: musl's headless build and
+        # its shipped archive, each started from / with its folder elsewhere --
+        # start_archive(), which the start beside an input device it cannot
+        # query runs too (StaleGlfwErrorTest).
+        alpine = without_comments((REPO / "tools" / "ci" / "alpine.sh").read_text())
+        self.assertEqual(alpine.count("(cd / && RAY_TEST_MAX_FRAMES=10 "), 2)
+        self.assertNotIn("-w /app", alpine)
 
     def test_windows_starts_the_exe_from_another_folder_next_to_its_pack(self):
         text = (self.WORKFLOWS / "_windows.yml").read_text()
@@ -4759,8 +4785,15 @@ class EveryBootRequiresNoReportTest(unittest.TestCase):
         out = []
         for path in sorted(folder.glob("*.sh")):
             text = without_comments(path.read_text())
+            functions = shell_functions(text)
             for m in re.finditer(r'ci_stage "([^"]+)"', text):
                 stage = stage_block(text[m.start():], m.group(1))
+                # A stage that starts the game through a function of its own
+                # script (alpine.sh's start_archive) starts it there: the
+                # function's body is the stage's too.
+                for name, (_, _, body) in functions.items():
+                    if re.search(rf"(?m)^\s*{re.escape(name)}\s*$", stage):
+                        stage += "\n" + body
                 if "RAY_TEST_MAX_FRAMES" in stage:
                     out.append((f"{path.name}: {m.group(1)}", stage))
         return out
@@ -4782,16 +4815,20 @@ class EveryBootRequiresNoReportTest(unittest.TestCase):
         for where, run in steps:
             with self.subTest(step=where):
                 self.assertEqual(self.problems(run), [])
-        # Windows and iOS in their workflows; x64 and arm64 twice each,
-        # riscv64, musl's two, DRM's two in tools/ci/linux.sh.
+        # Windows and iOS in their workflows; the Linux boots and the archive's
+        # start in tools/ci/linux.sh, DRM's two; musl's headless build, its
+        # archive, and the archive beside an input device in tools/ci/alpine.sh.
         boots = self.script_boots()
         for where, stage in boots:
             with self.subTest(stage=where):
                 self.assertEqual(self.script_problems(stage), [])
         check = shell_functions((REPO / "tools" / "ci" / "lib.sh").read_text())["ci_boot_check"][2]
         self.assertEqual(self.problems(check), [])
-        self.assertGreaterEqual(len(steps) + len(boots), 8,
+        self.assertGreaterEqual(len(steps) + len(boots), 9,
                                 [w for w, _ in steps] + [w for w, _ in boots])
+        for stage in ("alpine.sh: The archive it ships starts on Alpine",
+                      "alpine.sh: And beside an input device it cannot query"):
+            self.assertIn(stage, [w for w, _ in boots])
         self.assertFalse([w for w, run in steps if "web_boot_test" in run])
 
     def test_a_script_stage_that_reads_no_count_is_found(self):
@@ -10796,7 +10833,8 @@ class RenderGoldenTest(unittest.TestCase):
         self.assertIn("no golden hash: checked the boot, the pixels and a clean exit", text)
 
     def test_the_musl_job_compares_only_when_it_exists(self):
-        self.assertIn("if [ -f tests/fixtures/render_hash.txt ]; then", linux_function("musl_run"))
+        self.assertIn("if [ -f tests/fixtures/render_hash.txt ]; then",
+                      (REPO / "tools" / "ci" / "alpine.sh").read_text())
 
 
 class GameResourcesTest(unittest.TestCase):
@@ -12270,12 +12308,23 @@ class StaleGlfwErrorTest(unittest.TestCase):
         self.assertIn("StaleGlfwErrorTest", patches)
 
     def test_musl_run_starts_the_archive_beside_a_device_it_cannot_query(self):
-        body = stage_block(linux_function("musl_run"), "And beside an input device it cannot query")
-        self.assertIn("-v /dev/null:/dev/input/event0:ro", body)
-        self.assertIn("ci_boot_check", body)
+        """A run of tools/ci/alpine.sh of its own, given the device, so the
+        plain start stays a plain one."""
+        runs = [line for _, line in logical_lines(without_comments(linux_function("musl_run")))
+                if "tools/ci/alpine.sh" in line]
+        beside = [line for line in runs if "beside-device" in line]
+        plain = [line for line in runs if "beside-device" not in line]
+        self.assertEqual((len(beside), len(plain)), (1, 1), runs)
+        for flag in ("-v /dev/null:/dev/input/event0:ro", "--init", "--network none"):
+            self.assertIn(flag, beside[0])
+        self.assertNotIn("/dev/input", plain[0])
+        alpine = (REPO / "tools" / "ci" / "alpine.sh").read_text()
+        body = stage_block(alpine, "And beside an input device it cannot query")
+        self.assertIn("start_archive", body)
         # The start proves the device was met, or it proves nothing.
         self.assertIn('grep -q "Failed to query input device"', body)
-        self.assertIn('"/app/$name"', body)
+        start = alpine[alpine.index("start_archive() {"):]
+        self.assertIn('ci_boot_check "$OUT"', start[:start.index("\n}\n")])
 
 
 class DrmCardProbeTest(unittest.TestCase):
@@ -15366,6 +15415,196 @@ def environment(**values):
                 os.environ[k] = v
 
 
+GITLAB_CI = REPO / ".gitlab-ci.yml"
+
+
+@contextlib.contextmanager
+def gitlab_project(text: str | None = None):
+    """A scratch project holding a .gitlab-ci.yml (the framework's, or
+    `text`), with configure.py's REPO pointed at it. Yields its path."""
+    original = cfgmod.REPO
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / ".gitlab-ci.yml"
+        path.write_text(GITLAB_CI.read_text() if text is None else text)
+        cfgmod.REPO = Path(tmp)
+        try:
+            yield path
+        finally:
+            cfgmod.REPO = original
+
+
+class GitlabPipelineTest(unittest.TestCase):
+    """GitLab's half of CI (Omar, 2026-12-09): .gitlab-ci.yml asks
+    configure.py --print-gitlab for the jobs and starts them as a child
+    pipeline, each the `rmp ci` job GitHub runs, in the same image pinned the
+    same way; what GitLab cannot run, or not yet, is said in a job of its own
+    rather than left out; and the rules [ci] on_push writes are held to the
+    .toml the way ci.yml's triggers are."""
+
+    def pipeline(self, targets=None, framework=True, **cfg) -> dict:
+        config = base_config(**cfg)
+        enabled = targets if targets is not None else cfgmod.expand_targets(["all"], [])
+        made = cfgmod.gitlab_pipeline(config, enabled, framework)
+        # What GitLab reads: JSON, which is YAML.
+        return json.loads(json.dumps(made))
+
+    def test_a_job_for_each_linux_target_and_none_for_one_switched_off(self):
+        every = cfgmod.expand_targets(["all"], [])
+        linux = [t for t in every if cfgmod.TARGETS[t][0] == "linux"]
+        jobs = self.pipeline(every)
+        self.assertEqual(sorted(t for t in jobs if t.startswith("linux-") and not t.endswith("-run")),
+                         sorted(linux))
+        for target in linux:
+            with self.subTest(target=target):
+                job = jobs[target]
+                self.assertEqual(job["script"], [f"./rmp ci linux release {target}"])
+                self.assertEqual(job["stage"], "build")
+                # Started with the checks, not after them.
+                self.assertEqual(job["needs"], [])
+                self.assertIn(f"{target}-build.zip", job["artifacts"]["paths"])
+                self.assertIn("build/warnings/", job["artifacts"]["paths"])
+                self.assertEqual(job["artifacts"]["when"], "always")
+                arch = target.split("-")[1]
+                self.assertEqual(job["tags"], [cfgmod.GITLAB_RUNNERS["arm64" if arch == "arm64"
+                                                                     else "x64"]])
+        fewer = self.pipeline([t for t in every if t != "linux-arm64-glibc"])
+        self.assertNotIn("linux-arm64-glibc", fewer)
+        name = base_config()["project"]["name"]
+        self.assertIn(f"build/memory/{name}", jobs["linux-x64-musl"]["artifacts"]["paths"])
+
+    def test_every_job_runs_in_the_pinned_image(self):
+        pins = cfgmod.frozen_versions()
+        image = f"ghcr.io/omardev29/rmp-image-build@{pins['build_image_digest']}"
+        jobs = self.pipeline()
+        self.assertEqual(jobs["default"]["image"], image)
+        run = f"ghcr.io/omardev29/rmp-image-run-alpine@{pins['run_alpine_digest']}"
+        for name, job in jobs.items():
+            if isinstance(job, dict) and "script" in job:
+                with self.subTest(job=name):
+                    self.assertEqual(job.get("image", image),
+                                     run if name in ("linux-x64-musl-run", "not-on-gitlab-yet")
+                                     else image)
+        parent = GITLAB_CI.read_text()
+        self.assertEqual(re.findall(r"(?m)^\s+image: (\S+)$", parent), [image])
+
+    def test_musl_is_started_on_alpine_by_the_script_github_runs(self):
+        jobs = self.pipeline()
+        run = jobs["linux-x64-musl-run"]
+        name = base_config()["project"]["name"]
+        self.assertEqual(run["needs"], ["linux-x64-musl"])
+        self.assertEqual(run["script"], [f"sh tools/ci/alpine.sh {name} build/memory/{name} "
+                                         "linux-x64-musl-build.zip"])
+        self.assertIn("build/memory/" + name, jobs["linux-x64-musl"]["artifacts"]["paths"])
+        self.assertIn('sh tools/ci/alpine.sh "$name" "$headless" "$zip"', linux_function("musl_run"))
+        self.assertNotIn("linux-x64-musl-run", self.pipeline(["linux-x64-glibc"]))
+
+    def test_the_checks_are_rmp_test_and_the_framework_requires_its_tools(self):
+        framework = self.pipeline()["test"]
+        self.assertEqual(framework["script"][-1], "xvfb-run -a ./rmp test")
+        self.assertEqual(framework["variables"]["RMP_REQUIRE_SANITIZERS"], "1")
+        for tool in ("CLANG_TIDY", "CPPCHECK", "CLANG", "HYPOTHESIS"):
+            self.assertEqual(framework["variables"][f"RMP_REQUIRE_{tool}"], "1")
+        game = self.pipeline(framework=False)["test"]
+        self.assertEqual(game["script"], framework["script"])
+        self.assertEqual(game["variables"], {"RMP_REQUIRE_SANITIZERS": "1"})
+
+    def test_what_gitlab_does_not_run_is_said(self):
+        jobs = self.pipeline()
+        said = "\n".join(jobs["not-on-gitlab-yet"]["script"])
+        for family in ("windows", "apple", "web", "android", "bsd"):
+            self.assertIn(f"{family}: ", said)
+        for target in cfgmod.GITLAB_LINUX_NOT_RUN:
+            self.assertIn(f"{target}: ", said)
+        only_x64 = self.pipeline(["linux-x64-glibc"])
+        self.assertNotIn("not-on-gitlab-yet", only_x64)
+        # Each line is one echo of one quoted string: no shell in it.
+        for line in jobs["not-on-gitlab-yet"]["script"]:
+            self.assertEqual(shlex.split(line)[0], "echo")
+            self.assertEqual(len(shlex.split(line)), 2, line)
+
+    def test_print_gitlab_is_the_pipeline_for_this_project(self):
+        out, exc = run_cli("--print-gitlab")
+        self.assertIsNone(exc)
+        jobs = json.loads(out)
+        cfg = cfgmod.load_config()
+        targets = cfgmod.expand_targets(cfg["targets"]["enabled"], cfg["targets"]["disabled"])
+        self.assertEqual(jobs, json.loads(json.dumps(cfgmod.gitlab_pipeline(cfg, targets, True))))
+
+    def test_the_parent_starts_what_configure_prints(self):
+        yaml = require_yaml(self)
+        parent = yaml.safe_load(GITLAB_CI.read_text())
+        config = parent["config"]
+        self.assertIn("python3 tools/configure.py --print-gitlab > gitlab-pipeline.yml",
+                      config["script"])
+        self.assertEqual(config["artifacts"]["paths"], ["gitlab-pipeline.yml"])
+        run = parent["run"]
+        self.assertEqual(run["trigger"]["include"], [{"artifact": "gitlab-pipeline.yml",
+                                                      "job": "config"}])
+        # GitLab includes only a file whose name ends in .yml or .yaml, whatever
+        # it holds: named .json, the child (JSON, which is YAML) failed with no
+        # job and no word in the job's log (pipeline 3178719136, 2026-12-10).
+        (included,) = run["trigger"]["include"]
+        self.assertTrue(included["artifact"].endswith((".yml", ".yaml")), included)
+        # The parent fails when a child job does.
+        self.assertEqual(run["trigger"]["strategy"], "depend")
+        self.assertEqual(run["needs"], ["config"])
+        self.assertEqual(set(parent), {"workflow", "stages", "config", "run"})
+
+    def test_the_rules_follow_on_push(self):
+        on = cfgmod.gitlab_rules_block(ci_config(True))
+        off = cfgmod.gitlab_rules_block(ci_config(False))
+        for block in (on, off):
+            self.assertIn("    - if: $CI_COMMIT_TAG =~ /^v/\n", block)
+            self.assertIn('    - if: $CI_PIPELINE_SOURCE == "web"\n', block)
+        self.assertIn('merge_request_event', on)
+        self.assertIn("$CI_COMMIT_BRANCH", on)
+        self.assertNotIn("merge_request_event", off)
+        self.assertNotIn("$CI_COMMIT_BRANCH", off)
+        self.assertEqual(GITLAB_CI.read_text().count(on), 1)
+        with quiet():
+            self.assertFalse(cfgmod.sync_gitlab_rules(cfgmod.load_config(), write_it=False))
+
+    def test_generation_writes_the_rules_and_a_disagreement_is_refused(self):
+        with gitlab_project() as path, quiet(), contextlib.redirect_stdout(io.StringIO()):
+            before = path.read_text()
+            with self.assertRaises(cfgmod.ConfigError) as caught:
+                cfgmod.sync_gitlab_rules(ci_config(False), write_it=False)
+            self.assertIn("[ci] on_push = false", str(caught.exception))
+            self.assertIn(".gitlab-ci.yml", str(caught.exception))
+            self.assertTrue(cfgmod.sync_gitlab_rules(ci_config(False), write_it=True))
+            after = path.read_text()
+            self.assertIn(cfgmod.gitlab_rules_block(ci_config(False)), after)
+            self.assertEqual(before.split(cfgmod.GITLAB_BEGIN)[0], after.split(cfgmod.GITLAB_BEGIN)[0])
+            self.assertEqual(before.split(cfgmod.GITLAB_END)[1], after.split(cfgmod.GITLAB_END)[1])
+            self.assertFalse(cfgmod.sync_gitlab_rules(ci_config(False), write_it=True))
+            self.assertTrue(cfgmod.sync_gitlab_rules(ci_config(True), write_it=True))
+            self.assertEqual(path.read_text(), before)
+
+    def test_markers_that_are_gone_are_refused(self):
+        text = GITLAB_CI.read_text()
+        for broken in (text.replace(cfgmod.GITLAB_END, "# gone"),
+                       text.replace(cfgmod.GITLAB_BEGIN, "# gone")):
+            with self.subTest(), gitlab_project(broken):
+                with self.assertRaises(cfgmod.ConfigError) as caught:
+                    cfgmod.sync_gitlab_rules(ci_config(True), write_it=True)
+                self.assertIn("between two lines", str(caught.exception))
+
+    def test_a_project_without_the_file_has_nothing_to_keep(self):
+        with gitlab_project() as path:
+            path.unlink()
+            self.assertFalse(cfgmod.sync_gitlab_rules(ci_config(False), write_it=True))
+
+    def test_a_game_gets_it(self):
+        self.assertEqual(rmp_tool_include(".gitlab-ci.yml"), "include")
+
+
+def rmp_tool_include(path: str) -> str:
+    spec = importlib.util.spec_from_file_location("rmp_for_gitlab", REPO / "tools" / "rmp.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.classify(path)[0]
+
+
 class CiOnPushTest(unittest.TestCase):
     """[ci] on_push writes the push and pull_request triggers of ci.yml, and
     nothing else in it. ci.yml is the framework's and every game's file; a
@@ -15464,14 +15703,17 @@ class CiOnPushTest(unittest.TestCase):
         with ci_project(on_push=False) as ci:
             before = ci.read_bytes()
             for argv in cases:
-                with self.subTest(argv=argv), environment(GITHUB_ACTIONS=None):
+                with self.subTest(argv=argv), environment(GITHUB_ACTIONS=None, GITLAB_CI=None):
                     _, caught = run_cli(*argv)
                     self.assertIsInstance(caught, cfgmod.ConfigError)
                     self.assertIn("[ci] on_push", str(caught))
-            with environment(GITHUB_ACTIONS="true"):
-                _, caught = run_cli()
-                self.assertIsInstance(caught, cfgmod.ConfigError)
-                self.assertIn("[ci] on_push", str(caught))
+            # In either service's CI a plain run only compares too.
+            for service in ({"GITHUB_ACTIONS": "true", "GITLAB_CI": None},
+                            {"GITHUB_ACTIONS": None, "GITLAB_CI": "true"}):
+                with self.subTest(service=service), environment(**service):
+                    _, caught = run_cli()
+                    self.assertIsInstance(caught, cfgmod.ConfigError)
+                    self.assertIn("[ci] on_push", str(caught))
             self.assertEqual(ci.read_bytes(), before)
 
     def test_generating_on_a_machine_writes_it(self):
@@ -15489,7 +15731,9 @@ class CiOnPushTest(unittest.TestCase):
             for name, stub in stubs.items():
                 setattr(cfgmod, name, stub)
             try:
-                with environment(GITHUB_ACTIONS=None):
+                # Outside both services' CI: this suite runs inside GitLab's
+                # too, where GITLAB_CI is set (pipeline 3178772844).
+                with environment(GITHUB_ACTIONS=None, GITLAB_CI=None):
                     out, caught = run_cli()
             finally:
                 for name, original in saved.items():
