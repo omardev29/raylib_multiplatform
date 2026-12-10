@@ -49,7 +49,7 @@
 #        `report` prints what the binary needs and never fails.
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 BINARY="${1:?usage: glibc_check.sh <binary> [max-version]}"
 WANT="${2:-}"

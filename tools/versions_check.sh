@@ -20,7 +20,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
+cd "$ROOT" || exit 1
 
 FROZEN=thirdparty/FROZEN_VERSIONS.md
 IMAGE_MANIFEST=/etc/rmp-image-build.json

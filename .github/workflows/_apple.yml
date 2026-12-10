@@ -96,7 +96,7 @@ jobs:
           # regex over `xcodebuild -version` output, which would work today and
           # break silently the day Apple reformats it. The key matches the pin
           # name in FROZEN_VERSIONS.md so the diff lines up.
-          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | head -1 | awk '{print $2}')"
+          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
           echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       # `brew install ninja` was a network call to an unversioned formula whose
@@ -133,10 +133,11 @@ jobs:
           test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
           test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
           file "$BIN"
-          file "$BIN" | grep -qi "Mach-O" || { echo "FAIL: not a Mach-O binary"; exit 1; }
+          grep -qi "Mach-O" <<< "$(file "$BIN")" || { echo "FAIL: not a Mach-O binary"; exit 1; }
           lipo -info "$BIN"
-          lipo -info "$BIN" | grep -q "arm64"  || { echo "FAIL: no arm64 slice"; exit 1; }
-          lipo -info "$BIN" | grep -q "x86_64" || { echo "FAIL: no x86_64 slice"; exit 1; }
+          SLICES=$(lipo -info "$BIN")
+          grep -q "arm64" <<< "$SLICES"  || { echo "FAIL: no arm64 slice"; exit 1; }
+          grep -q "x86_64" <<< "$SLICES" || { echo "FAIL: no x86_64 slice"; exit 1; }
           echo "PASS: universal Mach-O (arm64 + x86_64)"
 
       # Every slice says which macOS it needs, and a Mac older than that will
@@ -338,7 +339,7 @@ jobs:
           # regex over `xcodebuild -version` output, which would work today and
           # break silently the day Apple reformats it. The key matches the pin
           # name in FROZEN_VERSIONS.md so the diff lines up.
-          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | head -1 | awk '{print $2}')"
+          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
           echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
 
       # rmp.toml becomes gradle.properties, the XcodeGen spec,
@@ -366,7 +367,7 @@ jobs:
           if [ ! -f "$BRIDGE" ]; then
             echo "FAIL: $BRIDGE is gone — the fork reorganised its projects/ layout."
             echo "Update HEADER_SEARCH_PATHS in ios/project.yml. Found instead:"
-            find thirdparty/raylib-ios/projects -name '*.h' | head -20
+            find thirdparty/raylib-ios/projects -name '*.h' | sed -n '1,20p'
             exit 1
           fi
           echo "PASS: bridge header present"
@@ -413,7 +414,7 @@ jobs:
           APP=ios/dd/Build/Products/Debug-iphonesimulator/${{ inputs.project_name }}.app
           test -d "$APP" || { echo "FAIL: $APP not built"; ls -R ios/dd/Build/Products || true; exit 1; }
           test -x "$APP/${{ inputs.project_name }}" || { echo "FAIL: app binary missing"; exit 1; }
-          file "$APP/${{ inputs.project_name }}" | grep -qi "Mach-O" || { echo "FAIL: not Mach-O"; exit 1; }
+          grep -qi "Mach-O" <<< "$(file "$APP/${{ inputs.project_name }}")" || { echo "FAIL: not Mach-O"; exit 1; }
 
           # `simctl install` says "Missing bundle ID" both for a malformed
           # bundle and for a simulator that failed to boot, which is not a
@@ -488,7 +489,7 @@ jobs:
             exit 1
           fi
           echo "simulator: $UDID"
-          xcrun simctl list devices available | grep -m1 "$UDID" || true
+          grep -m1 "$UDID" <<< "$(xcrun simctl list devices available)" || true
 
           trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
           xcrun simctl boot "$UDID" || true      # already-booted is not an error

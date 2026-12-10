@@ -21,7 +21,7 @@
 # Usage: tools/header_check.sh          (from the repo root)
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 # The generated header has to exist, or every header fails for a reason that
 # has nothing to do with this check.

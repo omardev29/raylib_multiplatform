@@ -84,7 +84,7 @@ SHA=$(awk -v k="upx_sha256_${ARCH}" '$1==k{print $2}' thirdparty/FROZEN_VERSIONS
 # whole with sed: `head -1` closed the pipe early, upx died of SIGPIPE writing
 # the rest, and under pipefail that read as "not the pinned upx" -- or, in the
 # second read below, ended the job with status 141.
-if command -v upx > /dev/null 2>&1 && upx --version 2>/dev/null | sed -n 1p | grep -q "$VERSION"; then
+if command -v upx > /dev/null 2>&1 && grep -q "$VERSION" <<< "$(upx --version 2>/dev/null | sed -n 1p)"; then
   UPX=$(command -v upx)
   echo "  using the upx already here: $UPX ($VERSION)"
 fi

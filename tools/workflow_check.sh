@@ -18,7 +18,7 @@
 # could not fail at all (see the PyYAML note below).
 
 set -uo pipefail
-cd "${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+cd "${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" || exit 1
 
 python3 - <<'PY'
 import os, pathlib, re, sys

@@ -484,7 +484,7 @@ here so that nobody "fixes" one back.
   `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how
   `rmp_new` runs a game's own tests the way its CI does. What a
   workflow's step was held to, its script is held to: shellcheck over
-  `tools/ci/` in the lint job, every gate that read the workflows reads the
+  `tools/` and `tools/ci/` in the lint job, every gate that read the workflows reads the
   scripts they run (`job_code()`, `ci_scripts_called()`, `ci_script_images()`
   in `tests/configure_test.py`; `job_steps()` and `game_view()`, the stages of
   `lint.sh` and what a game reaches of it, in `tests/rmp_test.py`), and a
@@ -918,7 +918,16 @@ here so that nobody "fixes" one back.
   so it is `tools/shell_pattern_check.sh` now, in `rmp test` and in `lint`,
   and it went red on those two the day it existed. A line continued with `\`
   is read as one: `A && B \` over `|| C` passed it until 2026-10-11 (shellcheck
-  says SC2015 there, and nothing runs shellcheck over `tools/`). Two disagreeing checks on
+  says SC2015 there, and nothing ran shellcheck over `tools/` until 2026-12-10;
+  the lint job does now, over every script of `tools/` and `tools/ci/`). The
+  same gate refuses, under pipefail, a pipe into a reader that stops early --
+  `head`, `grep -q`, `-m`, `-l` (Omar, 2026-12-10): `printf '%s\n' "$out" |
+  grep -q X` answers no when grep finds X first and the writer dies of SIGPIPE
+  with the rest, status 141 -- examples_build.sh's e2e verdict failed
+  `ui/11_localization` 3 runs of 5 on GitHub's runner that way, with the mark
+  in its log, after the shape had been fixed twice one line at a time. Write
+  `grep -q X <<< "$out"`, `<<< "$(cmd)"`, or `sed -n '1,Np'` for `head`.
+  Two disagreeing checks on
   `[dev] compiler` would have made `mingw` unusable, and the configure tests
   found it the day they existed. A context window ends; a gate does not.
 - **Every release binary has a size budget, and growing it is a decision.**

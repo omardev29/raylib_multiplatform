@@ -154,7 +154,10 @@ mull_tools() {
 }
 
 run_cxx() {
-  local module="$1" dir="$BUILD/cxx-$module" source regex programs=() line program
+  # Two locals: in one, $module would be the caller's, expanded before this
+  # one is assigned.
+  local module="$1"
+  local dir="$BUILD/cxx-$module" source regex programs=() line program
   mull_tools
   mkdir -p "$dir/report"
   # Only the module's sources are mutated: the plugin reads this when it compiles.
@@ -217,7 +220,8 @@ run_cxx() {
 
 # --- Python: mutmut -------------------------------------------------------------------
 run_py() {
-  local module="$1" dir="$BUILD/py-$module" sources tests selects entry
+  local module="$1"
+  local dir="$BUILD/py-$module" sources tests selects entry
   if ! command -v mutmut >/dev/null 2>&1; then
     echo "FAIL: no mutmut here. mutmut 3.8.0 is in the pinned build image:"
     echo "        tools/dev_shell.sh bash tools/mutation.sh run $module"

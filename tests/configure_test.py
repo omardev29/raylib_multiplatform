@@ -2173,7 +2173,11 @@ class UpxVersionIsReadWholeTest(unittest.TestCase):
         self.assertIn("using the upx already here", out)
         self.assertEqual(packed, b"small")
         self.assertNotIn("| head -1", script)
-        code, out, packed = self.run_pack(script.replace("| sed -n 1p", "| head -1"))
+        # The shape it had: upx's version through head, into grep -q.
+        now = 'grep -q "$VERSION" <<< "$(upx --version 2>/dev/null | sed -n 1p)"'
+        self.assertEqual(script.count(now), 1)
+        code, out, packed = self.run_pack(script.replace(
+            now, 'upx --version 2>/dev/null | head -1 | grep -q "$VERSION"'))
         self.assertNotIn("using the upx already here", out)
 
 
@@ -13455,6 +13459,86 @@ class ShellPatternCheckTest(unittest.TestCase):
         got = subprocess.run(["bash", str(self.SCRIPT)], cwd=REPO,
                              capture_output=True, text=True)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertIn("no pipe into head or grep -q under pipefail", got.stdout)
+
+    # ---- the second pattern: a pipe into a reader that stops early --------
+    # (Omar, 2026-12-10.) examples_build.sh's `printf | grep -q` failed
+    # ui/11_localization 3 runs of 5 on GitHub's runner with the mark in its
+    # log; the shape had been fixed twice before, one line each.
+
+    PIPEFAIL = "set -euo pipefail"
+
+    def test_each_early_reader_under_pipefail_is_red(self):
+        for line in ('printf \'%s\\n\' "$out" | grep -q "RAY_TEST_BOOT_OK"',
+                     'echo "$out" | grep -qE "a|b" || ok=0',
+                     'if objdump -T "$bin" | grep -q GLIBC_; then exit 1; fi',
+                     'ldd "$bin" | grep -Eq libdrm',
+                     'cmd | grep -m1 x',
+                     'cmd | grep -m 1 x',
+                     'cmd | grep --quiet x',
+                     'cmd | grep --max-count=1 x',
+                     'cmd | grep -l x',
+                     'cmd | LC_ALL=C grep -q x',
+                     'v=$(find . -name x | head -1)',
+                     'gcc --version | head -1',
+                     'echo "compiler: $(g++ --version | head -1)"',
+                     'cmd | sort | head -n 3'):
+            with self.subTest(line=line):
+                got = self.run_on(self.PIPEFAIL, line)
+                self.assertEqual(got.returncode, 1, got.stdout)
+                self.assertIn(":2: a pipe into `", got.stdout)
+                self.assertIn("under pipefail", got.stdout)
+
+    def test_what_reads_its_input_whole_is_not(self):
+        got = self.run_on(self.PIPEFAIL,
+                          'grep -q "RAY_TEST_BOOT_OK" <<< "$out"',
+                          'grep -q GLIBC_ <<< "$(objdump -T "$bin")"',
+                          'v=$(find . -name x | sed -n 1p)',
+                          'cmd | grep -c x',
+                          'cmd | grep -v x | sed "s/^/  /"',
+                          'cmd | grep -e q x',
+                          'grep -q x file',
+                          'head -1 file',
+                          'echo "a | head -1 is text" || true',
+                          "echo '| grep -q' # | head -1 in a comment",
+                          'a || head -1 file')
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_without_pipefail_the_pipeline_is_its_last_command(self):
+        """No pipefail, no trap: the status is grep's or head's. POSIX sh
+        scripts -- render_check.sh, alpine.sh, the installers -- keep theirs."""
+        got = self.run_on("#!/bin/sh", "set -eu", 'echo "$out" | grep -q x', "cmd | head -1")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_a_sourced_library_and_a_workflow_are_under_pipefail(self):
+        got = self.run_on("# shellcheck shell=bash", "f() {", '  echo "$1" | grep -q x', "}")
+        self.assertEqual(got.returncode, 1, got.stdout)
+        self.assertIn(":3: a pipe into `grep -q`", got.stdout)
+        got = self.run_on("jobs:", "  x:", "    steps:", "      - run: |",
+                          "          gcc --version | head -1", suffix=".yml")
+        self.assertEqual(got.returncode, 1, got.stdout)
+        self.assertIn(":5: a pipe into `head`", got.stdout)
+
+    def test_a_continued_pipeline_and_the_escape_hatch(self):
+        got = self.run_on(self.PIPEFAIL, "cmd \\", "  | grep -q x")
+        self.assertEqual(got.returncode, 1, got.stdout)
+        got = self.run_on(self.PIPEFAIL, "cmd | head -1  # shell-pattern-ok: cmd prints one line")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_the_old_e2e_verdict_is_what_it_refuses(self):
+        """The line that failed the e2e job, as it was at 9b65711."""
+        old = subprocess.run(["git", "-c", "safe.directory=*", "show",
+                              "9b65711:tools/examples_build.sh"], cwd=REPO,
+                             capture_output=True, text=True)
+        if old.returncode != 0:
+            self.skipTest("9b65711 is not in this clone")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "examples_build.sh"
+            path.write_text(old.stdout)
+            got = subprocess.run(["bash", str(self.SCRIPT), str(path)],
+                                 capture_output=True, text=True)
+        self.assertEqual(got.returncode, 1, got.stdout)
+        self.assertIn("grep -q 'RAY_TEST_BOOT_OK assets_failed=0 ' || ok=0", got.stdout)
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/shell_pattern_check.sh"', (REPO / "tools" / "rmp.py").read_text())

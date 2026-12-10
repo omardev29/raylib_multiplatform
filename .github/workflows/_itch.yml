@@ -173,7 +173,7 @@ jobs:
               cp -r dist/. payload/
               ;;
           esac
-          echo "--- payload ---"; find payload -maxdepth 2 | head -20
+          echo "--- payload ---"; find payload -maxdepth 2 | sed -n '1,20p'
 
       - name: Push to itch.io
         if: steps.cfg.outputs.ok == 'true' && steps.dl.outcome == 'success'

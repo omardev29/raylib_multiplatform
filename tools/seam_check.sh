@@ -22,7 +22,7 @@
 # Usage: tools/seam_check.sh          (from the repo root)
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 # The calls that make a run differ from the next one.
 #

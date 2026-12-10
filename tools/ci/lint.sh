@@ -91,9 +91,11 @@ lint_actionlint() {
   # pattern straight through as a filename.
   actionlint -color
   echo "PASS: actionlint clean (with shellcheck)"
-  # And the scripts the jobs run, which actionlint does not open.
-  shellcheck -x tools/ci/*.sh
-  echo "PASS: shellcheck clean over tools/ci/"
+  # And the scripts the jobs and rmp run, which actionlint does not open:
+  # tools/ci/, and every script of tools/ -- 19 findings had gathered there,
+  # one of them a local that named the one before it (mutation.sh).
+  shellcheck -x tools/*.sh tools/ci/*.sh
+  echo "PASS: shellcheck clean over tools/ and tools/ci/"
 }
 
 # What actionlint cannot see: it reads one file at a time, so a reusable

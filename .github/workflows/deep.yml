@@ -264,7 +264,7 @@ jobs:
       - name: Record what RapidCheck found
         if: failure() && steps.rapidcheck.conclusion == 'failure'
         run: |
-          repro=$(grep -o 'RC_PARAMS="reproduce=[^"]*"' build/findings/rapidcheck.log | head -1 || true)
+          repro=$(grep -o 'RC_PARAMS="reproduce=[^"]*"' build/findings/rapidcheck.log | sed -n 1p || true)
           python3 tools/finding.py record property "rapidcheck-$SHARD" build/findings/rapidcheck.log \
             --repro "cmake --build --preset debug --target property_test && ${repro:-RC_PARAMS=<the seed above>} ./build/debug/property_test"
 
