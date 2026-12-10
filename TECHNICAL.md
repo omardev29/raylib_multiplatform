@@ -1194,11 +1194,13 @@ checks it chose DRM/KMS, built `build/debug-drm` and booted.
 One orchestrator plus one reusable workflow per platform group. `ci.yml` is the only file you
 normally read or edit. What a job does is moving out of the YAML into `tools/ci/<job>.sh`, run as
 `rmp ci <job>` by GitHub Actions, by a GitLab pipeline and by you: the Linux and BSD jobs are there
-already, and `rmp ci` lists them.
+already, and so are `ci.yml`'s `config`, `lint` and `rmp_new`; `rmp ci` lists them. `rmp ci lint`
+is every stage of the lint job, and `rmp ci lint STAGE ...` some of them (`rmp ci lint nosuch`
+lists the stages) -- in the build image, `tools/dev_shell.sh ./rmp ci lint`.
 
 | File | What it does |
 |---|---|
-| `ci.yml` | Triggers, the fast-lane/full decision, the build-image pin, and the job graph |
+| `ci.yml` | Triggers, the build-image pin and the job graph; `rmp ci config` (the fast-lane/full decision), `rmp ci lint`, `rmp ci rmp_new` |
 | `_linux.yml` | x64, ARM64, RISC-V, musl, DRM (in the frozen image): `rmp ci linux`, `tools/ci/linux.sh` |
 | `_web.yml` | Emscripten build + headless-Chromium boot/render test |
 | `_windows.yml` | x64 (native, real render test) and ARM64 (MSVC cross) |
@@ -1214,11 +1216,13 @@ already, and `rmp ci` lists them.
 `.gitlab-ci.yml` is GitLab's half: one config job in the build image runs
 `python3 tools/configure.py --print-gitlab` and starts what it prints as a child pipeline, so
 the jobs follow `rmp.toml` the way `ci.yml`'s config job makes GitHub's follow it. They are the
-same `rmp ci` jobs: `rmp test`, `rmp ci linux release <target>` for every enabled Linux target
-(arm64 on GitLab's arm64 runners), and musl started on Alpine by `tools/ci/alpine.sh` with the
-run image as the job's image. A job called `not-on-gitlab-yet` says what is not there: DRM is
-built and not started (no vkms in a container), riscv64 is the cross build, the BSDs need KVM,
-and Windows, Apple, web and Android follow as their workflows move into `tools/ci/`. To run it,
+same `rmp ci` jobs: `rmp ci lint`, `rmp ci rmp_new` in the framework, `rmp ci linux release
+<target>` for every enabled Linux target (arm64 on GitLab's arm64 runners), and musl started on
+Alpine by `tools/ci/alpine.sh` with the run image as the job's image. A job called
+`not-on-gitlab-yet` says what is not there: DRM is built and not started (no vkms in a
+container), riscv64 is the cross build, the BSDs need KVM, and Windows, Apple, web and Android --
+and the framework's tidy, examples, e2e, coverage, deep and docs jobs -- follow as they move
+into `tools/ci/`. To run it,
 the code has to reach GitLab: a pull mirror of the GitHub repository with "Trigger pipelines for
 mirror updates" (Settings > Repository > Mirroring repositories) is the simplest.
 

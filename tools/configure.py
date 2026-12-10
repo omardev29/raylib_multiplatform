@@ -3391,6 +3391,8 @@ GITLAB_LINUX_NOT_RUN = {
                            "GitLab",
 }
 
+# The framework's own jobs of ci.yml that GitLab does not run yet.
+GITLAB_FRAMEWORK_NOT_YET = ("tidy", "examples", "e2e", "coverage", "deep", "docs")
 GITLAB_NOT_YET = {
     "windows": "still YAML on GitHub (_windows.yml); follows when it moves into tools/ci/",
     "apple": "still YAML on GitHub (_apple.yml); follows when it moves into tools/ci/, on "
@@ -3471,15 +3473,14 @@ def gitlab_pipeline(cfg: dict, targets: list[str], framework: bool) -> dict:
                     "tags": [GITLAB_RUNNERS["x64"]]},
         "variables": {"RMP_REQUIRE_PROTOCOLS": "1", "GIT_DEPTH": "50"},
     }
-    # The checks: `rmp test`, every stage, as the lint job runs them on GitHub.
-    check = {"stage": "check", "timeout": "45m",
-             "variables": {"RMP_REQUIRE_SANITIZERS": "1"},
-             "script": ["git config --global --add safe.directory \"$CI_PROJECT_DIR\"",
-                        "xvfb-run -a ./rmp test"]}
+    trust = "git config --global --add safe.directory \"$CI_PROJECT_DIR\""
+    # The checks: GitHub's lint job, tools/ci/lint.sh, which skips what a game
+    # does not have and requires, stage by stage, what the image carries.
+    jobs["lint"] = {"stage": "check", "timeout": "45m", "script": [trust, "./rmp ci lint"]}
     if framework:
-        check["variables"].update({"RMP_REQUIRE_CLANG_TIDY": "1", "RMP_REQUIRE_CPPCHECK": "1",
-                                   "RMP_REQUIRE_CLANG": "1", "RMP_REQUIRE_HYPOTHESIS": "1"})
-    jobs["test"] = check
+        # A game made from this commit, held to its own CI.
+        jobs["rmp_new"] = {"stage": "check", "timeout": "45m",
+                           "script": [trust, "./rmp ci rmp_new"]}
     for target in targets:
         if TARGETS[target][0] != "linux":
             continue
@@ -3508,6 +3509,10 @@ def gitlab_pipeline(cfg: dict, targets: list[str], framework: bool) -> dict:
     said = [f"{t}: {GITLAB_LINUX_NOT_RUN[t]}" for t in targets if t in GITLAB_LINUX_NOT_RUN]
     said += [f"{family}: {GITLAB_NOT_YET[family]}"
              for family in sorted({TARGETS[t][0] for t in targets} - {"linux"})]
+    if framework:
+        said.append(f"the framework's {', '.join(GITLAB_FRAMEWORK_NOT_YET)}: still YAML of "
+                    "GitHub's ci.yml, each one tool of tools/; they follow when they are "
+                    "jobs of tools/ci/")
     if said:
         # A few echoes: the small Alpine run image, not ten gigabytes of
         # toolchain pulled to say them.

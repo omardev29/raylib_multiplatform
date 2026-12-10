@@ -5639,9 +5639,8 @@ class PlainCGameTest(unittest.TestCase):
                       guard)
         self.assertIn("folder[0] != '\\0'", guard)
         self.assertEqual(code.count("ChangeDirectory("), 1)
-        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
-        step = ci[ci.index("- name: A game in plain C, made the way examples/plain_c says"):]
-        step = step[:step.index("\n\n")]
+        step = stage_block(job_code(REPO / ".github" / "workflows" / "ci.yml", "rmp_new"),
+                           "A game in plain C, made the way examples/plain_c says")
         self.assertIn('sh tools/shipped_check.sh Ninja "" "$(python3 tools/configure.py '
                       '--print-name)"', step)
 
@@ -5653,9 +5652,9 @@ class PlainCGameTest(unittest.TestCase):
     def test_the_recipe_is_where_ci_reads_it(self):
         recipe = re.findall(r"^//     (rm src/main\.cpp .*)$", self.EXAMPLE.read_text(), re.M)
         self.assertEqual(recipe, ["rm src/main.cpp && rm -r src/rmp/ src/scenes/ tests/game/"])
-        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("- name: A game in plain C, made the way examples/plain_c says", ci)
-        self.assertIn('sh -c "$RECIPE"', ci)
+        ci = job_code(REPO / ".github" / "workflows" / "ci.yml", "rmp_new")
+        self.assertIn('sh -c "$RECIPE"',
+                      stage_block(ci, "A game in plain C, made the way examples/plain_c says"))
         readme = (REPO / "README.md").read_text()
         self.assertIn(recipe[0], readme)
         self.assertNotIn("(examples/plain_c/main.c)", readme)
@@ -5747,7 +5746,7 @@ class WarningsOnOurCodeTest(unittest.TestCase):
         unit = next(s for s in cli.STAGES if s.name == "unit")
         configure = next(step for step in unit.steps if step[0] == "configure")
         self.assertIn("-DRMP_WERROR=ON", configure[1])
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("cmake --preset debug -DBUILD_TESTS=ON -DRMP_WERROR=ON", lint)
         self.assertIn("-DRMP_WERROR=ON", (REPO / "tools" / "sanitize_check.sh").read_text())
 
@@ -8341,11 +8340,32 @@ class ConfigureOnlyListTest(unittest.TestCase):
         self.assertIn("comma", spec["description"])
         self.assertIn("linux-x64-glibc,windows-x64,macos", spec["description"])
         self.assertEqual(spec["type"], "string")
-        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text()
+        step = next(s for s in data["jobs"]["config"]["steps"] if s.get("id") == "o")
+        self.assertEqual(step["env"]["RMP_CI_ONLY"], "${{ inputs.targets }}")
         # The list reaches configure.py whole, through the environment, and
-        # asking for targets still implies the full lane for them.
-        self.assertIn('NARROW="--only=${ONLY}"', ci)
-        self.assertIn('[ -n "${ONLY:-}" ]; then\n            echo "full=true"', ci)
+        # asking for targets still implies the full lane for them: the
+        # config job's script, run as GitHub runs it.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "github_output"
+            out.write_text("")
+            for only, full, targets in (
+                    ("linux-x64-glibc,windows", "true",
+                     ["linux-x64-glibc", "windows-x64", "windows-arm64"]),
+                    ("", "false", cfgmod.expand_targets(
+                        cfgmod.load_config()["targets"]["enabled"],
+                        cfgmod.load_config()["targets"]["disabled"]))):
+                with self.subTest(only=only):
+                    out.write_text("")
+                    got = subprocess.run(
+                        ["bash", "tools/ci/config.sh"], cwd=REPO, capture_output=True,
+                        text=True, env=dict(os.environ, GITHUB_ACTIONS="true",
+                                            GITHUB_OUTPUT=str(out), RMP_CI_ONLY=only,
+                                            RMP_CI_DIR=str(Path(tmp) / "ci"),
+                                            PINNED_IMAGE="ghcr.io/x/y@sha256:" + "0" * 64))
+                    self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+                    said = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                    self.assertEqual(said["full"], full)
+                    self.assertEqual(json.loads(said["targets"]), targets)
 
 
 class ConfigureDrmTargetTest(unittest.TestCase):
@@ -11579,14 +11599,14 @@ class LintJobTest(unittest.TestCase):
         16, where it moved from this one (it was 70 s of the lint job's 636)."""
         workflow = REPO / ".github" / "workflows" / "ci.yml"
         self.assertIn("bash tools/sanitize_check.sh", job_block(workflow, "deep"))
-        self.assertNotIn("bash tools/sanitize_check.sh", job_block(workflow, "lint"))
+        self.assertNotIn("bash tools/sanitize_check.sh", job_code(workflow, "lint"))
         self.assertIn('Stage("sanitize"', (REPO / "tools" / "rmp.py").read_text())
 
     def test_the_lint_job_runs_the_headless_ui_layout_test(self):
         """Named on its own because it is the one that was missing, and a
         regression here is invisible: the binary still BUILDS in the clang-tidy
         step's configure."""
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("--target ui_layout_test", lint)
         self.assertIn("./build/debug/ui_layout_test", lint)
 
@@ -11594,7 +11614,7 @@ class LintJobTest(unittest.TestCase):
         """actionlint shellchecks every `run:` block IF shellcheck is on PATH,
         and says nothing when it is not -- so the day the image loses it, this
         step keeps printing PASS having checked half of what it used to."""
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("command -v shellcheck", lint)
 
 
@@ -11775,10 +11795,13 @@ class CiRequiresSanitizersTest(unittest.TestCase):
     CI = REPO / ".github" / "workflows" / "ci.yml"
 
     def test_the_lint_jobs_debug_steps_require_them(self):
-        lint = job_block(self.CI, "lint")
-        for name in ("Unit tests", "UI layout tests (headless)", "Render (software, no GPU)"):
-            with self.subTest(step=name):
-                self.assertIn('RMP_REQUIRE_SANITIZERS: "1"', step_block(lint, name))
+        """The lint job's stages are tools/ci/lint.sh's, each a function: the
+        requirement is set inside the one that builds, for its own length."""
+        lint = job_code(self.CI, "lint")
+        for name in ("Unit tests", "UI layout tests (headless)", "UI render tests (GL, xvfb)",
+                     "Render (software, no GPU)"):
+            with self.subTest(stage=name):
+                self.assertIn("local -x RMP_REQUIRE_SANITIZERS=1", stage_block(lint, name))
 
     def test_the_examples_job_requires_them_and_boots_on_x11(self):
         examples = job_block(self.CI, "examples")
@@ -13379,7 +13402,7 @@ class ShellPatternCheckTest(unittest.TestCase):
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/shell_pattern_check.sh"', (REPO / "tools" / "rmp.py").read_text())
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("shell_pattern_check.sh", lint)
 
 
@@ -13537,7 +13560,7 @@ class NamingCheckTest(unittest.TestCase):
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/naming_check.sh"', (REPO / "tools" / "rmp.py").read_text())
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("naming_check.sh", lint)
 
 
@@ -13827,7 +13850,7 @@ class StyleCheckTest(unittest.TestCase):
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/style_check.sh"', (REPO / "tools" / "rmp.py").read_text())
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("bash tools/style_check.sh", lint)
 
 
@@ -13962,9 +13985,9 @@ class CppcheckCheckTest(unittest.TestCase):
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/cppcheck_check.sh"', (REPO / "tools" / "rmp.py").read_text())
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("bash tools/cppcheck_check.sh", lint)
-        self.assertIn('RMP_REQUIRE_CPPCHECK: "1"', lint)
+        self.assertIn("local -x RMP_REQUIRE_CPPCHECK=1", stage_block(lint, "cppcheck"))
 
 
 class OwnershipCheckTest(unittest.TestCase):
@@ -14113,7 +14136,7 @@ class OwnershipCheckTest(unittest.TestCase):
 
     def test_it_is_wired_into_rmp_test_and_the_lint_job(self):
         self.assertIn('"tools/ownership_check.sh"', (REPO / "tools" / "rmp.py").read_text())
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("ownership_check.sh", lint)
 
 
@@ -14571,7 +14594,7 @@ class LintWiringTest(unittest.TestCase):
         self.assertIn("readability-identifier-naming", text)
 
     def test_the_lint_job_requires_clang_tidy_for_the_tests(self):
-        lint = job_block(REPO / ".github" / "workflows" / "ci.yml", "lint")
+        lint = job_code(REPO / ".github" / "workflows" / "ci.yml", "lint")
         self.assertIn("RMP_REQUIRE_CLANG_TIDY", lint)
 
 
@@ -15498,15 +15521,20 @@ class GitlabPipelineTest(unittest.TestCase):
         self.assertIn('sh tools/ci/alpine.sh "$name" "$headless" "$zip"', linux_function("musl_run"))
         self.assertNotIn("linux-x64-musl-run", self.pipeline(["linux-x64-glibc"]))
 
-    def test_the_checks_are_rmp_test_and_the_framework_requires_its_tools(self):
-        framework = self.pipeline()["test"]
-        self.assertEqual(framework["script"][-1], "xvfb-run -a ./rmp test")
-        self.assertEqual(framework["variables"]["RMP_REQUIRE_SANITIZERS"], "1")
-        for tool in ("CLANG_TIDY", "CPPCHECK", "CLANG", "HYPOTHESIS"):
-            self.assertEqual(framework["variables"][f"RMP_REQUIRE_{tool}"], "1")
-        game = self.pipeline(framework=False)["test"]
-        self.assertEqual(game["script"], framework["script"])
-        self.assertEqual(game["variables"], {"RMP_REQUIRE_SANITIZERS": "1"})
+    def test_the_checks_are_githubs_lint_job_and_rmp_new_in_the_framework(self):
+        """GitHub's lint job is `rmp ci lint`, and GitLab's is the same line:
+        what a stage requires, lint.sh requires, and what a game lacks it
+        skips -- so the two cannot drift by a variable set on one of them."""
+        github = require_yaml(self).safe_load(CI_YML.read_text())["jobs"]["lint"]["steps"]
+        self.assertIn("./rmp ci lint", [str(s.get("run", "")).strip() for s in github])
+        framework = self.pipeline()
+        game = self.pipeline(framework=False)
+        for jobs in (framework, game):
+            self.assertEqual(jobs["lint"]["script"][-1], "./rmp ci lint")
+            self.assertNotIn("variables", jobs["lint"])
+            self.assertNotIn("test", jobs)
+        self.assertEqual(framework["rmp_new"]["script"][-1], "./rmp ci rmp_new")
+        self.assertNotIn("rmp_new", game)
 
     def test_what_gitlab_does_not_run_is_said(self):
         jobs = self.pipeline()
@@ -15515,8 +15543,15 @@ class GitlabPipelineTest(unittest.TestCase):
             self.assertIn(f"{family}: ", said)
         for target in cfgmod.GITLAB_LINUX_NOT_RUN:
             self.assertIn(f"{target}: ", said)
-        only_x64 = self.pipeline(["linux-x64-glibc"])
-        self.assertNotIn("not-on-gitlab-yet", only_x64)
+        for job in cfgmod.GITLAB_FRAMEWORK_NOT_YET:
+            self.assertIn(job, said)
+        # A game with one target GitLab runs whole has nothing to say; the
+        # framework, its own jobs still GitHub's.
+        self.assertNotIn("not-on-gitlab-yet", self.pipeline(["linux-x64-glibc"],
+                                                            framework=False))
+        only_x64 = self.pipeline(["linux-x64-glibc"])["not-on-gitlab-yet"]["script"]
+        self.assertEqual(len(only_x64), 1)
+        self.assertIn("the framework's tidy", shlex.split(only_x64[0])[1])
         # Each line is one echo of one quoted string: no shell in it.
         for line in jobs["not-on-gitlab-yet"]["script"]:
             self.assertEqual(shlex.split(line)[0], "echo")
@@ -15936,7 +15971,7 @@ class CiRiscv64Test(unittest.TestCase):
     def test_the_config_job_hands_it_to_the_linux_workflow(self):
         ci = CI_YML.read_text()
         self.assertRegex(ci, r"(?m)^      riscv64: \$\{\{ steps\.o\.outputs\.riscv64 \}\}$")
-        self.assertIn("python3 tools/configure.py --print-ci", ci)
+        self.assertIn("outputs_of --print-ci", job_code(CI_YML, "config"))
         self.assertRegex(ci, r"(?m)^      riscv64: \$\{\{ needs\.config\.outputs\.riscv64 \}\}$")
         linux = (REPO / ".github/workflows/_linux.yml").read_text()
         self.assertRegex(linux, r"(?m)^      riscv64:\n(.*\n){0,4}?        type: string$")

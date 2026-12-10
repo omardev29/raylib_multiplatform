@@ -2307,6 +2307,7 @@ RENAME = {"LICENSE": "thirdparty/rmp/LICENSE"}
 GITLINKS = ("thirdparty/raylib-ios",)
 
 FRAMEWORK_ONLY = {
+    "tools/ci/rmp_new.sh": "CI's rmp_new job: what the framework's rmp new makes, checked; a game has no rmp new",
     "README.md": "a game gets its own, written by rmp new",
     "TECHNICAL.md": "the framework's notes for whoever maintains it",
     "CLAUDE.md": "the framework's instructions for an agent working on it",

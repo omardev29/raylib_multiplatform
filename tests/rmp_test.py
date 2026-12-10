@@ -2925,11 +2925,50 @@ def code_lines(script: str) -> str:
                      if not line.lstrip().startswith("#"))
 
 
-def ci_scripts_code(code: str, replaced: dict | None = None) -> str:
+STAGES_LIST = re.compile(r"(?ms)^STAGES=\(\n(.*?)^\)$")
+
+
+def script_stages(text: str) -> list[tuple[str, str, str]] | None:
+    """(scope, name, body) for each stage of a script built like
+    tools/ci/lint.sh -- a STAGES list of "all NAME" and "framework NAME", each
+    run by a function <prefix>_NAME -- in the list's order; None for a script
+    of another shape. A stage the list names and no function runs is a
+    mistake of the script's, and so is a function no stage names."""
+    listed = STAGES_LIST.search(text)
+    if listed is None:
+        return None
+    entries = re.findall(r'^\s*"(all|framework) (\w+)"\s*$', listed.group(1), re.M)
+    if len(entries) != len([l for l in listed.group(1).splitlines() if l.strip()]):
+        raise AssertionError("a STAGES entry that is not \"all NAME\" or \"framework NAME\"")
+    out = []
+    for scope, name in entries:
+        found = re.findall(rf"(?ms)^[a-z]+_{name}\(\) \{{\n(.*?)^\}}$", text)
+        if len(found) != 1:
+            raise AssertionError(f"STAGES names {name}, and {len(found)} functions run it")
+        out.append((scope, name, found[0]))
+    defined = set(re.findall(r"(?m)^([a-z]+)_(\w+)\(\) \{$", text))
+    prefixes = {p for p, n in defined if n in {name for _, name in entries}}
+    stray = sorted(n for p, n in defined if p in prefixes and n not in {e[1] for e in entries})
+    if stray:
+        raise AssertionError(f"functions no stage of STAGES runs: {stray}")
+    return out
+
+
+def game_view(text: str) -> str:
+    """What a game's CI runs of a script: all of it, but the functions of the
+    stages STAGES gives the framework alone."""
+    for scope, name, body in script_stages(text) or []:
+        if scope == "framework":
+            text = re.sub(rf"(?ms)^[a-z]+_{name}\(\) \{{\n.*?^\}}$\n?", "", text, count=1)
+    return text
+
+
+def ci_scripts_code(code: str, replaced: dict | None = None, game: bool = False) -> str:
     """The code of every tools/ci/ script `code` runs -- as `rmp ci <job>` or
     by its path -- and of the ones they run, each once: a step's logic that
     moved out of the workflow is still the step's. `replaced` stands a text in
-    for a script, by its path."""
+    for a script, by its path. `game`: only what a game's CI reaches of each
+    (game_view)."""
     seen, out, todo = set(), [], [code]
     while todo:
         text = code_lines(todo.pop())
@@ -2940,23 +2979,41 @@ def ci_scripts_code(code: str, replaced: dict | None = None) -> str:
                 continue
             seen.add(rel)
             body = (replaced or {}).get(rel) or (REPO / rel).read_text()
+            if game:
+                body = game_view(body)
             out.append(code_lines(body))
             todo.append(body)
     return "\n".join(out)
 
 
-def job_steps(jobs: dict, name: str):
+def job_steps(jobs: dict, name: str, scripts: dict | None = None):
     """(gated, code) for each step of one job of ci.yml. A job gated on the
-    framework gates every step in it."""
+    framework gates every step in it. A step that runs a script built of
+    stages (script_stages: tools/ci/lint.sh) is each of its stages too, gated
+    where the step is or where STAGES gives the stage to the framework alone.
+    `scripts` stands a text in for a script, by its path."""
     job = jobs[name]
     whole = gated(job.get("if"))
-    return [(whole or gated(step.get("if")), code_lines(str(step.get("run", "")) + " " +
-                                                        str(step.get("uses", ""))))
-            for step in job["steps"]]
+    out = []
+    for step in job["steps"]:
+        is_gated = whole or gated(step.get("if"))
+        code = code_lines(str(step.get("run", "")) + " " + str(step.get("uses", "")))
+        out.append((is_gated, code))
+        called = re.findall(r"\brmp ci ([a-z0-9_]+)", code) + \
+            re.findall(r"tools/ci/([a-z0-9_]+)\.sh", code)
+        for script in dict.fromkeys(called):
+            rel = f"tools/ci/{script}.sh"
+            if not (REPO / rel).is_file():
+                continue
+            text = (scripts or {}).get(rel) or (REPO / rel).read_text()
+            for scope, _name, body in script_stages(text) or []:
+                out.append((is_gated or scope == "framework", code_lines(body)))
+    return out
 
 
 def lint_steps(case):
-    """(gated, code) for each step of ci.yml's lint job."""
+    """(gated, code) for each step of ci.yml's lint job, and each stage of
+    the script it runs."""
     jobs = load_workflow(case, "ci.yml")["jobs"]
     case.assertFalse(gated(jobs["lint"].get("if")), "the lint job itself is framework-only")
     return job_steps(jobs, "lint")
@@ -3027,10 +3084,12 @@ class StagesAgreeWithLintTest(unittest.TestCase):
                 out.append("render_check.sh")
         return out
 
-    def gaps(self, jobs: dict, stages, others: dict | None = None) -> list[str]:
+    def gaps(self, jobs: dict, stages, others: dict | None = None,
+             scripts: dict | None = None) -> list[str]:
         """What a stage runs and its job does not, one sentence each. `jobs`
         is ci.yml's; `others` the jobs of each other workflow JOBS names,
-        read from disk when not given."""
+        read from disk when not given; `scripts` a text for a script the jobs
+        run, by its path."""
         out = []
         for stage in stages:
             if stage.name in self.NOT_A_CHECK:
@@ -3050,7 +3109,7 @@ class StagesAgreeWithLintTest(unittest.TestCase):
                         out.append(gap)
                     continue
                 # A stage the game runs too needs a step the game's CI runs.
-                usable = [code for is_gated, code in job_steps(here, name)
+                usable = [code for is_gated, code in job_steps(here, name, scripts)
                           if not is_gated or stage.scope == "framework"]
                 if not any(self.SHARDED.get(token, token) in code for code in usable):
                     out.append(f"`rmp test {stage.name}` runs {token} and the CI job "
@@ -3120,10 +3179,20 @@ class StagesAgreeWithLintTest(unittest.TestCase):
                          ["`rmp test coverage` belongs to the CI job `coverage`, and ci.yml "
                           "has none"])
 
-        jobs = without("lint", "tools/seam_check.sh")
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        # A stage of the lint job is a stage of tools/ci/lint.sh: its line
+        # taken out there, and its function left with nothing to run.
+        lint_sh = (REPO / "tools/ci/lint.sh").read_text()
+        self.assertEqual(lint_sh.count("  bash tools/seam_check.sh\n"), 1)
+        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
+        self.assertEqual(self.gaps(jobs, rmp.STAGES, scripts={
+            "tools/ci/lint.sh": lint_sh.replace("  bash tools/seam_check.sh\n", "")}),
                          ["`rmp test seam` runs tools/seam_check.sh and the CI job `lint` "
                           "does not"])
+        # And the job that no longer runs the script at all.
+        jobs["lint"]["steps"] = [st for st in jobs["lint"]["steps"]
+                                 if "rmp ci lint" not in str(st.get("run", ""))]
+        self.assertIn("`rmp test seam` runs tools/seam_check.sh and the CI job `lint` "
+                      "does not", self.gaps(jobs, rmp.STAGES))
 
         # A step the map sends to a job of its own: the e2e half, gone from
         # its job, moved into the examples job's, and its job deleted.
@@ -3173,14 +3242,19 @@ class StagesAgreeWithLintTest(unittest.TestCase):
                          ["`rmp test mutation` belongs to the CI job `mutation`, and deep.yml "
                           "has none"])
 
-        # A stage a game runs, whose step only the framework runs.
-        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
-        for step in jobs["lint"]["steps"]:
-            if "license_db.py" in str(step.get("run", "")):
-                step["if"] = "needs.config.outputs.framework == 'true'"
-        self.assertEqual(self.gaps(jobs, rmp.STAGES),
+        # A stage a game runs, whose step only the framework runs: in the
+        # script's STAGES, and the step that runs the script gated in YAML.
+        self.assertEqual(lint_sh.count('"all licences"'), 1)
+        self.assertEqual(self.gaps(load_workflow(self, "ci.yml")["jobs"], rmp.STAGES, scripts={
+            "tools/ci/lint.sh": lint_sh.replace('"all licences"', '"framework licences"')}),
                          ["`rmp test config` runs tools/license_db.py and the CI job `lint` "
                           "does not in a game"])
+        jobs = copy.deepcopy(load_workflow(self, "ci.yml")["jobs"])
+        for step in jobs["lint"]["steps"]:
+            if "rmp ci lint" in str(step.get("run", "")):
+                step["if"] = "needs.config.outputs.framework == 'true'"
+        self.assertIn("`rmp test config` runs tools/license_db.py and the CI job `lint` "
+                      "does not in a game", self.gaps(jobs, rmp.STAGES))
 
 
 class EveryTestModuleRunsTest(unittest.TestCase):
@@ -3241,14 +3315,28 @@ class CiModeTest(unittest.TestCase):
     PATH_RE = re.compile(r"(?<![\w.$/-])((?:tools|tests|cmake|examples|\.github/scripts)"
                          r"[/\\][\w./\\-]*\w)")
 
-    def mode_block(self):
+    CONFIG_SH = REPO / "tools" / "ci" / "config.sh"
+
+    def config_step(self):
+        """The config job's step: tools/ci/config.sh, handed the run's facts
+        through its environment -- each named here, or the script would read
+        an empty one and quietly take the branch for "not asked"."""
         config = load_workflow(self, "ci.yml")["jobs"]["config"]
-        script = next(s["run"] for s in config["steps"] if s.get("id") == "o")
-        self.assertIn("set -euo pipefail", script)
-        m = re.search(r"(?ms)^\s*MODE=\$\(python3 tools/rmp\.py --mode\)\n.*?^\s*esac\n",
-                      script)
-        self.assertIsNotNone(m, "the config job does not read tools/rmp.py --mode")
+        step = next(s for s in config["steps"] if s.get("id") == "o")
+        self.assertEqual(step["run"].strip(), "./rmp ci config")
+        self.assertEqual(step["env"]["RMP_CI_REF_TYPE"], "${{ github.ref_type }}")
+        self.assertEqual(step["env"]["RMP_CI_FULL"], "${{ inputs.full }}")
+        self.assertEqual(step["env"]["RMP_CI_ONLY"], "${{ inputs.targets }}")
+        self.assertEqual(step["env"]["RMP_CI_IMAGE"], "${{ inputs.image_digest }}")
         self.assertEqual(config["outputs"]["framework"], "${{ steps.o.outputs.framework }}")
+        return step
+
+    def mode_block(self):
+        self.config_step()
+        script = self.CONFIG_SH.read_text()
+        self.assertIn("set -euo pipefail", script)
+        m = re.search(r"(?ms)^MODE=\$\(python3 tools/rmp\.py --mode\)\n.*?^esac\n", script)
+        self.assertIsNotNone(m, "tools/ci/config.sh does not read tools/rmp.py --mode")
         return m.group(0)
 
     def run_mode(self, said: str, code: int = 0):
@@ -3258,10 +3346,13 @@ class CiModeTest(unittest.TestCase):
             stub.chmod(0o755)
             out = Path(tmp) / "out"
             out.write_text("")
-            got = subprocess.run(["bash", "-c", "set -euo pipefail\n" + self.mode_block()],
+            lib = REPO / "tools" / "ci" / "lib.sh"
+            got = subprocess.run(["bash", "-c", f"set -euo pipefail\n. '{lib}'\n" +
+                                  self.mode_block()],
                                  capture_output=True, text=True,
                                  env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
-                                          GITHUB_OUTPUT=str(out)))
+                                          GITHUB_ACTIONS="true", GITHUB_OUTPUT=str(out),
+                                          RMP_CI_DIR=str(Path(tmp) / "ci")))
             return got.returncode, out.read_text()
 
     def test_the_mode_is_one_of_two_words_or_the_run_stops(self):
@@ -3277,15 +3368,14 @@ class CiModeTest(unittest.TestCase):
     def run_tag_gate(self, ref_type, mode):
         """The config job's tag check, run with a python3 that refuses
         --strict-release the way configure.py does on a placeholder id."""
-        config = load_workflow(self, "ci.yml")["jobs"]["config"]
-        script = next(s["run"] for s in config["steps"] if s.get("id") == "o")
-        lines = script.splitlines()
+        self.config_step()
+        lines = self.CONFIG_SH.read_text().splitlines()
         at = [i for i, line in enumerate(lines) if "--strict-release" in line]
-        self.assertEqual(len(at), 1, "the config job does not check a tag's ids")
+        self.assertEqual(len(at), 1, "tools/ci/config.sh does not check a tag's ids")
         self.assertEqual(lines[at[0]].strip(), "python3 tools/configure.py --check --strict-release")
         start = max(i for i in range(at[0]) if lines[i].lstrip().startswith("if "))
         end = next(i for i in range(at[0], len(lines)) if lines[i].strip() == "fi")
-        block = "\n".join(lines[start:end + 1]).replace("${{ github.ref_type }}", ref_type)
+        block = "\n".join(lines[start:end + 1])
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "python3"
             stub.write_text('#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\n'
@@ -3293,7 +3383,8 @@ class CiModeTest(unittest.TestCase):
             stub.chmod(0o755)
             got = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block],
                                  env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
-                                          MODE=mode), capture_output=True, text=True)
+                                          MODE=mode, RMP_CI_REF_TYPE=ref_type),
+                                 capture_output=True, text=True)
             calls = (Path(tmp) / "calls").read_text() if (Path(tmp) / "calls").exists() else ""
         return got.returncode, calls
 
@@ -3357,8 +3448,14 @@ class CiModeTest(unittest.TestCase):
                         continue
                     code = code_lines(str(step.get("run", "")))
                     code += " " + " ".join(str(v) for v in (step.get("with") or {}).values())
-                    code += "\n" + ci_scripts_code(code, replaced)
+                    code += "\n" + ci_scripts_code(code, replaced, game=True)
                     where = f"{rel}: {job_name} / {step.get('name', step.get('uses'))}"
+                    # `rmp ci JOB` is tools/ci/JOB.sh, and a game without it
+                    # is told there is no such job.
+                    for job in dict.fromkeys(re.findall(r"\brmp ci ([a-z0-9_]+)", code)):
+                        script = f"tools/ci/{job}.sh"
+                        if rmp.classify(script) and rmp.classify(script)[0] != "include":
+                            found.append(f"{where} runs {script}, which a game does not get")
                     if re.search(r"(?<![\w/.-])examples(?![\w/-])", code):
                         found.append(f"{where} uses examples/")
                     for path in self.PATH_RE.findall(code):
@@ -3381,30 +3478,32 @@ class CiModeTest(unittest.TestCase):
     def test_the_check_sees_each_kind_of_mistake(self):
         """Seen red: the same check with one gate or guard taken away."""
         tracked = [p for _, _, p in rmp.tracked(REPO)]
+        # (file, before, after, what is said, how many jobs say it: a
+        # script's mistake is in every job that runs it).
         cases = [
-            ("ci.yml", "      - name: The seam holds\n"
-                       "        if: needs.config.outputs.framework == 'true'\n",
-             "      - name: The seam holds\n",
-             "ci.yml: lint / The seam holds uses tools/seam_check.sh, "
-             "which a game does not get"),
+            ("tools/ci/lint.sh", '"framework seam"', '"all seam"',
+             "ci.yml: lint / rmp ci lint uses tools/seam_check.sh, "
+             "which a game does not get", 1),
+            ("ci.yml", "  rmp_new:\n    needs: config\n"
+                       "    if: needs.config.outputs.framework == 'true'\n",
+             "  rmp_new:\n    needs: config\n",
+             "ci.yml: rmp_new / rmp ci rmp_new runs tools/ci/rmp_new.sh, "
+             "which a game does not get", 1),
             ("_windows.yml", "      - name: Examples still compile (MSVC)\n"
                              "        if: inputs.framework\n",
              "      - name: Examples still compile (MSVC)\n",
-             "_windows.yml: x64 / Examples still compile (MSVC) uses examples/"),
+             "_windows.yml: x64 / Examples still compile (MSVC) uses examples/", 1),
             ("tools/ci/alpine.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
              "if true; then",
-             "reads tests/fixtures/render_hash.txt without asking if it is there"),
+             "reads tests/fixtures/render_hash.txt without asking if it is there", 9),
         ]
-        for name, before, after, says in cases:
-            with self.subTest(workflow=name, says=says):
+        for name, before, after, says, jobs in cases:
+            with self.subTest(file=name, says=says):
                 path = (REPO / name) if "/" in name else (WORKFLOWS / name)
                 original = path.read_text()
                 self.assertEqual(original.count(before), 1)
                 found = self.offences(tracked, {name: original.replace(before, after)})
-                # A script's mistake is in every job that runs it.
-                self.assertEqual(len(found), 1 if path.parent == WORKFLOWS else 9, found)
-                for one in found:
-                    self.assertIn(says, one)
+                self.assertEqual(len([f for f in found if says in f]), jobs, found)
 
 
 class MachineReadableTest(unittest.TestCase):
