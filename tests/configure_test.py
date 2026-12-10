@@ -4610,14 +4610,16 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
     def test_the_containers_start_the_release_from_the_root(self):
         text = without_comments((REPO / "tools" / "ci" / "linux.sh").read_text())
         self.assertNotIn("-w /app", text)
-        # Four: musl's headless build and its shipped archive on Alpine, the
-        # DRM archive on vkms, and the same with no card, to fail its boot
-        # (AFailedBootFailsTheRunTest) -- each from /, the archive at /app.
-        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 4)
+        # Five: musl's headless build and its shipped archive on Alpine, that
+        # archive again beside an input device it cannot query
+        # (StaleGlfwErrorTest), the DRM archive on vkms, and the same with no
+        # card, to fail its boot (AFailedBootFailsTheRunTest) -- each from /,
+        # the archive at /app.
+        self.assertEqual(text.count("-w / -e RAY_TEST_MAX_FRAMES=10"), 5)
         self.assertEqual(text.count('-v "$PWD/build/ci/drm-bin:/app:ro" -w / -e RAY_TEST_MAX_FRAMES=10'),
                          1)
-        self.assertEqual(text.count('"/app/$name" > "$'), 4)
-        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 3)
+        self.assertEqual(text.count('"/app/$name" > "$'), 5)
+        self.assertEqual(text.count('"/app/$name" > "$out" 2>&1 < /dev/null'), 4)
 
     def test_windows_starts_the_exe_from_another_folder_next_to_its_pack(self):
         text = (self.WORKFLOWS / "_windows.yml").read_text()
@@ -12215,6 +12217,65 @@ class SeamCheckTakesNoDebtTest(unittest.TestCase):
         code = "\n".join(l.split("#")[0] for l in seam.splitlines())
         self.assertNotIn('"src/rmp/ui/controls.cpp"', code)
         self.assertNotIn("DEBT_CALLS", code)
+
+
+class StaleGlfwErrorTest(unittest.TestCase):
+    """raylib's GLFW backend took its context for failed when glfwGetError(),
+    asked after glfwMakeContextCurrent(), said GLFW_PLATFORM_ERROR -- and that
+    function returns the last error not yet read, whoever raised it. GLFW
+    raises one for every input device it cannot query: a node of /dev/input
+    that answers no evdev ioctl, every device under QEMU's user mode, which
+    GitLab's riscv64 job met on hosted runners that show a container the
+    host's devices. The game stopped at "Failed to initialize graphics
+    device". Omar's decision (2026-12-10) was the patch, our own
+    (thirdparty/raylib/PATCHES.md): what is pending is read and dropped just
+    before the call. This holds the patch, so a raylib bump that loses it is
+    red here, and holds musl-x64-run to the start that proves it -- red on the
+    unpatched archive (FATAL ... graphics device), green on the patched."""
+
+    SOURCE = REPO / "thirdparty" / "raylib" / "src" / "platforms" / "rcore_desktop_glfw.c"
+
+    @staticmethod
+    def problems(code: str) -> list[str]:
+        call = "glfwMakeContextCurrent(platform.handle);"
+        if code.count(call) != 1:
+            return [f"{call} is there {code.count(call)} time(s), not once"]
+        at = code.index(call)
+        lines = [line.strip() for line in code[:at].splitlines() if line.strip()]
+        before = next((line for line in reversed(lines) if not line.startswith("//")), "")
+        out = []
+        if before != "glfwGetError(NULL);":
+            out.append(f"the line before {call} is {before!r}, not glfwGetError(NULL);: "
+                       "an error raised before it is read as the context's")
+        if "PATCHED (rmp)" not in code[max(0, at - 800):at]:
+            out.append("the patch has no PATCHED (rmp) comment at its site")
+        after = code[at:at + 300]
+        if "result = glfwGetError(NULL);" not in after:
+            out.append("the context is no longer checked by the error after the call")
+        return out
+
+    def test_the_pending_error_is_dropped_before_the_context_is_checked(self):
+        self.assertEqual(self.problems(self.SOURCE.read_text()), [])
+
+    def test_the_check_sees_the_patch_lost(self):
+        code = self.SOURCE.read_text()
+        unpatched = re.sub(r"\n(?:\s*//[^\n]*\n)*\s*glfwGetError\(NULL\);\n"
+                           r"(?=\s*glfwMakeContextCurrent\(platform\.handle\);)", "\n", code)
+        self.assertNotEqual(unpatched, code)
+        self.assertTrue(any("not glfwGetError(NULL);" in p for p in self.problems(unpatched)))
+
+    def test_patches_md_names_it(self):
+        patches = (REPO / "thirdparty" / "raylib" / "PATCHES.md").read_text()
+        self.assertIn("| `src/platforms/rcore_desktop_glfw.c` |", patches)
+        self.assertIn("StaleGlfwErrorTest", patches)
+
+    def test_musl_run_starts_the_archive_beside_a_device_it_cannot_query(self):
+        body = stage_block(linux_function("musl_run"), "And beside an input device it cannot query")
+        self.assertIn("-v /dev/null:/dev/input/event0:ro", body)
+        self.assertIn("ci_boot_check", body)
+        # The start proves the device was met, or it proves nothing.
+        self.assertIn('grep -q "Failed to query input device"', body)
+        self.assertIn('"/app/$name"', body)
 
 
 class DrmCardProbeTest(unittest.TestCase):
