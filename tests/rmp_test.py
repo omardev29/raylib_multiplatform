@@ -3391,7 +3391,7 @@ class CiModeTest(unittest.TestCase):
                              "        if: inputs.framework\n",
              "      - name: Examples still compile (MSVC)\n",
              "_windows.yml: x64 / Examples still compile (MSVC) uses examples/"),
-            ("tools/ci/linux.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
+            ("tools/ci/alpine.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
              "if true; then",
              "reads tests/fixtures/render_hash.txt without asking if it is there"),
         ]
@@ -4563,9 +4563,10 @@ class GameOnPushTest(unittest.TestCase):
                        GIT_CONFIG_GLOBAL=str(cls.parent / "gitconfig"), GIT_CONFIG_NOSYSTEM="1",
                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                        GIT_COMMITTER_EMAIL="t@t", GIT_ALLOW_PROTOCOL="file")
-        # Generating writes ci.yml on a machine; inside GitHub Actions every
-        # run only compares, and this suite runs there too.
+        # Generating writes ci.yml on a machine; inside GitHub Actions or
+        # GitLab CI every run only compares, and this suite runs in both.
         cls.env.pop("GITHUB_ACTIONS", None)
+        cls.env.pop("GITLAB_CI", None)
         toml = cls.game / rmp.TOML
         text = toml.read_text()
         assert text.count("\non_push = true\n") == 1
@@ -4596,9 +4597,11 @@ class GameOnPushTest(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn("rewrote", again.stdout, "a second run rewrote it again")
 
-    def test_only_the_toml_and_ci_yml_changed(self):
+    def test_only_the_toml_and_the_two_pipelines_changed(self):
+        """[ci] on_push writes ci.yml's triggers and .gitlab-ci.yml's rules."""
         changed = self.git("diff", "--name-only").stdout.split()
-        self.assertEqual(sorted(changed), [".github/workflows/ci.yml", rmp.TOML])
+        self.assertEqual(sorted(changed), [".github/workflows/ci.yml", ".gitlab-ci.yml", rmp.TOML])
+        self.assertIn("rewrote the rules of .gitlab-ci.yml", self.generated.stdout)
 
     def test_ci_yml_is_the_frameworks_outside_the_markers(self):
         mine = self.ci().read_text().splitlines()

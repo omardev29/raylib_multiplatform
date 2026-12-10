@@ -134,8 +134,10 @@ echo "== Build image pin (workflows) =="
 # and "never :latest" — are exactly wrong for it. Without this exclusion the
 # canary would fail the lint job on the day it was added.
 # The development container runs the same image, so it is read with them.
+# So does GitLab's pipeline, whose config job runs in it.
 WORKFLOWS=$(find .github/workflows -name '*.yml' ! -name 'canary.yml'
-            find .devcontainer -name 'devcontainer.json' 2>/dev/null || true)
+            find .devcontainer -name 'devcontainer.json' 2>/dev/null || true
+            find . -maxdepth 1 -name '.gitlab-ci.yml' 2>/dev/null || true)
 
 # Every container job must pin the same digest, and it must be the declared one.
 # A while-read loop and not mapfile: mapfile is bash 4, and macOS ships bash 3.2

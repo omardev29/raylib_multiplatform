@@ -456,10 +456,10 @@ here so that nobody "fixes" one back.
   with another key gets nothing; empty, the server must already be in
   known_hosts -- never trusted on sight (`DeployHereTest`,
   `DeploySshConfigTest`). Wired and tested against stand-ins: no real server
-  has received one yet. Moving CI itself off GitHub (scripts out of the YAML,
-  a GitLab pipeline) is planned, not done; `[ci] gitlab_paid_runners` (false
-  by default) already says whether that pipeline will build macos and ios on
-  GitLab's paid macOS runners, and until it exists, true says it does nothing.
+  has received one yet. Moving CI itself off GitHub is under way (the next
+  entries); `[ci] gitlab_paid_runners` (false by default) says whether the
+  GitLab pipeline builds macos and ios on GitLab's paid macOS runners, and
+  until it has Apple jobs, true says it does nothing.
 - **CI's logic lives in `tools/ci/`, and a workflow only says where it runs**
   (Omar, 2026-12-09). A job is `rmp ci <job> ...` -- `tools/ci/<job>.sh`, the
   same script GitHub Actions, GitLab CI and a developer run (in the build
@@ -471,12 +471,28 @@ here so that nobody "fixes" one back.
   section, a heading), a failure named for its stage outside it, a warning on
   the run's page, the run's summary, an output a later job reads. The Linux
   and BSD jobs are scripts (`linux.sh`, `bsd.sh`, and `bsd_vm.sh`, which runs
-  in the VM); the rest of the workflows follow, and then a GitLab pipeline
-  that calls the same jobs. What a workflow's step was held to, its script is
+  in the VM; `alpine.sh`, which starts musl inside the Alpine run image), and
+  the rest of the workflows follow. What a workflow's step was held to, its script is
   held to: shellcheck over `tools/ci/` in the lint job, every gate that read
   the workflows reads the scripts they run (`job_code()`, `ci_scripts_called()`,
   `ci_script_images()` in `tests/configure_test.py`), and a test that ran a
   step runs the script, with stand-ins, in a `CiSandbox`.
+- **GitLab runs the same jobs, chosen by the same `.toml`** (Omar,
+  2026-12-09). `.gitlab-ci.yml` is the framework's and every game's, the same
+  but for the rules `[ci] on_push` writes between its markers
+  (`sync_gitlab_rules()`, as `ci.yml`'s triggers): a config job runs
+  `configure.py --print-gitlab` in the build image and starts what it prints
+  as a child pipeline -- `rmp test`, `rmp ci linux release <target>` for every
+  enabled Linux target on GitLab's hosted runners of its architecture, musl
+  started by `tools/ci/alpine.sh` in the Alpine run image as the job's own
+  image -- with every image by the digest `FROZEN_VERSIONS.md` pins
+  (`versions_check.sh` reads `.gitlab-ci.yml` too). What GitLab cannot run, or
+  not yet, is a job that says so and passes: DRM is built but not started
+  (vkms is a kernel module a container cannot load), riscv64 is the cross
+  build, the BSDs need KVM GitLab's runners do not have, and the families
+  still in GitHub's YAML follow as they move into `tools/ci/`
+  (`GitlabPipelineTest`). `"gitlab"` in `[deploy] destinations` stays refused
+  until a release can be published from there.
 - **A BSD job fails, saying why, on a machine that cannot hold its VM**
   (Omar, 2026-12-09). `rmp ci bsd prepare` asks the runner before the VM
   exists: the VM's 2 cores and 6 GiB and 1 core and 2 GiB beside them, 8 GiB
