@@ -472,17 +472,24 @@ here so that nobody "fixes" one back.
   the run's page, the run's summary, an output a later job reads. The Linux
   and BSD jobs are scripts (`linux.sh`, `bsd.sh`, and `bsd_vm.sh`, which runs
   in the VM; `alpine.sh`, which starts musl inside the Alpine run image), and
-  the rest of the workflows follow. What a workflow's step was held to, its script is
-  held to: shellcheck over `tools/ci/` in the lint job, every gate that read
-  the workflows reads the scripts they run (`job_code()`, `ci_scripts_called()`,
-  `ci_script_images()` in `tests/configure_test.py`), and a test that ran a
-  step runs the script, with stand-ins, in a `CiSandbox`.
+  so are `ci.yml`'s `config`, `lint` and `rmp_new` (`config.sh`, `lint.sh`,
+  `rmp_new.sh`); the rest of the workflows follow. `lint.sh` is a stage per
+  function and a `STAGES` list that gives each to `all` or to the `framework`
+  alone -- what a game's CI skips -- and `rmp ci lint STAGE` runs one, which
+  is how `rmp_new` runs a game's own tests the way its CI does. What a
+  workflow's step was held to, its script is held to: shellcheck over
+  `tools/ci/` in the lint job, every gate that read the workflows reads the
+  scripts they run (`job_code()`, `ci_scripts_called()`, `ci_script_images()`
+  in `tests/configure_test.py`; `job_steps()` and `game_view()`, the stages of
+  `lint.sh` and what a game reaches of it, in `tests/rmp_test.py`), and a
+  test that ran a step runs the script, with stand-ins, in a `CiSandbox`.
 - **GitLab runs the same jobs, chosen by the same `.toml`** (Omar,
   2026-12-09). `.gitlab-ci.yml` is the framework's and every game's, the same
   but for the rules `[ci] on_push` writes between its markers
   (`sync_gitlab_rules()`, as `ci.yml`'s triggers): a config job runs
   `configure.py --print-gitlab` in the build image and starts what it prints
-  as a child pipeline -- `rmp test`, `rmp ci linux release <target>` for every
+  as a child pipeline -- `rmp ci lint` (GitHub's lint job), `rmp ci rmp_new`
+  in the framework, `rmp ci linux release <target>` for every
   enabled Linux target on GitLab's hosted runners of its architecture, musl
   started by `tools/ci/alpine.sh` in the Alpine run image as the job's own
   image -- with every image by the digest `FROZEN_VERSIONS.md` pins
@@ -490,7 +497,8 @@ here so that nobody "fixes" one back.
   not yet, is a job that says so and passes: DRM is built but not started
   (vkms is a kernel module a container cannot load), riscv64 is the cross
   build, the BSDs need KVM GitLab's runners do not have, and the families
-  still in GitHub's YAML follow as they move into `tools/ci/`
+  still in GitHub's YAML -- and the framework's tidy, examples, e2e,
+  coverage, deep and docs jobs -- follow as they move into `tools/ci/`
   (`GitlabPipelineTest`). `"gitlab"` in `[deploy] destinations` stays refused
   until a release can be published from there.
 - **A BSD job fails, saying why, on a machine that cannot hold its VM**
