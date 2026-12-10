@@ -1479,6 +1479,18 @@ Each of these was a real bug, found by reproducing rather than by reading.
   kernel made for it (its screen info put back with `FB_ACTIVATE_FORCE`; the
   kernel keeps the mode), and every container gets that card alone, as
   `/dev/dri/card0` (`VkmsDisplayTest`). Nothing of raylib's changes.
+- **raylib read a GLFW error raised before its context as the context's**
+  (Omar, 2026-12-10: patched in our copy). It checks `glfwMakeContextCurrent()`
+  with `glfwGetError()`, which returns the last error not yet read, whoever
+  raised it, and GLFW raises a platform error for each input device it cannot
+  query -- a node of `/dev/input` that answers no evdev `ioctl`, every device
+  under QEMU's user mode: the game stopped at "Failed to initialize graphics
+  device", on a player's machine as much as in CI. GitLab's riscv64 job found
+  it (its hosted runners show a container the host's `/dev/input`), and
+  `/dev/null` bound as `/dev/input/event0` reproduces it natively. The pending
+  error is dropped just before the call (`thirdparty/raylib/PATCHES.md`),
+  `musl-x64-run` starts the archive a second time beside that node, and
+  `StaleGlfwErrorTest` holds both.
 - **A console's word for itself lies twice.** logind sets
   `XDG_SESSION_TYPE=tty` for an SSH login too, and `startx` keeps the console's
   `tty` inside the X session it starts -- so a display, then SSH, are asked

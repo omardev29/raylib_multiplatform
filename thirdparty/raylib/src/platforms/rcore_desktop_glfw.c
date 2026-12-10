@@ -1731,6 +1731,14 @@ int InitPlatform(void)
         CORE.Window.render.height = CORE.Window.screen.height;
     }
 
+    // PATCHED (rmp): an error GLFW reported before this call is not the
+    // context's. glfwGetError() returns the last error not yet read, and GLFW
+    // reports a platform error for an input device it cannot query (a node of
+    // /dev/input that answers no evdev ioctl, every device under QEMU's user
+    // mode): read as the context failing, it stopped the game at
+    // "Failed to initialize graphics device". Cleared here, so the check below
+    // reads what glfwMakeContextCurrent() says alone.
+    glfwGetError(NULL);
     glfwMakeContextCurrent(platform.handle);
     result = glfwGetError(NULL);
     if ((result != GLFW_NO_WINDOW_CONTEXT) && (result != GLFW_PLATFORM_ERROR)) CORE.Window.ready = true; // Checking context activation
