@@ -245,8 +245,18 @@ play_e2e() {
       e2e_failed=$((e2e_failed + 1))
       echo "  FAIL  $t  (exit $status, ${seconds} s)"
       # A check that failed says what and where above. Anything else -- a
-      # crash, a sanitizer, a game that never reached `end` -- is in the tail.
+      # crash, a sanitizer, a game that never reached `end` -- is in the tail,
+      # after which of the marks it was held to it did not print: a run that
+      # ended with 0 and every check passed said nothing else.
       if ! printf '%s\n' "$out" | grep -q '^E2E FAIL '; then
+        if ! printf '%s\n' "$out" | grep -q '^E2E PASS$'; then
+          echo "          no \"E2E PASS\": the script never reached its end"
+        fi
+        if ! printf '%s\n' "$out" | grep -q 'RAY_TEST_BOOT_OK assets_failed=0 '; then
+          echo "          no \"RAY_TEST_BOOT_OK assets_failed=0\"; what it said of its boot and its files:"
+          sed -n '/RAY_TEST_BOOT\|WARNING: FILEIO\|WARNING: ASSETS\|WARNING: IMAGE\|WARNING: FONT: Failed/p' <<< "$out" \
+            | sed -n '1,20s/^/            /p'
+        fi
         printf '%s\n' "$out" | grep -v '^E2E ' | tail -15 | sed 's/^/          /'
       fi
     fi
