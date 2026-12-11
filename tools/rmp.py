@@ -73,6 +73,7 @@ DEBUG_DRM_DIR = "build/debug-drm"
 RELEASE_DRM_DIR = "build/release-drm"
 EXAMPLES_DIR = "build/examples"
 EXAMPLES_DRM_DIR = "build/examples-drm"
+REPORT_DIR = "build/report"
 
 # Every folder anything here writes under build/, and what writes it. The
 # layout gate in tests/rmp_test.py fails on a workflow, a tool or a page that
@@ -3571,7 +3572,7 @@ def doctor_report(ctx: Ctx) -> int:
                            out[out.index(report.splitlines()[0]):] if report
                            else "nothing: no sanitizer reported this run")
     text += report_section("the whole log", out)
-    folder = ctx.root / "build" / "report"
+    folder = ctx.root / REPORT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "report.txt").write_text(text)
     print(f"  ok       {rate}; exit {got.returncode}"
@@ -3839,7 +3840,7 @@ COMMANDS = {
          ("rmp new my_game", "a new game gets the updated framework")],
         cmd_update, needs_project=False),
     "doctor": Command(
-        "doctor", "what this machine has to build with rmp, and what it lacks",
+        "doctor [report]", "what this machine has to build with rmp, and what it lacks",
         "Check this machine for what a build needs -- Python, git, CMake, Ninja, a C++ "
         "compiler and, on a Linux desktop, the display headers -- and for what some "
         "commands or a faster build need: the build image's podman or docker, ccache, "

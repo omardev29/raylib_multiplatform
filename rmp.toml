@@ -484,9 +484,8 @@ sanitize = ["address", "undefined"]
 #   valgrind   valgrind's memcheck around every Debug program rmp starts --
 #              rmp run, rmp test, every example: every leak, read or write
 #              past a block and use of memory nobody set, without
-#              instrumenting anything. Twenty to fifty times as slow, and
-#              never with address (both replace malloc); beside undefined it
-#              is fine. Linux and FreeBSD; elsewhere the build starts without
+#              instrumenting anything. Far slower than address, and never
+#              with it (both replace malloc); beside undefined it is fine. Linux and FreeBSD; elsewhere the build starts without
 #              it and says so, and so does a machine without valgrind.
 #
 # Debug only, on the desktop: release, web, Android and iOS never read it. MSVC

@@ -269,7 +269,14 @@ void apply_cap(const int fps) {
         return;
     }
     // RMP_COVERAGE_OFF(a window whose vsync nothing waits for: the smoke run and the e2e driver step a fixed time)
+#if !defined(PLATFORM_WEB) && !defined(__EMSCRIPTEN__)
+    // Never on the web, where the browser paces the frame and a wait inside
+    // its callback stalls it (NoSetTargetFpsOnTheWebTest); app.cpp never
+    // asks the watch there either.
     SetTargetFPS(fps);
+#else
+    (void)fps;
+#endif
     // RMP_COVERAGE_ON
 }
 
