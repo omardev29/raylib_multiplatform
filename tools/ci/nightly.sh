@@ -16,6 +16,10 @@
 #                                       shard of the properties
 #   rmp ci nightly hypothesis           Hypothesis at its nightly profile
 #   rmp ci nightly mutation MODULE      Mull and mutmut on one module
+#   rmp ci nightly valgrind             the unit tests and every example's
+#                                       boot under valgrind's memcheck:
+#                                       [dev] sanitize = ["valgrind"] for the
+#                                       run, rmp.toml put back however it ends
 #   rmp ci nightly report [DIR]         one issue per signature found
 #
 # A run that finds something writes it down for the report
@@ -32,7 +36,7 @@ ci_trap
 WEEKLY_CRON='30 4 * * 0'
 
 usage() {
-  echo "usage: rmp ci nightly plan | fuzz TARGET SECONDS | properties SHARD SHARDS | hypothesis | mutation MODULE | report [DIR]"
+  echo "usage: rmp ci nightly plan | fuzz TARGET SECONDS | properties SHARD SHARDS | hypothesis | mutation MODULE | valgrind | report [DIR]"
   exit 2
 }
 
@@ -163,6 +167,55 @@ mutation() {
   fi
 }
 
+# The framework's .toml lists address and undefined, and valgrind shares no
+# process with ASan (both replace malloc): for this run alone it lists
+# valgrind, and the file goes back however the run ends.
+TOML_KEPT=build/ci/rmp.toml.kept
+
+put_back_toml() {
+  if [ -f "$TOML_KEPT" ]; then
+    cp "$TOML_KEPT" rmp.toml
+    rm -f "$TOML_KEPT"
+  fi
+}
+
+valgrind_run() {
+  local status=0
+  command -v valgrind > /dev/null || ci_fail "no valgrind here: the build image carries it"
+  mkdir -p build/ci build/findings
+  cp rmp.toml "$TOML_KEPT"
+  trap 'code=$?; put_back_toml; ci_finish "$code"' EXIT
+  python3 - <<'PY'
+from pathlib import Path
+import re
+p = Path("rmp.toml")
+text, n = re.subn(r'(?m)^sanitize = \[[^\]]*\]', 'sanitize = ["valgrind"]', p.read_text(), count=1)
+if n != 1:
+    raise SystemExit("rmp.toml has no [dev] sanitize line to change")
+p.write_text(text)
+PY
+  python3 tools/configure.py > /dev/null
+  [ "$(python3 tools/configure.py --print-sanitize)" = "valgrind" ] \
+    || ci_fail "rmp.toml does not say sanitize = [\"valgrind\"]"
+  export RMP_REQUIRE_SANITIZERS=1
+
+  ci_stage "The unit tests under memcheck"
+  xvfb-run -a ./rmp test unit > build/findings/valgrind.log 2>&1 || status=$?
+  tail -n 40 build/findings/valgrind.log
+  if [ "$status" -eq 0 ]; then
+    ci_stage "Every example's boot under memcheck"
+    bash tools/examples_build.sh boot >> build/findings/valgrind.log 2>&1 || status=$?
+    tail -n 60 build/findings/valgrind.log
+  fi
+
+  if [ "$status" -ne 0 ]; then
+    ci_stage "Record what memcheck found"
+    python3 tools/finding.py record valgrind memcheck build/findings/valgrind.log \
+      --repro "set [dev] sanitize = [\"valgrind\"] in rmp.toml, then: ./rmp test unit; bash tools/examples_build.sh boot"
+    ci_fail "memcheck found a leak or a bad read or write (status $status): build/findings/valgrind.log"
+  fi
+}
+
 report() {
   local dir=${1:-build/findings}
   ci_stage "One issue per signature"
@@ -176,6 +229,7 @@ case "${1:-}" in
   properties) shift; properties "$@" ;;
   hypothesis) hypothesis ;;
   mutation) shift; mutation "$@" ;;
+  valgrind) valgrind_run ;;
   report) shift; report "$@" ;;
   *) usage ;;
 esac

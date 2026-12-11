@@ -13675,6 +13675,69 @@ class NightlyJobTest(unittest.TestCase):
         self.assertFalse([c for c in calls if "finding.py" in c], calls)
 
 
+class NightlyValgrindTest(unittest.TestCase):
+    """`rmp ci nightly valgrind` (Omar, 2026-12-11): the unit tests and every
+    example's boot under memcheck, with [dev] sanitize = ["valgrind"] for the
+    run alone -- the framework's .toml lists address, which never shares a
+    process with valgrind -- and rmp.toml put back however the run ends."""
+
+    TOML = '[project]\nname = "demo"\n[dev]\nsanitize = ["address", "undefined"]\nstrict = false\n'
+    PYTHON = ('case "$1" in\n'
+              '  tools/configure.py) [ "$2" = --print-sanitize ] && sed -n '
+              '\'s/^sanitize = \\[\\(.*\\)\\]/\\1/p\' rmp.toml | tr -d \'" \' | tr , "\\n"; '
+              'exit 0 ;;\n'
+              '  tools/finding.py) exit 0 ;;\n'
+              'esac\n'
+              'exec ' + sys.executable + ' "$@"')
+
+    def job(self, unit="", boot="", valgrind=True):
+        stubs = {"python3": self.PYTHON, "xvfb-run": 'cp rmp.toml seen.toml\n' + unit,
+                 "tools/examples_build.sh": boot}
+        if valgrind:
+            stubs["valgrind"] = ""
+        # Isolated, so this machine's own valgrind is not found either.
+        box = CiSandbox(stubs, isolate=True)
+        try:
+            (box.root / "rmp.toml").write_text(self.TOML)
+            code, out = box.run("tools/ci/nightly.sh", "valgrind")
+            seen = box.root / "seen.toml"
+            return (code, out, box.calls(), (box.root / "rmp.toml").read_text(),
+                    seen.read_text() if seen.exists() else "")
+        finally:
+            box.close()
+
+    def test_the_run_is_memcheck_and_the_toml_comes_back(self):
+        code, out, calls, toml, seen = self.job()
+        self.assertEqual(code, 0, out)
+        self.assertIn('sanitize = ["valgrind"]', seen)
+        self.assertNotIn("address", seen)
+        self.assertEqual(toml, self.TOML)
+        self.assertIn("xvfb-run -a ./rmp test unit", calls)
+        self.assertIn("tools/examples_build.sh boot", calls)
+        self.assertFalse([c for c in calls if "finding.py record" in c], calls)
+
+    def test_a_leak_is_recorded_red_and_the_toml_still_comes_back(self):
+        leak = 'echo "==9== 7 bytes in 1 blocks are definitely lost in loss record 1 of 1"; exit 99'
+        code, out, calls, toml, _ = self.job(unit=leak)
+        self.assertEqual(code, 1, out)
+        self.assertIn("definitely lost", out)
+        self.assertIn('FAIL in "Record what memcheck found": memcheck found a leak', out)
+        record = [c for c in calls if c.startswith("python3 tools/finding.py record valgrind memcheck")]
+        self.assertEqual(len(record), 1, calls)
+        self.assertNotIn("tools/examples_build.sh boot", calls)  # the unit tests failed first
+        self.assertEqual(toml, self.TOML)
+        code, out, calls, toml, _ = self.job(boot="exit 1")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(toml, self.TOML)
+
+    def test_without_valgrind_it_stops_before_touching_the_toml(self):
+        code, out, calls, toml, seen = self.job(valgrind=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no valgrind here: the build image carries it", out)
+        self.assertEqual(toml, self.TOML)
+        self.assertEqual(seen, "")
+
+
 class FirebaseJobTest(unittest.TestCase):
     """tools/ci/firebase.sh: a project nobody signed up to Test Lab for is
     warned about and skipped, never red; and only the debug APK goes there."""
