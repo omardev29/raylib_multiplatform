@@ -628,6 +628,15 @@ class DeployTest(unittest.TestCase):
         spec["installed"] |= {"git"}
         machine = Machine(data, spec, answers=deploy_answers)
         code, out, err = run_main(machine, ["deploy", version])
+        if version.startswith("--"):
+            # Not a version: an option rmp deploy does not know (`--`, found
+            # by the nightly search), refused as a typo is -- 2, its name,
+            # and nothing asked of git.
+            self.assertEqual(code, 2, out + err)
+            self.assertIn(f"rmp deploy knows --local and --ssh, not {version}", out + err)
+            self.assertIsNone(answered(machine, "tag", "-a"))
+            self.assertIsNone(answered(machine, "push"))
+            return
         tag = version if version.startswith("v") else "v" + version
         head, upstream = answered(machine, "rev-parse", "HEAD"), None
         branch = answered(machine, "--abbrev-ref", "HEAD")

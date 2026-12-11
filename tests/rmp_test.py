@@ -1964,6 +1964,8 @@ class DeployHereTest(unittest.TestCase):
     def test_the_command_line(self):
         for argv, words in ((["1.0.0", "--local", "--ssh"], "not both"),
                             (["1.0.0", "--remote"], "not --remote"),
+                            # The nightly search's `rmp deploy --`: an option, not a version.
+                            (["--"], "rmp deploy knows --local and --ssh, not --"),
                             (["--local"], "rmp deploy VERSION [--local|--ssh]")):
             with self.subTest(argv=argv):
                 code, out, err = self.deploy(*argv)
