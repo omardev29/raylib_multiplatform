@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1221,7 +1222,7 @@ class ValgrindRunTest(unittest.TestCase):
         text = (REPO / "tools" / "examples_build.sh").read_text()
         found = re.search(r"UNDER=\((valgrind[^)]*)\)", text)
         self.assertIsNotNone(found, "examples_build.sh no longer starts the examples under valgrind")
-        self.assertEqual(tuple(found.group(1).split()), rmp.VALGRIND)
+        self.assertEqual(tuple(shlex.split(found.group(1))), rmp.VALGRIND)
         self.assertIn('${UNDER[@]+"${UNDER[@]}"} "$exe"', text)
         self.assertIn("--print-sanitize", text)
 
