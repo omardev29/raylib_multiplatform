@@ -633,7 +633,7 @@ targets — but see the Android note below before you try it there.
 So a file the pack cannot serve -- a song `LoadMusicStream` opens itself -- works in development,
 works on Web and Android, and is missing only in the packaged desktop builds of the first row. If you
 need one, extend the `package/` step in `tools/ci/linux.sh`, `tools/ci/windows_native.ps1`,
-`_apple.yml` and `tools/ci/bsd.sh` to copy it alongside the pack.
+`tools/ci/apple.sh` and `tools/ci/bsd.sh` to copy it alongside the pack.
 
 > The pack is also never used on **Android**, whatever you do. rres opens the container with plain
 > `fopen`, and inside an APK there is no such file — raylib reaches its assets through
@@ -1079,7 +1079,8 @@ because upstream raylib has no iOS backend. The app scaffold is in `ios/` (Xcode
 - The game's code is the same: `RMP_GAME` expands to `RMP_IOS_FUNCS` there, which defines the
   `ios_ready/ios_update/ios_destroy` callbacks the fork's UIKit backend calls.
 - Building requires **macOS + Xcode**. CI's `ios` job in `_apple.yml` builds the xcframework and
-  the app for the simulator, unsigned; `ios/README.md` has the steps by hand. iOS ads are not
+  the app for the simulator, unsigned, with `rmp ci apple ios` -- which runs the same on a Mac;
+  `ios/README.md` has the steps by hand. iOS ads are not
   implemented.
 
 ---
@@ -1206,7 +1207,7 @@ job, and `rmp ci lint STAGE ...` some of them (`rmp ci lint nosuch` lists the st
 | `_linux.yml` | x64, ARM64, RISC-V, musl, DRM (in the frozen image): `rmp ci linux`, `tools/ci/linux.sh` |
 | `_web.yml` | Emscripten build + headless-Chromium boot/render test: `rmp ci web build` and `boot`, `tools/ci/web.sh` |
 | `_windows.yml` | x64 (native, real render test), its clang build, the launchers and ARM64 (MSVC cross): `rmp ci windows_native x64`, `clang`, `rmp` and `arm64`, `tools/ci/windows_native.ps1` (PowerShell 7) and `lib.ps1` |
-| `_apple.yml` | macOS universal binary + iOS xcframework, app and simulator test |
+| `_apple.yml` | macOS universal binary + iOS xcframework, app and simulator test: `rmp ci apple macos` and `ios`, `tools/ci/apple.sh` |
 | `_android.yml` | Debug APK + release AAB: `rmp ci android build` and `guard`, `tools/ci/android.sh` |
 | `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs: `rmp ci bsd`, `tools/ci/bsd.sh` and `bsd_vm.sh` |
 | `_release.yml` | `SHA256SUMS` + GitHub Release: `rmp ci release assemble`, `tools/ci/release.sh`, and GitHub's release action |

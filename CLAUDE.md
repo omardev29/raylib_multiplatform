@@ -487,7 +487,11 @@ here so that nobody "fixes" one back.
   PowerShell, and `ci_with_env` for a stage whose environment (MSVC's, the
   boot's PATH) no later stage may see -- where a part a game skips begins
   `if (-not (is_framework)) { ... return }`, which `game_view()` reads as it
-  reads STAGES; the rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
+  reads STAGES, as it reads bash's `is_framework || return 0` -- and the
+  macOS and iOS jobs (`apple.sh macos` and `ios`), with Xcode chosen for the
+  job alone through `DEVELOPER_DIR` (never `xcode-select`, which changes the
+  machine), and Ninja and XcodeGen downloaded at their pins into
+  `build/ci/tools/`; the rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
   is a function per stage and a `STAGES` list that gives each to `all` or to
   the `framework` alone -- what a game's CI skips -- run by
   `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how
@@ -519,7 +523,8 @@ here so that nobody "fixes" one back.
   the web is built and not booted (Playwright needs Node 20, which no pinned
   image carries), what a Windows release ships is built on Windows, the BSDs
   need KVM GitLab's runners do not have (left for later, Omar, 2026-12-10),
-  and Apple follows as it moves into `tools/ci/` (`GitlabPipelineTest`).
+  and Apple's jobs, scripts now (`rmp ci apple`), wait for GitLab's paid
+  macOS runners to be wired (`GitlabPipelineTest`).
   Firebase stays GitHub's alone (Omar, 2026-12-10). `"gitlab"` in `[deploy] destinations` stays refused
   until a release can be published from there.
 - **A BSD job fails, saying why, on a machine that cannot hold its VM**

@@ -107,7 +107,7 @@ NO_NOTICE_OWED = {"CC0", "Unlicense", "WTFPL", "public-domain", "MIT-0"}
 FAMILY_FILES = {
     "linux": "tools/ci/linux.sh",
     "windows": "tools/ci/windows_native.ps1",
-    "apple": ".github/workflows/_apple.yml",
+    "apple": "tools/ci/apple.sh",
     "bsd": "tools/ci/bsd.sh",
     "web": "tools/ci/web.sh",
     "android": "raymob/app/build.gradle",

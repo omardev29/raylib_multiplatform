@@ -644,7 +644,9 @@ class PackageTest(unittest.TestCase):
                          [["cmake", "--preset", "release"]])
 
     def test_the_macos_job_is_handed_the_same_architectures(self):
-        workflow = (REPO / ".github/workflows/_apple.yml").read_text()
+        steps = load_workflow(self, "_apple.yml")["jobs"]["macos"]["steps"]
+        self.assertIn("./rmp ci apple macos", [str(s.get("run", "")).strip() for s in steps])
+        workflow = (REPO / "tools/ci/apple.sh").read_text()
         said = re.search(r'cmake --preset release (-DCMAKE_OSX_ARCHITECTURES="[^"]+")', workflow)
         self.assertIsNotNone(said, "the macos job no longer configures a universal release")
         self.assertEqual(said.group(1).replace('"', ""), rmp.MACOS_UNIVERSAL)
@@ -2977,16 +2979,18 @@ def script_stages(text: str) -> list[tuple[str, str, str]] | None:
     return out
 
 
-# A PowerShell job's function that is the framework's from some point on
-# says so there, and the rest of the function is what a game skips.
+# A job's function that is the framework's from some point on says so there,
+# in PowerShell or in bash, and the rest of the function is what a game skips.
 PS1_FRAMEWORK_ONLY = re.compile(
-    r"(?ms)^(\s*if \(-not \(is_framework\)\) \{[^\n}]*\breturn \}\n).*?(?=^\})")
+    r"(?ms)^(\s*(?:if \(-not \(is_framework\)\) \{[^\n}]*\breturn \}"
+    r"|is_framework \|\| return 0)\n).*?(?=^\})")
 
 
 def game_view(text: str) -> str:
     """What a game's CI runs of a script: all of it, but the functions of the
-    stages STAGES gives the framework alone -- and, in a PowerShell job, what
-    follows `if (-not (is_framework)) { ... return }` to its function's end."""
+    stages STAGES gives the framework alone -- and what follows `if (-not
+    (is_framework)) { ... return }` (PowerShell) or `is_framework || return 0`
+    (bash) to its function's end."""
     for scope, name, body in script_stages(text) or []:
         if scope == "framework":
             text = re.sub(rf"(?ms)^[a-z0-9]+_{name}\(\) \{{\n.*?^\}}$\n?", "", text, count=1)
@@ -3554,6 +3558,9 @@ class CiModeTest(unittest.TestCase):
              '    if (-not (is_framework)) { Write-Host "  skip: a game has no examples/"; return }\n',
              "",
              "_windows.yml: x64 / rmp ci windows_native x64 uses examples/", 1),
+            ("tools/ci/apple.sh", "  is_framework || return 0\n", "",
+             "_apple.yml: macos / rmp ci apple macos uses tools/install.sh, "
+             "which a game does not get", 1),
             ("tools/ci/alpine.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
              "if true; then",
              "reads tests/fixtures/render_hash.txt without asking if it is there", 9),
@@ -5995,7 +6002,15 @@ class InstallerCiTest(unittest.TestCase):
         self.assertIs(canary, True)
 
     def test_the_mac_runs_install_sh_under_sh_and_zsh_from_stdin(self):
-        run = self.step("_apple.yml", "macos", "tools/install.sh")
+        steps = load_workflow(self, "_apple.yml")["jobs"]["macos"]["steps"]
+        self.assertEqual([s["run"].strip() for s in steps if "rmp ci" in str(s.get("run"))],
+                         ["./rmp ci apple macos"])
+        code = (REPO / "tools" / "ci" / "apple.sh").read_text()
+        body = re.search(r"(?ms)^install_sh\(\) \{\n.*?^\}\n", code).group(0)
+        run = code_lines(body)
+        # The framework's alone: a game's CI does not reach it.
+        self.assertIn("tools/install.sh", run)
+        self.assertNotIn("tools/install.sh", code_lines(game_view(body)))
         for needle in ("/bin/sh", "zsh", "RMP_INSTALL_TAIL", "RMP_INSTALL_SOURCE", "HOME=",
                        "git archive", ".bash_profile", ".zshrc", "help"):
             with self.subTest(needle=needle):
