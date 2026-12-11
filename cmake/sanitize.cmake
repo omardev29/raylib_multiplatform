@@ -82,8 +82,8 @@ endif()
 # "valgrind" is not a flag of the compiler (Omar, 2026-12-11): the build is
 # left as it is by it, and rmp starts what it made under memcheck
 # (tools/rmp.py, tools/examples_build.sh). Out of what the compiler is asked
-# about, and said to the code as RMP_SANITIZE_VALGRIND -- with RMP_SANITIZE,
-# for the timing tests' allowances.
+# about, and said to the code as RMP_SANITIZE_VALGRIND alone: RMP_SANITIZE
+# means a sanitizer's runtime is linked, and src/rmp/app/console.cpp calls it.
 set(RMP_SANITIZE_VALGRIND OFF)
 if("valgrind" IN_LIST RMP_SANITIZE_WANTED)
   list(REMOVE_ITEM RMP_SANITIZE_WANTED "valgrind")
@@ -274,7 +274,7 @@ function(rmp_apply_debug_checks target)
     target_sources(${target} PRIVATE "${RMP_SANITIZER_HOOKS}")
   endif()
   if(RMP_SANITIZE_VALGRIND)
-    target_compile_definitions(${target} PRIVATE RMP_SANITIZE=1 RMP_SANITIZE_VALGRIND=1)
+    target_compile_definitions(${target} PRIVATE RMP_SANITIZE_VALGRIND=1)
   endif()
   if(NOT RMP_SANITIZE_APPLIED)
     return()
