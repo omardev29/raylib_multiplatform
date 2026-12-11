@@ -1630,13 +1630,14 @@ class TomlCheckTest(unittest.TestCase):
         the same job: the size step names the target, and so must this."""
         for workflow in sorted((REPO / ".github" / "workflows").glob("_*.yml")):
             text = workflow.read_text()
+            text = "\n".join([text, *(p.read_text() for p in ci_scripts_called(text))])
             sized = re.findall(r"tools/size_check\.py\s+\"?(\$\{\{ matrix\.target \}\}|[a-z0-9-]+)", text)
             checked = re.findall(r"tools/toml_check\.py\s+\"?(\$\{\{ matrix\.target \}\}|[a-z0-9-]+)", text)
             with self.subTest(workflow=workflow.name):
                 # iOS ships no binary a budget holds; its .app is read all the same.
                 self.assertEqual(sorted(set(sized) - {"--check-file"}), sorted(set(checked) - {"ios"}))
-        ios = (REPO / ".github" / "workflows" / "_apple.yml").read_text()
-        self.assertTrue('tools/toml_check.py ios "$APP_PATH"' in ios)
+        ios = job_code(REPO / ".github" / "workflows" / "_apple.yml", "ios")
+        self.assertTrue('tools/toml_check.py ios "$app"' in ios)
 
     def test_main_says_which_line_was_not_kept(self):
         cfg = self.cfg(linux__backend="rgfw")
@@ -2088,7 +2089,7 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
                 ships = re.search(r"zip -q?r [^\n]*-build\.zip|-DestinationPath \S*-build\.zip|"
                                   r"bundleRelease", block + (ps1_job_function(block) or "")) or \
                     re.search(r"rmp ci linux release |tools/ci/linux\.sh board |rmp ci bsd finish |"
-                              r"rmp ci web build|rmp ci android build", block)
+                              r"rmp ci web build|rmp ci android build|rmp ci apple macos", block)
                 if ships:
                     found.add((wf.name, job))
                     with self.subTest(workflow=wf.name, job=job):
@@ -4672,8 +4673,8 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
         self.assertIn("Start-Process -FilePath $exe -WorkingDirectory $elsewhere", text)
 
     def test_macos_and_the_bsds_run_the_shipped_check(self):
-        self.assertIn('sh tools/shipped_check.sh Ninja "" "${{ inputs.project_name }}"',
-                      (self.WORKFLOWS / "_apple.yml").read_text())
+        self.assertIn('sh tools/shipped_check.sh Ninja "" "$name"',
+                      job_code(self.WORKFLOWS / "_apple.yml", "macos"))
         bsd = job_code(self.WORKFLOWS / "_bsd.yml", "build")
         self.assertIn('sh tools/shipped_check.sh "$GENERATOR" "$EXTRA_CMAKE"', bsd)
         self.assertLess(bsd.index("tools/shipped_check.sh"), bsd.index("tools/render_check.sh"))
@@ -9818,7 +9819,7 @@ class ConfigureLicencesTest(unittest.TestCase):
             cfgmod.gen_licenses(cfg, ["ios"], require_notices=True)
         self.assertIn("git submodule update --init", str(caught.exception))
         # And the iOS job is the one that asks for that.
-        apple = (REPO / ".github" / "workflows" / "_apple.yml").read_text()
+        apple = job_code(REPO / ".github" / "workflows" / "_apple.yml", "ios")
         self.assertIn("configure.py --require-notices", apple)
 
     def test_off_means_no_files_at_all(self):
@@ -13487,6 +13488,81 @@ class CiLibTest(unittest.TestCase):
         code, out = self.boot(good.replace("RAY_TEST_RENDER_OK\n", "") + "RAY_TEST_REPORTS=0\n",
                               True, "no-render")
         self.assertEqual(code, 0, out)
+
+
+class AppleJobTest(unittest.TestCase):
+    """tools/ci/apple.sh, run with stand-ins for Apple's tools: the Xcode it
+    chooses and how, and the Ninja it downloads, checked against its pin. The
+    build, the checks and the simulator are the macOS runner's, in CI."""
+
+    PINS = ("xcode                     26.6\n"
+            "ninja_mac                 1.13.2\n"
+            "ninja_mac_sha256          " + "c" * 64 + "\n"
+            "xcodegen                  2.46.0\n")
+    STUBS = {
+        "python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+        # Says which Xcode it is, and which one it was asked to be.
+        "xcodebuild": 'echo "Xcode 26.6"; echo "Build version 17A1"; '
+                      'echo "DEVELOPER_DIR=${DEVELOPER_DIR:-unset}" >> "$0.env"',
+        # Writes what -o names, as the download would.
+        "curl": 'while [ $# -gt 0 ]; do [ "$1" = -o ] && { shift; echo zip > "$1"; }; shift; done',
+        "shasum": 'echo "0000000000000000000000000000000000000000000000000000000000000000  $3"',
+        # Unpacks a ninja that answers its version.
+        "unzip": 'while [ $# -gt 1 ]; do shift; done; '
+                 'printf \'#!/bin/sh\\necho 1.99\\n\' > "$1/ninja"',
+        "cmake": "exit 7",
+    }
+
+    def job(self, *argv: str, env: dict | None = None):
+        box = CiSandbox(self.STUBS)
+        try:
+            (box.root / "thirdparty").mkdir()
+            (box.root / "thirdparty" / "FROZEN_VERSIONS.md").write_text(self.PINS)
+            code, out = box.run("tools/ci/apple.sh", *argv, env=env)
+            env_log = box.root / "bin" / "xcodebuild.env"
+            return code, out, box.calls(), env_log.read_text() if env_log.exists() else ""
+        finally:
+            box.close()
+
+    def test_it_says_its_usage_and_ends_with_2(self):
+        code, out, calls, _ = self.job("nope")
+        self.assertEqual(code, 2, out)
+        self.assertIn("usage: rmp ci apple macos | ios", out)
+        self.assertEqual(calls, [])
+
+    def test_in_ci_an_xcode_that_is_not_there_stops_the_job_and_names_the_pin(self):
+        code, out, calls, _ = self.job("macos", env={"GITHUB_ACTIONS": "true",
+                                                     "XCODE_VERSION": "0.0-none"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("Xcode 0.0-none is not installed on this machine. Update the 'xcode' pin",
+                      out)
+        self.assertIn('FAIL in "Select Xcode"', out)
+        self.assertFalse([c for c in calls if c.startswith(("xcodebuild", "curl", "cmake"))],
+                         calls)
+
+    def test_here_the_xcode_this_mac_has_and_a_ninja_that_is_not_the_pin_stops_the_job(self):
+        code, out, calls, env = self.job("macos")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the Xcode this Mac has selected (thirdparty/FROZEN_VERSIONS.md pins 26.6)",
+                      out)
+        # Chosen for nobody: no xcode-select, and no DEVELOPER_DIR either.
+        self.assertIn("DEVELOPER_DIR=unset", env)
+        self.assertNotIn("xcode-select", "\n".join(calls))
+        self.assertIn("curl -fsSL -o build/ci/tools/ninja-1.13.2/ninja-mac.zip "
+                      "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+                      calls)
+        self.assertIn("ninja sha256 mismatch: expected " + "c" * 64, out)
+        self.assertIn('FAIL in "Install Ninja (pinned)"', out)
+        self.assertFalse([c for c in calls if c.startswith(("unzip", "cmake"))], calls)
+
+    def test_a_floating_ninja_says_what_it_got_and_the_release_is_universal(self):
+        code, out, calls, _ = self.job("macos", env={"NINJA_VERSION": "1.99",
+                                                     "NINJA_MAC_SHA256": ""})
+        self.assertEqual(code, 7, out)
+        self.assertIn("WARNING: ninja: ninja sha256 not pinned; observed " + "0" * 64, out)
+        self.assertIn("1.99", out)
+        self.assertIn('cmake --preset release -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64', calls)
+        self.assertIn('FAIL in "Configure": a command failed with status 7', out)
 
 
 class WindowsJobScriptTest(unittest.TestCase):

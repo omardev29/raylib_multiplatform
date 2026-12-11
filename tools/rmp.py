@@ -1284,7 +1284,7 @@ def host_target(ctx: Ctx) -> str:
     return f"{system.lower()}-{arch}"
 
 
-# What the macos job hands its configure (_apple.yml): one binary for both
+# What the macos job hands its configure (tools/ci/apple.sh): one binary for both
 # kinds of Mac. `rmp package` on a Mac built for the one it ran on, and called
 # the archive by the release's name.
 MACOS_UNIVERSAL = "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"

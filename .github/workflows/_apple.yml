@@ -20,7 +20,8 @@ on:
         type: string
       # True in the framework's own repository, false in a game made with
       # `rmp new`, which has no installer to try. Required, so no caller can
-      # forget to say which.
+      # forget to say which -- and tools/ci/apple.sh asks `tools/rmp.py
+      # --mode` the same question itself, as config.sh does.
       framework:
         required: true
         type: boolean
@@ -57,9 +58,9 @@ on:
 permissions:
   contents: read
 
-# A caller cannot override a callee's `env:`, but a callee's `env:` can read its
-# own inputs — so this keeps every `$XCODE_VERSION` in the steps below working
-# untouched while making the values overridable from outside.
+# What the jobs build with, handed to tools/ci/apple.sh through the
+# environment: the pins, or what the canary floats. Run anywhere else, the
+# script reads the same names from thirdparty/FROZEN_VERSIONS.md.
 env:
   XCODE_VERSION: ${{ inputs.xcode_version }}
   NINJA_VERSION: ${{ inputs.ninja_version }}
@@ -68,6 +69,10 @@ env:
   XCODEGEN_SHA256: ${{ inputs.xcodegen_sha256 }}
 
 jobs:
+  # The universal release (arm64 and x86_64): what it is, the macOS it
+  # declares, a start with no GPU from another folder, rmp under zsh and its
+  # scripts under bash 3.2, install.sh (the framework's), and the archive it
+  # ships, held to its size budget and to rmp.toml.
   macos:
     if: contains(fromJSON(inputs.targets), 'macos')
     runs-on: ${{ inputs.runner }}
@@ -75,213 +80,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          if [ "$XCODE_VERSION" = "latest" ]; then
-            # Canary mode: whatever the runner image ships today.
-            APP=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)
-          else
-            APP="/Applications/Xcode_${XCODE_VERSION}.app"
-          fi
-          if [ ! -d "$APP" ]; then
-            echo "FAIL: Xcode ${XCODE_VERSION} is not installed on this runner. Available:"
-            find /Applications -maxdepth 1 -name 'Xcode*.app'
-            echo "Update the 'xcode' pin in thirdparty/FROZEN_VERSIONS.md."
-            exit 1
-          fi
-          sudo xcode-select -s "$APP/Contents/Developer"
-          xcodebuild -version
-          # A contract line the canary's triage greps for. Deliberately not a
-          # regex over `xcodebuild -version` output, which would work today and
-          # break silently the day Apple reformats it. The key matches the pin
-          # name in FROZEN_VERSIONS.md so the diff lines up.
-          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
-          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-
-      # `brew install ninja` was a network call to an unversioned formula whose
-      # macOS requirements move on Homebrew's schedule, not ours.
-      - name: Install Ninja (pinned)
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/ninja-mac.zip \
-            "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-mac.zip"
-          if [ -n "$NINJA_MAC_SHA256" ]; then
-            echo "${NINJA_MAC_SHA256}  /tmp/ninja-mac.zip" | shasum -a 256 -c -
-          else
-            echo "::warning::ninja sha256 not pinned; observed $(shasum -a 256 /tmp/ninja-mac.zip | cut -d' ' -f1)"
-          fi
-          unzip -o -q /tmp/ninja-mac.zip -d /usr/local/bin
-          chmod +x /usr/local/bin/ninja
-          ninja --version
-
-      # Universal binary: the runners are Apple Silicon, so an arm64-only build
-      # left every Intel Mac user with nothing.
-      - name: Configure
-        run: cmake --preset release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-
-      - name: Build
-        run: cmake --build --preset release
-
-      - name: Pack resources (AES rres)
-        run: cmake --build --preset release --target pack_resources
-
-      - name: Test (static) — binary is a universal Mach-O with both slices
-        run: |
-          set -e
-          BIN=build/release/${{ inputs.project_name }}
-          test -f "$BIN" || { echo "FAIL: $BIN not found"; exit 1; }
-          test -x "$BIN" || { echo "FAIL: $BIN not executable"; exit 1; }
-          file "$BIN"
-          grep -qi "Mach-O" <<< "$(file "$BIN")" || { echo "FAIL: not a Mach-O binary"; exit 1; }
-          lipo -info "$BIN"
-          SLICES=$(lipo -info "$BIN")
-          grep -q "arm64" <<< "$SLICES"  || { echo "FAIL: no arm64 slice"; exit 1; }
-          grep -q "x86_64" <<< "$SLICES" || { echo "FAIL: no x86_64 slice"; exit 1; }
-          echo "PASS: universal Mach-O (arm64 + x86_64)"
-
-      # Every slice says which macOS it needs, and a Mac older than that will
-      # not open it. Without a deployment target both slices said 26.0 -- the
-      # runner's own macOS -- and this job, running on macOS 26, could not
-      # notice. The target is read back from the CMake cache rather than
-      # repeated here: CMakeLists.txt is the one place it lives, and an empty
-      # read fails the check instead of passing it.
-      - name: Test (static) -- every slice runs on the macOS the build declares
-        run: |
-          set -euo pipefail
-          TARGET=$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:[A-Z]*=//p' build/release/CMakeCache.txt)
-          python3 tools/binary_check.py macos "build/release/${{ inputs.project_name }}" --min-os "$TARGET"
-
-      # macOS shipped for years proving only that it COMPILES, which is the
-      # weaker half of what CI is for: the segfault-at-shutdown from phase 3
-      # compiled cleanly on all seventeen targets and was caught by a runtime
-      # test that only Linux had.
-      #
-      # PLATFORM=Memory is what makes running possible here without a display:
-      # raylib 6.0's software renderer rasterises into a plain buffer, so there
-      # is no GPU, no window and no window server to be logged into. It is a
-      # second build of raylib and it is the cheapest runtime coverage this job
-      # can have.
-      #
-      # Single-slice on purpose: this one is never shipped, it is run, and
-      # building both architectures to execute one of them is a minute for
-      # nothing.
-      #
-      # The same tools/render_check.sh the five BSD jobs use, and the same one
-      # that runs on a laptop. One script, three places, one behaviour.
-      - name: Test (runtime) -- boot and render with no GPU
-        run: sh tools/render_check.sh Ninja "" "${{ inputs.project_name }}"
-
-      # The release, next to its resources/resources.rres the way the zip
-      # ships it, started from a folder with no resources/ in it -- the way a
-      # player starts it from Finder. Every other boot starts a binary where
-      # resources/ happens to be. Software-rendered for the same reason as
-      # the step above: there is no window server to be logged into.
-      - name: Test (runtime) -- the release starts from any folder
-        run: sh tools/shipped_check.sh Ninja "" "${{ inputs.project_name }}"
-
-      # `rmp` where a Mac user types it: zsh is the login shell, and the
-      # scripts `rmp test config` hands on must run under the bash Apple ships,
-      # 3.2, forever. The Linux jobs have bash 5 and cannot notice a bash-4
-      # feature -- versions_check.sh shipped one, `declare -A`, and nothing
-      # said so. The runner may put a newer bash first on PATH, so /bin/bash
-      # is named.
-      - name: rmp under zsh, and its scripts under bash 3.2
-        run: |
-          set -euo pipefail
-          sh ./rmp help > rmp-sh.txt
-          zsh ./rmp help > rmp-zsh.txt
-          grep -q '^usage: rmp' rmp-zsh.txt || { echo "FAIL: zsh ./rmp help printed no usage"; exit 1; }
-          diff rmp-sh.txt rmp-zsh.txt || { echo "FAIL: zsh and sh print different help"; exit 1; }
-          /bin/bash -c 'echo "bash $BASH_VERSION"'
-          /bin/bash tools/versions_check.sh
-          zsh ./rmp test config
-          rm -f rmp-sh.txt rmp-zsh.txt
-
-      # The one-liner a Mac user pastes, `curl -fsSL .../install.sh | sh`, under
-      # both shells it meets here: /bin/sh (bash 3.2 in POSIX mode) and zsh,
-      # each into a temporary HOME. The script arrives on stdin, as it does
-      # through curl, with a line after it that must still print: a command in
-      # it that read stdin would have eaten that line. Run twice, the second
-      # run changes nothing. The source is this commit as a fresh one-commit
-      # repository: a blobless clone of the shallow checkout itself loops in
-      # git's promisor fetch and never finishes.
-      - name: install.sh under /bin/sh and zsh, into a temporary HOME
-        if: inputs.framework
-        run: |
-          set -euo pipefail
-          src="$RUNNER_TEMP/rmp-source"
-          mkdir -p "$src"
-          git archive -o "$RUNNER_TEMP/rmp-source.tar" HEAD
-          tar -xf "$RUNNER_TEMP/rmp-source.tar" -C "$src"
-          git -C "$src" init -q -b main
-          git -C "$src" add -A
-          git -C "$src" -c user.name=ci -c user.email=ci@localhost commit -q -m source
-          out="$RUNNER_TEMP/install.txt"
-          check() {   # $1 the shell that reads the script, $2 $SHELL, $3 the file it gets
-            home=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")
-            for run in 1 2; do
-              if ! { cat tools/install.sh; echo 'echo RMP_INSTALL_TAIL'; } |
-                env -u ZDOTDIR HOME="$home" SHELL="$2" RMP_INSTALL_SOURCE="$src" "$1" -s > "$out"; then
-                cat "$out"
-                echo "FAIL: install.sh under $1 failed (run $run)"
-                exit 1
-              fi
-              cat "$out"
-              if [ "$(tail -n 1 "$out")" != RMP_INSTALL_TAIL ]; then
-                echo "FAIL: $1 never reached the line after install.sh: something read its stdin"
-                exit 1
-              fi
-              if [ "$run" = 1 ]; then cp "$home/$3" "$RUNNER_TEMP/rc-first"; fi
-            done
-            link="$home/.local/bin/rmp"
-            clone=$(cd "$home/.local/share/rmp" && pwd -P)
-            if [ "$(readlink "$link")" != "$clone/rmp" ]; then
-              echo "FAIL: $link points at $(readlink "$link"), not $clone/rmp"
-              exit 1
-            fi
-            help=$("$link" help)
-            case $help in
-              "usage: rmp"*) ;;
-              *) echo "FAIL: $link help printed: $help"; exit 1 ;;
-            esac
-            if [ "$(grep -c 'added by rmp install' "$home/$3")" != 1 ]; then
-              echo "FAIL: ~/$3 does not hold exactly one rmp block"
-              exit 1
-            fi
-            cmp "$home/$3" "$RUNNER_TEMP/rc-first" || { echo "FAIL: the second run changed ~/$3"; exit 1; }
-            grep -q 'up to date' "$out" || { echo "FAIL: the second run did not update the clone"; exit 1; }
-            echo "PASS: install.sh under $1 (SHELL=$2) linked rmp and wrote ~/$3 once"
-          }
-          check /bin/sh /bin/bash .bash_profile
-          check zsh /bin/zsh .zshrc
-
-      - name: Package
-        run: |
-          mkdir -p package/resources
-          # LICENSES.txt: the full notice of everything vendored, generated by
-          # tools/configure.py from the licence files in thirdparty/. Absent
-          # when [deploy] licenses = false, which is why this is not a hard cp.
-          if [ -f cmake/generated/LICENSES.txt ]; then
-            cp cmake/generated/LICENSES.txt package/
-          fi
-          cp build/release/${{ inputs.project_name }} package/
-          sh tools/ship_resources.sh package   # the pack; loose files for a plain C game
-          cd package && zip -r ../macos-build.zip .
-
-      # The binary as linked and the copy that ships, each held to its line in
-      # tools/size_budget.txt (past 1.5% a warning, past 10% a failure). The
-      # measured line is printed either way, so this log is all it takes to
-      # update the file.
-      - name: Within its size budget
-        run: python3 tools/size_check.py macos "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
-
-      # What rmp.toml says, read back out of what ships (tools/toml_check.py):
-      # the backend, the display protocols, the title, the modules left out
-      # and UPX. A setting a step between the .toml and the binary dropped
-      # still builds and boots; only this sees it.
-      - name: The binary is what rmp.toml says
-        run: python3 tools/toml_check.py macos "build/release/${{ inputs.project_name }}" "package/${{ inputs.project_name }}"
+      - name: rmp ci apple macos
+        run: ./rmp ci apple macos
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -309,6 +109,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # raylib's xcframework and the game's app for the simulator, unsigned: what
+  # is in the bundle, what rmp.toml says of it, and a start in the simulator
+  # when the repository variable IOS_SIMULATOR_TEST is true (apple.sh says why
+  # it is off).
   ios:
     if: contains(fromJSON(inputs.targets), 'ios')
     runs-on: ${{ inputs.runner }}
@@ -318,231 +122,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          if [ "$XCODE_VERSION" = "latest" ]; then
-            # Canary mode: whatever the runner image ships today.
-            APP=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)
-          else
-            APP="/Applications/Xcode_${XCODE_VERSION}.app"
-          fi
-          if [ ! -d "$APP" ]; then
-            echo "FAIL: Xcode ${XCODE_VERSION} is not installed on this runner. Available:"
-            find /Applications -maxdepth 1 -name 'Xcode*.app'
-            echo "Update the 'xcode' pin in thirdparty/FROZEN_VERSIONS.md."
-            exit 1
-          fi
-          sudo xcode-select -s "$APP/Contents/Developer"
-          xcodebuild -version
-          # A contract line the canary's triage greps for. Deliberately not a
-          # regex over `xcodebuild -version` output, which would work today and
-          # break silently the day Apple reformats it. The key matches the pin
-          # name in FROZEN_VERSIONS.md so the diff lines up.
-          echo "CANARY_OBSERVED xcode=$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
-          echo "runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-
-      # rmp.toml becomes gradle.properties, the XcodeGen spec,
-      # the launcher icons and the CMake config. CMake runs this itself, but
-      # Gradle and XcodeGen never invoke CMake, so they need it spelled out.
-      - name: Generate configuration
-        # No --require-icons: the iOS app icon is a copy of the 1024px source,
-        # not a resize, so it needs no image library — and macOS runners have
-        # none. Only the Android mipmaps need Pillow.
-        # --require-notices: the iOS LICENSES.txt credits the raylib-iOS fork,
-        # whose LICENSE is in the submodule checked out above. On a laptop
-        # without it configure warns and writes no iOS notice; here that would
-        # be a bundle with no third-party notice, so it is a failure.
-        run: python3 tools/configure.py --require-notices
-
-      # ios/project.yml hard-codes .../projects/Xcode26/raylib/bridge in its
-      # header search path. That is upstream's folder name and the submodule is
-      # pinned to a commit, so the path cannot move underneath us — but it WILL
-      # break the day the submodule is bumped past a reorganisation. This turns
-      # that into an obvious red step with an instruction, instead of a wall of
-      # "IOSBridge.h not found" from clang.
-      - name: Guard — the raylib-iOS bridge is where project.yml expects
-        run: |
-          BRIDGE=thirdparty/raylib-ios/projects/Xcode26/raylib/bridge/IOSBridge.h
-          if [ ! -f "$BRIDGE" ]; then
-            echo "FAIL: $BRIDGE is gone — the fork reorganised its projects/ layout."
-            echo "Update HEADER_SEARCH_PATHS in ios/project.yml. Found instead:"
-            find thirdparty/raylib-ios/projects -name '*.h' | sed -n '1,20p'
-            exit 1
-          fi
-          echo "PASS: bridge header present"
-
-      - name: Build raylib.xcframework (device + simulator)
-        run: |
-          cd thirdparty/raylib-ios/projects/scripts
-          chmod +x build-ios-xcframework.sh
-          ./build-ios-xcframework.sh
-
-      - name: Install XcodeGen (pinned)
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/xcodegen.zip \
-            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
-          if [ -n "$XCODEGEN_SHA256" ]; then
-            echo "${XCODEGEN_SHA256}  /tmp/xcodegen.zip" | shasum -a 256 -c -
-          else
-            echo "::warning::xcodegen sha256 not pinned; observed $(shasum -a 256 /tmp/xcodegen.zip | cut -d' ' -f1)"
-          fi
-          unzip -o -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
-          # Keep the bin/ + share/ layout: xcodegen resolves its SettingPresets
-          # relative to the binary, so a bare copy of bin/xcodegen breaks.
-          echo "/tmp/xcodegen-dist/xcodegen/bin" >> "$GITHUB_PATH"
-          /tmp/xcodegen-dist/xcodegen/bin/xcodegen --version
-
-      - name: Generate Xcode project
-        run: cd ios && xcodegen generate
-
-      # Explicit derived-data path so the .app has one known location, instead
-      # of being hunted for with `find` across ~/Library/Developer.
-      - name: Build app (simulator, no signing)
-        run: |
-          cd ios
-          xcodebuild -project ${{ inputs.project_name }}.xcodeproj -scheme ${{ inputs.project_name }} \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath ./dd \
-            CODE_SIGNING_ALLOWED=NO build
-
-      - name: Test (static) — xcframework + .app bundle exist
-        run: |
-          set -e
-          test -d thirdparty/raylib-ios/raylib.xcframework || { echo "FAIL: raylib.xcframework missing"; exit 1; }
-          APP=ios/dd/Build/Products/Debug-iphonesimulator/${{ inputs.project_name }}.app
-          test -d "$APP" || { echo "FAIL: $APP not built"; ls -R ios/dd/Build/Products || true; exit 1; }
-          test -x "$APP/${{ inputs.project_name }}" || { echo "FAIL: app binary missing"; exit 1; }
-          grep -qi "Mach-O" <<< "$(file "$APP/${{ inputs.project_name }}")" || { echo "FAIL: not Mach-O"; exit 1; }
-
-          # `simctl install` says "Missing bundle ID" both for a malformed
-          # bundle and for a simulator that failed to boot, which is not a
-          # useful distinction at 2am. Rule out the bundle here, where the
-          # error can actually name the problem.
-          test -f "$APP/Info.plist" || { echo "FAIL: no Info.plist in the .app"; ls -la "$APP"; exit 1; }
-          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist") \
-            || { echo "FAIL: Info.plist has no CFBundleIdentifier"; plutil -p "$APP/Info.plist"; exit 1; }
-          echo "bundle id: $BUNDLE_ID"
-
-          # The assets fix: resources/ must actually be inside the bundle.
-          test -d "$APP/resources" || { echo "FAIL: resources/ not copied into the .app"; ls -la "$APP"; exit 1; }
-          ls "$APP/resources"
-
-          echo "APP_PATH=$APP"   >> "$GITHUB_ENV"
-          echo "BUNDLE_ID=$BUNDLE_ID" >> "$GITHUB_ENV"
-          echo "PASS: iOS artifact checks ($APP)"
-
-      # What rmp.toml says, read back out of the .app's Info.plist as Xcode
-      # wrote it (tools/toml_check.py): [ios] bundle_id and deployment_target,
-      # and [window] orientation.
-      - name: The app is what rmp.toml says
-        run: python3 tools/toml_check.py ios "$APP_PATH"
-
-      # Runtime coverage. Until now iOS only proved a Mach-O file existed on
-      # disk — the app was never once started. The simulator on these runners is
-      # Apple Silicon with real Metal, and the app links ANGLE (ES3 over Metal),
-      # which is what makes this possible at all; plain GL ES in the simulator
-      # is dead.
-      #
-      # DISABLED by default. Set the repository variable IOS_SIMULATOR_TEST=true
-      # to turn it back on.
-      #
-      # It is gated rather than deleted, and gated rather than made
-      # continue-on-error, on purpose. `continue-on-error` is what let this step
-      # report green through two separate failures, which is the exact defect
-      # this pipeline exists to remove — a disabled test is honest, a lying test
-      # is not.
-      #
-      # What is actually wrong: the simulator on macos-26 will not come up.
-      # `simctl bootstatus` ends at Status=4294967295 (-1) and the install then
-      # fails with IXErrorDomain code=13 "Missing bundle ID" — which is
-      # misleading, because the bundle is fine. The static step above proves it:
-      # Info.plist is present, CFBundleIdentifier reads back as
-      # com.example.raytest, and the build log shows
-      # `CpResource ... ray_test.app/resources`.
-      #
-      # Already ruled out: the missing GNU `timeout` on macOS (fixed), and
-      # first-boot Data Migration from `simctl create` (now reusing a pre-baked
-      # device, which boots in 1m22s instead of 4m14s — and still ends at -1).
-      # Next thing to try is driving it through `xcodebuild test` with a real
-      # test target rather than raw simctl.
-      - name: Test (runtime) — boot in the iOS Simulator
-        if: vars.IOS_SIMULATOR_TEST == 'true'
-        run: |
-          set -euo pipefail
-          # Use a simulator the runner image already created, rather than
-          # `simctl create`. A freshly created device runs first-boot Data
-          # Migration, which took over four minutes and then ended in
-          # Status=4294967295 — after which `simctl install` fails with a
-          # misleading "Missing bundle ID". The pre-baked devices are already
-          # migrated and boot in seconds.
-          UDID=$(xcrun simctl list devices available -j | jq -r '
-            first(.devices | to_entries[]
-                  | select(.key | test("iOS"))
-                  | .value[]
-                  | select(.isAvailable and (.name | test("iPhone")))
-                  | .udid)')
-          if [ -z "$UDID" ] || [ "$UDID" = "null" ]; then
-            echo "FAIL: no available iPhone simulator on this runner"
-            xcrun simctl list devices available
-            exit 1
-          fi
-          echo "simulator: $UDID"
-          grep -m1 "$UDID" <<< "$(xcrun simctl list devices available)" || true
-
-          trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true' EXIT
-          xcrun simctl boot "$UDID" || true      # already-booted is not an error
-          xcrun simctl bootstatus "$UDID" -b
-
-          xcrun simctl install "$UDID" "$APP_PATH"
-          echo "installed $BUNDLE_ID"
-
-          # No `timeout` here: macOS does not ship GNU coreutils, so `timeout`
-          # is simply not a command and the step dies with "command not found"
-          # before simctl ever runs. Background the launch and poll instead.
-          #
-          # SIMCTL_CHILD_* forwards the variable into the app process. Without
-          # the frame budget the app never exits — UIKit owns the run loop.
-          : > /tmp/sim.log
-          SIMCTL_CHILD_RAY_TEST_MAX_FRAMES=60 \
-            xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" >/tmp/sim.log 2>&1 &
-          LAUNCH_PID=$!
-
-          # 240s ceiling, but exit as soon as the app says it is done: its last
-          # line, the count of the game's mistakes the framework reported --
-          # printed after RAY_TEST_DONE_FRAMES, by a game with src/rmp/ only.
-          LAST=RAY_TEST_DONE_FRAMES
-          if [ -d src/rmp ]; then LAST=RAY_TEST_REPORTS=; fi
-          for _ in $(seq 1 120); do
-            grep -q "$LAST" /tmp/sim.log && break
-            kill -0 "$LAUNCH_PID" 2>/dev/null || break
-            sleep 2
-          done
-          kill "$LAUNCH_PID" 2>/dev/null || true
-          wait "$LAUNCH_PID" 2>/dev/null || true
-
-          echo "--- simulator log ---"; cat /tmp/sim.log
-          # texture=0x0 means the app booted but its assets are not in the
-          # bundle — which is exactly what this test caught the first time
-          # it ran, so assert the dimensions, not just the marker.
-          grep -q "RAY_TEST_BOOT_OK assets_failed=0 " /tmp/sim.log \
-            || { echo "FAIL: boot marker missing or assets not in the .app bundle"; exit 1; }
-          grep -q "RAY_TEST_RENDER_OK" /tmp/sim.log || { echo "FAIL: render marker missing (blank frame?)"; exit 1; }
-          # No mistake of the game's that the framework reported (RMP_REPORT_ONCE),
-          # as `rmp test`'s smoke step requires; a game in plain C counts none.
-          # [[:space:]]: the console is a pty, which ends a line with \r\n.
-          if [ -d src/rmp ] && ! grep -q 'RAY_TEST_REPORTS=0[[:space:]]*$' /tmp/sim.log; then
-            grep -E 'WARNING|RAY_TEST_REPORTS' /tmp/sim.log || true
-            echo "FAIL: the framework reported a mistake in the game (the WARNING lines above), or printed no RAY_TEST_REPORTS line"; exit 1
-          fi
-          echo "PASS: iOS simulator boot + render"
-
-      - name: Package .app
-        run: |
-          set -e
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" ios-app-simulator.zip
-          ls -la ios-app-simulator.zip
+      - name: rmp ci apple ios
+        env:
+          IOS_SIMULATOR_TEST: ${{ vars.IOS_SIMULATOR_TEST }}
+        run: ./rmp ci apple ios
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:

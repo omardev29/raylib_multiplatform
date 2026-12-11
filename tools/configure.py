@@ -3407,8 +3407,8 @@ GITLAB_FRAMEWORK_JOBS = {
     "docs": {"timeout": "30m", "artifacts": ["build/ci/summary.md"]},
 }
 GITLAB_NOT_YET = {
-    "apple": "still YAML on GitHub (_apple.yml); follows when it moves into tools/ci/, on "
-             "the macOS runners GitLab hosts, where [ci] gitlab_paid_runners says so",
+    "apple": "`rmp ci apple macos` and `ios` run on GitHub's macOS runners; GitLab's are "
+             "paid, and their jobs, where [ci] gitlab_paid_runners says so, are not wired yet",
     "bsd": "a QEMU VM per BSD, and the runners GitLab hosts have no KVM: "
            "`rmp ci bsd prepare` refuses them",
 }
