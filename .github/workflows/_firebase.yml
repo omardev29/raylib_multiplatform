@@ -53,22 +53,14 @@ jobs:
     # other case -- a real Test Lab failure on a CONFIGURED project reported as
     # a success, which is the one outcome nobody wants.
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
       - name: Check configuration
         id: cfg
         env:
           PROJECT: ${{ vars.FIREBASE_PROJECT || inputs.project_id }}
           SA: ${{ secrets.GCP_SA_KEY }}
-        run: |
-          set -euo pipefail
-          MISSING=""
-          [ -n "$PROJECT" ] || MISSING="$MISSING [deploy.firebase] project_id"
-          [ -n "$SA" ]      || MISSING="$MISSING secrets.GCP_SA_KEY"
-          if [ -n "$MISSING" ]; then
-            echo "::warning::Firebase Test Lab not configured; missing:$MISSING — skipping. See TECHNICAL.md."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: ./rmp ci firebase check
 
       - name: Download debug APK
         id: dl
@@ -88,67 +80,17 @@ jobs:
           # Overridable: Google retires device models every couple of years, and
           # a hard-coded model turns into a mystery failure long after the fact.
           DEVICE: ${{ vars.FIREBASE_DEVICE || inputs.device || 'model=MediumPhone.arm,version=33,locale=en,orientation=portrait' }}
-        run: |
-          set -euo pipefail
-
-          # Deliberately the DEBUG apk only. Robo crawls the UI and will happily
-          # tap an ad; the debug build type in raymob/app/build.gradle shows
-          # Google's official test ad units whatever ids the .toml carries, so
-          # those taps are harmless. Sending a release build here would
-          # generate invalid traffic against the game's real ad units.
-          APP=$(find apk -name '*.apk' | sed -n 1p)
-          [ -n "$APP" ] || { echo "::error::no APK in the artifact"; exit 1; }
-          case "$APP" in
-            *debug*) : ;;
-            *) echo "::error::refusing to run Test Lab on a non-debug APK ($APP)"; exit 1 ;;
-          esac
-          echo "app: $APP"
-
-          # Via a file with a private umask, never as an argument: command-line
-          # arguments are visible in the runner's process list.
-          umask 077
-          SA_FILE=$(mktemp)
-          trap 'rm -f "$SA_FILE"' EXIT
-          printf '%s' "$SA_JSON" > "$SA_FILE"
-          gcloud auth activate-service-account --key-file="$SA_FILE"
-          gcloud config set project "$PROJECT"
-
-          # Results go to a known bucket/dir so they can be pulled back as
-          # artifacts instead of living only in a console nobody opens.
-          RESULTS_DIR="ci-${{ github.run_id }}-${{ github.run_attempt }}"
-          BUCKET="${{ vars.FIREBASE_RESULTS_BUCKET }}"
-          BUCKET_ARG=""
-          [ -n "$BUCKET" ] && BUCKET_ARG="--results-bucket=$BUCKET"
-          echo "results-dir=$RESULTS_DIR" >> "$GITHUB_OUTPUT"
-
-          # --type robo explores the app on its own with no test code. For a
-          # game it will not discover much, but it does establish the thing that
-          # matters here: that it starts on the device without crashing.
-          RC=0
-          # shellcheck disable=SC2086
-          gcloud firebase test android run \
-            --type robo \
-            --app "$APP" \
-            --device "$DEVICE" \
-            --timeout 5m \
-            --results-dir "$RESULTS_DIR" \
-            $BUCKET_ARG \
-            --format json > /tmp/testlab.json || RC=$?
-
-          echo "--- result ---"
-          python3 -c "import json;d=json.load(open('/tmp/testlab.json'));print(json.dumps(d,indent=2)[:2000])" \
-            2>/dev/null || cat /tmp/testlab.json
-          exit "$RC"
+          RESULTS_DIR: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          BUCKET: ${{ vars.FIREBASE_RESULTS_BUCKET }}
+        run: ./rmp ci firebase run apk
 
       - name: Fetch Test Lab results
         if: always() && steps.run.outcome != 'skipped' && vars.FIREBASE_RESULTS_BUCKET != ''
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          mkdir -p testlab-results
-          gsutil -m cp -r "gs://${{ vars.FIREBASE_RESULTS_BUCKET }}/${{ steps.run.outputs.results-dir }}/*" \
-            testlab-results/ || echo "::warning::could not fetch results from the bucket"
-          find testlab-results -maxdepth 3 | sed -n '1,40p'
+        env:
+          BUCKET: ${{ vars.FIREBASE_RESULTS_BUCKET }}
+          RESULTS: ${{ steps.run.outputs.results-dir }}
+        run: ./rmp ci firebase fetch "$BUCKET" "$RESULTS"
 
       - name: Upload Test Lab results
         if: always() && steps.run.outcome != 'skipped'
@@ -158,6 +100,6 @@ jobs:
           name: firebase-testlab-results
           path: |
             testlab-results
-            /tmp/testlab.json
+            build/ci/testlab.json
           if-no-files-found: ignore
           retention-days: 7

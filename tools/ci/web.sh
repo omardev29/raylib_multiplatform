@@ -6,11 +6,22 @@
 #                       (web-build.zip), make the same zip with `rmp package
 #                       web`, and hold the .wasm to its size budget and to
 #                       rmp.toml
-#   rmp ci web boot [ZIP]
+#   rmp ci web boot [ZIP | DIR]
 #                       where Node is, outside the image: unpack what `build`
-#                       zipped, serve it, and boot it in headless Chromium --
-#                       Playwright's, pinned by the committed package-lock.json
-#                       -- until the canvas holds a frame that was drawn
+#                       zipped (or take a folder of what a build left), serve
+#                       it, and boot it in headless Chromium -- Playwright's,
+#                       pinned by the committed package-lock.json -- until the
+#                       canvas holds a frame that was drawn
+#   rmp ci web backend BACKEND
+#                       in the build image: build with [web] backend = BACKEND
+#                       (glfw or emscripten) and prove the choice reached the
+#                       build -- the define raylib's rcore.c was compiled with,
+#                       and Emscripten's GLFW shim linked or left out. All
+#                       three backends make a .html, a .js and a .wasm of about
+#                       one size, and all boot: a build that fell back to GLFW
+#                       in silence looks like one that did what it was told.
+#                       It sets the backend in rmp.toml for the build and puts
+#                       the file back after it.
 #
 # The boot is not in the image: the browser would go into every other job
 # that pulls it. It installs Chromium with its system libraries at job time,
@@ -23,7 +34,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ci_trap
 
 usage() {
-  echo "usage: rmp ci web build | boot [ZIP]"
+  echo "usage: rmp ci web build | boot [ZIP | DIR] | backend BACKEND"
   exit 2
 }
 
@@ -89,12 +100,16 @@ boot() {
   local zip=${1:-web-build.zip} name dir server status=0
   name=$(ci_project_name)
   dir="$CI_DIR/web-boot"
-  [ -f "$zip" ] || ci_fail "no $zip: \`rmp ci web build\` makes it, and the boot starts what it made"
-
-  ci_stage "Unpack"
-  rm -rf "$dir"
-  mkdir -p "$dir"
-  unzip -o -q "$zip" -d "$dir"
+  mkdir -p "$CI_DIR"    # the server's log goes there, whatever is served
+  if [ -d "$zip" ]; then
+    dir=$zip    # a folder a build left (web backend's), served as it is
+  else
+    [ -f "$zip" ] || ci_fail "no $zip: \`rmp ci web build\` makes it, and the boot starts what it made"
+    ci_stage "Unpack"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    unzip -o -q "$zip" -d "$dir"
+  fi
   ls -la "$dir"
 
   # Pinned by the committed package-lock.json. The Chromium build is keyed to
@@ -120,8 +135,128 @@ boot() {
   [ "$status" -eq 0 ] || ci_fail "the game did not boot and draw in headless Chromium (status $status)"
 }
 
+# [web] backend: the define raylib's rcore.c must be compiled with, and
+# whether Emscripten's GLFW-in-JavaScript shim is linked -- the whole point of
+# the choice: "emscripten" talks to the browser without it.
+backend_define() {
+  case "$1" in
+    glfw) echo PLATFORM_WEB ;;
+    emscripten) echo PLATFORM_WEB_EMSCRIPTEN ;;
+    *) ci_fail "no [web] backend '$1': glfw or emscripten" ;;
+  esac
+}
+
+backend_glfw() {
+  case "$1" in glfw) echo yes ;; *) echo no ;; esac
+}
+
+# rmp.toml as it was, put back however the job ends.
+TOML_KEPT=""
+put_back_toml() {
+  if [ -n "$TOML_KEPT" ] && [ -f "$TOML_KEPT" ]; then
+    cp "$TOML_KEPT" rmp.toml
+    rm -f "$TOML_KEPT"
+    # The generated files follow it back. In the trap that says how the job
+    # ended: a failure here must not take that verdict with it.
+    python3 tools/configure.py > /dev/null || echo "WARNING: configure.py did not run on the restored rmp.toml"
+  fi
+}
+
+backend() {
+  local want=${1:-} define glfw name cmd count found
+  [ -n "$want" ] || usage
+  define=$(backend_define "$want")
+  glfw=$(backend_glfw "$want")
+  name=$(ci_project_name)
+
+  if [ -f /etc/rmp-image-build.json ]; then
+    ci_stage "Build image manifest"
+    cat /etc/rmp-image-build.json
+  fi
+
+  ci_stage "Select the backend"
+  TOML_KEPT=$(mktemp)
+  cp rmp.toml "$TOML_KEPT"
+  trap 'code=$?; put_back_toml; ci_finish "$code"' EXIT
+  python3 - "$want" <<'PY'
+import pathlib, re, sys
+want = sys.argv[1]
+p = pathlib.Path("rmp.toml")
+lines = p.read_text().splitlines()
+section = None
+changed = False
+for i, line in enumerate(lines):
+    stripped = line.strip()
+    if stripped.startswith("[") and "]" in stripped:
+        section = stripped[1:stripped.index("]")]
+    elif section == "web" and re.match(r"^backend\s*=", stripped):
+        lines[i] = f'backend = "{want}"'
+        changed = True
+if not changed:
+    raise SystemExit("FAIL: no [web] backend line to set -- did rmp.toml change shape?")
+p.write_text("\n".join(lines) + "\n")
+PY
+  python3 tools/configure.py --check
+
+  ci_stage "Configure"
+  mkdir -p "$CI_DIR"
+  cmake --preset web 2>&1 | tee "$CI_DIR/web-configure.log"
+  # The cheap half of the check: it proves only that our branch ran, not that
+  # raylib compiled with it.
+  grep "WEB BACKEND" "$CI_DIR/web-configure.log" || ci_fail "no WEB BACKEND line in the configure output"
+
+  ci_stage "Build"
+  cmake --build --preset web
+
+  # The half that cannot be faked: what rcore.c was compiled with, read off
+  # the command line the preset's compile_commands.json recorded.
+  ci_stage "raylib really compiled with $define"
+  [ -f build/web/compile_commands.json ] || ci_fail "no build/web/compile_commands.json"
+  cmd=$(python3 - build/web/compile_commands.json <<'PY'
+import json, sys
+for entry in json.load(open(sys.argv[1])):
+    if entry["file"].endswith("rcore.c"):
+        print(entry.get("command") or " ".join(entry["arguments"]))
+        break
+else:
+    raise SystemExit("no rcore.c entry in compile_commands.json")
+PY
+)
+  tr ' ' '\n' <<< "$cmd" | grep -E '^-D(PLATFORM|GRAPHICS)' | sort || true
+  grep -q -- "-D$define" <<< "$cmd" \
+    || ci_fail "rcore.c was not compiled with -D$define: [web] backend = $want did not reach raylib"
+  # And with no second platform define, which is how a stale cache announces
+  # itself.
+  count=$(tr ' ' '\n' <<< "$cmd" | grep -cE '^-DPLATFORM_(WEB|DESKTOP|DRM|ANDROID|MEMORY)' || true)
+  [ "$count" -eq 1 ] || ci_fail "$count platform defines on rcore.c, expected exactly 1"
+  echo "  ok    -D$define, and it is the only one"
+
+  # Emscripten writes the shim's symbols into the .js glue when -sUSE_GLFW=3
+  # is linked, and leaves them out when it is not.
+  ci_stage "The GLFW shim is $([ "$glfw" = yes ] && echo linked || echo absent)"
+  [ -s "build/web/$name.js" ] || ci_fail "no build/web/$name.js"
+  if grep -qE '_glfw|GLFW_' "build/web/$name.js"; then found=yes; else found=no; fi
+  echo "  GLFW symbols in the glue: $found (expected $glfw)"
+  if [ "$found" != "$glfw" ]; then
+    if [ "$glfw" = no ]; then
+      echo "      backend = $want talks to the browser without it, so linking it means"
+      echo "      -sUSE_GLFW=3 is still passed: see RMP_WEB_GLFW_FLAG in CMakeLists.txt."
+    fi
+    ci_fail "expected the GLFW shim to be $([ "$glfw" = yes ] && echo linked || echo absent)"
+  fi
+
+  # Not a gate, a measurement: dropping GLFW is for size and one layer less,
+  # and this is where that becomes a number.
+  ci_stage "Sizes"
+  printf '%-12s %10s %10s %10s\n' backend wasm js html
+  printf '%-12s %10s %10s %10s\n' "$want" \
+    "$(wc -c < "build/web/$name.wasm")" "$(wc -c < "build/web/$name.js")" \
+    "$(wc -c < "build/web/$name.html")"
+}
+
 case "${1:-}" in
   build) shift; build "$@" ;;
+  backend) shift; backend "$@" ;;
   boot) shift; boot "$@" ;;
   *) usage ;;
 esac

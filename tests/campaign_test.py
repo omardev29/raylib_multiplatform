@@ -1404,9 +1404,14 @@ def deep_workflow_problems(workflow: dict, script_text: str) -> list[str]:
                    "at once open two issues for one signature, and a cancelled one loses "
                    "what it found")
     crons = [entry.get("cron") for entry in on.get("schedule") or []]
-    weekly = re.findall(r"\$SCHEDULE\" = '([^']+)' \]; then MODE=weekly", script_text)
+    # The plan is tools/ci/nightly.sh's, handed the cron that started the run.
+    weekly = re.findall(r"^WEEKLY_CRON='([^']+)'$", script_text, re.M)
     if len(weekly) != 1 or weekly[0] not in crons:
         out.append(f"the plan job's weekly cron {weekly} is not one of the schedules {crons}")
+    handed = [(s.get("env") or {}).get("SCHEDULE") for s in jobs.get("plan", {}).get("steps") or []
+              if "rmp ci nightly plan" in str(s.get("run", ""))]
+    if handed != ["${{ github.event.schedule }}"]:
+        out.append("the plan job does not hand `rmp ci nightly plan` the cron that started the run")
     return out
 
 
@@ -1426,9 +1431,13 @@ class DeepWorkflowTest(unittest.TestCase):
         text = (REPO / ".github" / "workflows" / "deep.yml").read_text()
         return yaml, text
 
+    @staticmethod
+    def plan() -> str:
+        return (REPO / "tools" / "ci" / "nightly.sh").read_text()
+
     def test_guarded_and_scheduled(self):
         yaml, text = self.load()
-        self.assertEqual(deep_workflow_problems(yaml.safe_load(text), text), [])
+        self.assertEqual(deep_workflow_problems(yaml.safe_load(text), text + self.plan()), [])
 
     def test_the_check_sees_each_mistake(self):
         yaml, text = self.load()
@@ -1448,13 +1457,23 @@ class DeepWorkflowTest(unittest.TestCase):
             with self.subTest(says=says):
                 self.assertEqual(text.count(before), 1, before)
                 broken = text.replace(before, after)
-                found = deep_workflow_problems(yaml.safe_load(broken), broken)
+                found = deep_workflow_problems(yaml.safe_load(broken), broken + self.plan())
                 self.assertEqual(len(found), 1, found)
                 self.assertIn(says, found[0])
         workflow = yaml.safe_load(text)
         workflow["jobs"]["fuzz"]["needs"] = "other"
-        self.assertEqual(deep_workflow_problems(workflow, text),
+        self.assertEqual(deep_workflow_problems(workflow, text + self.plan()),
                          ["job fuzz does not need plan, so the guard does not stop it"])
+        # The schedule not handed to the plan, and the plan's cron another.
+        broken = text.replace("          SCHEDULE: ${{ github.event.schedule }}\n", "")
+        self.assertEqual(deep_workflow_problems(yaml.safe_load(broken), broken + self.plan()),
+                         ["the plan job does not hand `rmp ci nightly plan` the cron that "
+                          "started the run"])
+        plan = self.plan().replace("WEEKLY_CRON='30 4 * * 0'", "WEEKLY_CRON='30 6 * * 0'")
+        found = deep_workflow_problems(workflow | {"jobs": yaml.safe_load(text)["jobs"]},
+                                       text + plan)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("weekly cron ['30 6 * * 0'] is not one of the schedules", found[0])
 
 
 class DeepCmakeTest(unittest.TestCase):

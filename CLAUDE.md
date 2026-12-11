@@ -491,7 +491,19 @@ here so that nobody "fixes" one back.
   macOS and iOS jobs (`apple.sh macos` and `ios`), with Xcode chosen for the
   job alone through `DEVELOPER_DIR` (never `xcode-select`, which changes the
   machine), and Ninja and XcodeGen downloaded at their pins into
-  `build/ci/tools/`; the rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
+  `build/ci/tools/` -- and the framework's own workflows: `deep.yml`'s
+  nightly and weekly runs (`nightly.sh plan`, `fuzz`, `properties`,
+  `hypothesis`, `mutation`, `report`: a run that finds something records it
+  and fails), the canary (`canary.sh config` and `upstream`; `future.sh` and
+  `future_windows.ps1` for the newest toolchains, `future.sh setup` run with
+  bash before the second checkout, since a distribution's bare image has no
+  git), `web-backends.yml` (`web.sh backend BACKEND`, which puts `rmp.toml`
+  back however it ends) and Firebase (`firebase.sh check`, `run`, `fetch`).
+  What stays in YAML is GitHub's alone: the `api` job's judge (the base's
+  copy of `tools/api_change.py`, run on the merge GitHub made), the canary's
+  triage (`.github/scripts/canary_triage.py`, which reads the jobs' logs
+  through GitHub's API and names the stage a script stopped in, from its
+  `FAIL in "<stage>"` line), the uploads, the matrices and the order. A job of stages -- `lint.sh` and the framework's six --
   is a function per stage and a `STAGES` list that gives each to `all` or to
   the `framework` alone -- what a game's CI skips -- run by
   `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how

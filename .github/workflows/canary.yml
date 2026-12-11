@@ -89,45 +89,8 @@ jobs:
           MACOS_RUNNER: ${{ inputs.macos_runner || 'macos-latest' }}
           WINDOWS_RUNNER: ${{ inputs.windows_runner || 'windows-latest' }}
           MESA: ${{ inputs.mesa_version || 'latest' }}
-          ONLY_FAMILIES: ${{ inputs.families }}
-        run: |
-          set -euo pipefail
-          ALL_FAMILIES=$(python3 tools/configure.py --print-families)
-          export ALL_FAMILIES
-          {
-            echo "project_name=$(python3 tools/configure.py --print-name)"
-            echo "targets=$(python3 tools/configure.py --print-targets)"
-            echo "families=${ALL_FAMILIES}"
-            echo "bsd_matrix=$(python3 tools/configure.py --print-matrix bsd)"
-            echo "build_image=ghcr.io/omardev29/rmp-image-build:${IMAGE_TAG}"
-            # The frozen block verbatim, for the pins the canary keeps pinned.
-            python3 tools/configure.py --print-pins
-          } >> "$GITHUB_OUTPUT"
-
-          # Optional narrowing, for testing the canary without paying for the
-          # whole matrix. Empty means everything, which is what the cron does.
-          if [ -n "${ONLY_FAMILIES}" ]; then
-            python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          import json, os
-          want = {f.strip() for f in os.environ["ONLY_FAMILIES"].split(",") if f.strip()}
-          have = json.loads(os.environ["ALL_FAMILIES"])
-          print("families=" + json.dumps(sorted(want & set(have)), separators=(",", ":")))
-          PY
-          fi
-
-          # What we ASKED for, so triage can still show a delta when a job dies
-          # before it gets to report what it resolved to — a bad Xcode pin fails
-          # at "Select Xcode", which is exactly the case where the delta is the
-          # whole answer.
-          python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          import json, os
-          print("floating=" + json.dumps({
-              "xcode":          os.environ["XCODE"],
-              "macos_runner":   os.environ["MACOS_RUNNER"],
-              "windows_runner": os.environ["WINDOWS_RUNNER"],
-              "mesa":           os.environ["MESA"],
-          }, separators=(",", ":")))
-          PY
+          FAMILIES: ${{ inputs.families }}
+        run: ./rmp ci canary config
 
   linux:
     needs: config
@@ -272,92 +235,23 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # What the configuration asks for has to build: a protocol left out is a
-      # failure here, not a warning.
-      RMP_REQUIRE_PROTOCOLS: "1"
-      PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
+      # A distribution's bare image has no git yet: this checkout is the
+      # tarball, enough to run the setup with bash.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
       - name: The newest toolchain the distribution has
         env:
           DISTRO: ${{ matrix.distro }}
-        run: |
-          set -euo pipefail
-          case "$DISTRO" in
-            fedora-*)
-              dnf -y install gcc gcc-c++ clang lld llvm git python3 ninja-build \
-                pkgconf-pkg-config libX11-devel libXrandr-devel libXinerama-devel \
-                libXcursor-devel libXi-devel libXext-devel mesa-libGL-devel \
-                wayland-devel libxkbcommon-devel ;;
-            arch)
-              pacman -Syu --noconfirm --needed base-devel clang lld llvm git python ninja \
-                pkgconf libx11 libxrandr libxinerama libxcursor libxi libxext mesa \
-                wayland libxkbcommon mold tcc ;;
-            debian-*)
-              apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                build-essential clang lld llvm git ca-certificates python3 python3-venv \
-                ninja-build pkg-config libx11-dev libxrandr-dev libxinerama-dev \
-                libxcursor-dev libxi-dev libxext-dev libgl1-mesa-dev libwayland-dev \
-                libxkbcommon-dev ;;
-            *)
-              echo "FAIL: no package list for $DISTRO"
-              exit 1 ;;
-          esac
-          # The newest CMake there is, not the distribution's.
-          python3 -m venv /opt/newest-cmake
-          /opt/newest-cmake/bin/pip install --quiet cmake
-          echo /opt/newest-cmake/bin >> "$GITHUB_PATH"
+        run: bash tools/ci/future.sh setup "$DISTRO"
 
+      # Again, now that git is there: `rmp new` copies what git tracks.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: What it is
-        run: |
-          set -euo pipefail
-          . /etc/os-release
-          echo "$PRETTY_NAME"
-          gcc --version | sed -n 1p
-          clang --version | sed -n 1p
-          cmake --version | sed -n 1p
-          python3 --version
-
-      - name: The configuration
+      - name: rmp ci future linux
         env:
           TOML: ${{ matrix.toml }}
-        run: |
-          set -euo pipefail
-          read -r -a keys <<< "$TOML"
-          python3 .github/scripts/future_config.py "${keys[@]}"
-
-      - name: The tools, every deprecation an error
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$PWD"
-          python3 -W error::DeprecationWarning tools/configure.py
-          python3 -W error::DeprecationWarning tools/rmp.py help > /dev/null
-
-      - name: Debug, with [dev] compiler, and the demo game's tests
-        env:
-          GAME: ${{ needs.config.outputs.project_name }}
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py
-          cmake --preset debug -DRMP_SANITIZE=OFF -DBUILD_TESTS=ON
-          cmake --build --preset debug --target "$GAME" game_test
-          ./build/debug/game_test
-
-      - name: Release, with gcc
-        env:
-          CC: gcc
-          CXX: g++
-        run: python3 tools/rmp.py build release
-
-      - name: A game made by rmp new, built
-        run: |
-          set -euo pipefail
-          python3 tools/rmp.py new /tmp/future_game
-          cd /tmp/future_game
-          ./rmp build
+        run: ./rmp ci future linux
 
   # The newest Windows runner, natively -- no WSL -- with every compiler
   # [dev] compiler offers there and every [windows] backend: Visual Studio's
@@ -387,91 +281,14 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: The newest CMake, Ninja and LLVM, and Visual Studio's environment
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install --quiet --upgrade cmake ninja
-          python -c "import sysconfig; print(sysconfig.get_path('scripts'))" |
-            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          choco upgrade llvm -y --no-progress
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vcvars = & $vswhere -latest -products * -find "VC\Auxiliary\Build\vcvarsall.bat" | Select-Object -First 1
-          if (-not $vcvars) { throw "vcvarsall.bat not found" }
-          # Kept in a file, not in the job's environment: MSYS2's gcc builds
-          # without it, and every other step loads it.
-          cmd /c "`"$vcvars`" x64 >nul && set" | Out-File -FilePath "$env:RUNNER_TEMP\vsenv.txt" -Encoding utf8
-          Write-Host "Visual Studio: $(& $vswhere -latest -products * -property catalog_productDisplayVersion)"
-
-      - name: MSYS2's newest UCRT64 gcc
-        if: matrix.compiler == 'mingw'
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          # Twice: the first update can replace pacman itself and stop there.
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Syuu --noconfirm"
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Syuu --noconfirm && pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc"
-          C:\msys64\ucrt64\bin\gcc.exe --version
-
-      - name: The configuration
-        env:
-          TOML: ${{ matrix.toml }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          python .github/scripts/future_config.py @($env:TOML -split ' ')
-
-      - name: The tools, every deprecation an error
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          python -W error::DeprecationWarning tools/configure.py
-          python -W error::DeprecationWarning tools/rmp.py help | Out-Null
-
-      - name: Debug, with [dev] compiler
+      - name: rmp ci future_windows
         env:
           COMPILER: ${{ matrix.compiler }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          if ($env:COMPILER -eq "mingw") {
-            $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          } else {
-            Get-Content "$env:RUNNER_TEMP\vsenv.txt" | ForEach-Object {
-              if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
-            }
-          }
-          python tools/rmp.py build
-
-      - name: Release, with cl
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          Get-Content "$env:RUNNER_TEMP\vsenv.txt" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
-          }
-          $env:CC = "cl"; $env:CXX = "cl"
-          python tools/rmp.py build release
-
-      - name: A game made by rmp new, built
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          Get-Content "$env:RUNNER_TEMP\vsenv.txt" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
-          }
-          $game = Join-Path $env:RUNNER_TEMP "future_game"
-          # rmp.ps1 is a script, not a native command: its status is read by hand.
-          & ./rmp.ps1 new $game
-          if ($LASTEXITCODE -ne 0) { throw "rmp new exited $LASTEXITCODE" }
-          Set-Location $game
-          & ./rmp.ps1 build
-          if ($LASTEXITCODE -ne 0) { throw "the game's rmp build exited $LASTEXITCODE" }
+          TOML: ${{ matrix.toml }}
+        run: ./rmp.ps1 ci future_windows "$env:COMPILER"
 
   # The newest macOS runner and the newest Xcode on it, with Apple's clang and
   # with Homebrew's newest LLVM.
@@ -496,62 +313,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: The newest Xcode, CMake and Ninja, and LLVM when asked
+      - name: rmp ci future macos
         env:
           LLVM: ${{ matrix.llvm }}
-        run: |
-          set -euo pipefail
-          newest=$(printf '%s\n' /Applications/Xcode*.app | sort -V | tail -1)
-          sudo xcode-select -s "$newest/Contents/Developer"
-          xcodebuild -version
-          brew update
-          brew install cmake ninja || brew upgrade cmake ninja
-          if [ "$LLVM" = "brew" ]; then
-            brew install llvm lld || brew upgrade llvm lld
-            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-            echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-          fi
-
-      - name: What it is
-        run: |
-          set -euo pipefail
-          sw_vers
-          clang --version | sed -n 1p
-          cmake --version | sed -n 1p
-          python3 --version
-
-      - name: The configuration
-        env:
           TOML: ${{ matrix.toml }}
-        run: |
-          set -euo pipefail
-          read -r -a keys <<< "$TOML"
-          python3 .github/scripts/future_config.py "${keys[@]}"
-
-      - name: The tools, every deprecation an error
-        run: |
-          set -euo pipefail
-          python3 -W error::DeprecationWarning tools/configure.py
-          python3 -W error::DeprecationWarning tools/rmp.py help > /dev/null
-
-      - name: Debug, with [dev] compiler, and the demo game's tests
-        env:
-          GAME: ${{ needs.config.outputs.project_name }}
-        run: |
-          set -euo pipefail
-          cmake --preset debug -DBUILD_TESTS=ON
-          cmake --build --preset debug --target "$GAME" game_test
-          ./build/debug/game_test
-
-      - name: Release
-        run: python3 tools/rmp.py build release
-
-      - name: A game made by rmp new, built
-        run: |
-          set -euo pipefail
-          python3 tools/rmp.py new "$RUNNER_TEMP/future_game"
-          cd "$RUNNER_TEMP/future_game"
-          ./rmp build
+        run: ./rmp ci future macos "$LLVM"
 
   # The newest Emscripten there is (emsdk's "latest"), with both [web]
   # backends, and a heap that grows.
@@ -571,38 +337,13 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      PIP_DISABLE_PIP_VERSION_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: The newest emsdk, CMake and Ninja
-        run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          "$RUNNER_TEMP/emsdk/emsdk" install latest
-          "$RUNNER_TEMP/emsdk/emsdk" activate latest
-          python3 -m venv "$RUNNER_TEMP/newest-cmake"
-          "$RUNNER_TEMP/newest-cmake/bin/pip" install --quiet cmake ninja
-          echo "$RUNNER_TEMP/newest-cmake/bin" >> "$GITHUB_PATH"
-
-      - name: The configuration
+      - name: rmp ci future web
         env:
           TOML: ${{ matrix.toml }}
-        run: |
-          set -euo pipefail
-          read -r -a keys <<< "$TOML"
-          python3 .github/scripts/future_config.py "${keys[@]}"
-
-      - name: The web build, every deprecation an error
-        run: |
-          set -euo pipefail
-          # shellcheck disable=SC1091
-          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          emcc --version | sed -n 1p
-          python3 -W error::DeprecationWarning tools/configure.py
-          python3 -W error::DeprecationWarning tools/rmp.py web
-          ls -l build/web
+        run: ./rmp ci future web
 
   # Advisory only, never fails. Answers "what is out there?" so a human can
   # decide whether to bump a pin, without the canary deciding for them.
@@ -614,9 +355,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: What is newer than our pins
         continue-on-error: true
-        # tee, not >>: sending it only to the summary leaves the job log empty,
-        # which is exactly where you look when the summary is not rendering.
-        run: python3 .github/scripts/upstream_report.py | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ./rmp ci canary upstream
 
   # `failure()` would miss a cancellation, and BSD reaches its 60-minute timeout
   # often enough that ignoring that would hide real breakage.

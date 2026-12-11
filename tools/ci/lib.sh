@@ -14,6 +14,7 @@
 #                      build/ci/summary.md everywhere (GitLab keeps it as an artifact).
 #   ci_output K V      a value a later job reads: $GITHUB_OUTPUT, or the
 #                      dotenv file GitLab reads (build/ci/outputs.env).
+#   ci_outputs_of ARGS each key=value line of `configure.py ARGS`, an output.
 #   ci_is_tag          true on a tag's run, on whichever service.
 #   ci_boot_check OUT  the markers every boot of the game is held to.
 
@@ -116,6 +117,16 @@ ci_output() {
     printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
   fi
   echo "  $1=$2"
+}
+
+# Every line of a configure.py answer, as outputs: key=value, the value
+# whatever follows the first "=".
+ci_outputs_of() {
+  local line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    ci_output "${line%%=*}" "${line#*=}"
+  done < <(python3 tools/configure.py "$@")
 }
 
 # Whether this run is a tag's: GitHub's ref type, GitLab's tag, or

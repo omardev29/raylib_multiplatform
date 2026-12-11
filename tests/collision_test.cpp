@@ -29,6 +29,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -976,6 +977,59 @@ TEST_CASE_FIXTURE(
     CHECK_FALSE(other.raycast({ -32.5f, -55.5f }, { -3.505f, -41.835f }));
 }
 
+TEST_CASE_FIXTURE(Fixture,
+                  "a disc wider than a float can square is hit where the ray "
+                  "meets it, at a finite point") {
+    // Nightly finding #73. In float, a radius of 2e19 squares to infinity, so
+    // the quadratic's terms were inf - inf: this disc was missed, and one the
+    // ray starts inside came back as a hit at t = NaN, which `hit < 0 || hit >
+    // 1` let through -- a hit at (nan, nan). The circle is worked out in
+    // double now. (The ray itself must square: cast() refuses one that does
+    // not, before any shape is asked.)
+    World world;
+    auto &disc = world.spawn({ .position = { 2.5e19F, 0 }, .shape = rmp::circle(2e19F) });
+    const rmp::RayHit in = world.raycast({ 0, 0 }, { 1e19F, 0 });
+    REQUIRE(static_cast<bool>(in));
+    CHECK(in.object == disc.handle());
+    CHECK(in.point.x == doctest::Approx(5e18));
+    CHECK(in.point.y == doctest::Approx(0));
+    CHECK(in.distance == doctest::Approx(5e18));
+    CHECK(in.normal.x == doctest::Approx(-1));
+    CHECK(std::isfinite(in.point.x));
+    CHECK(std::isfinite(in.distance));
+    // The finding's own counterexample: a ray that starts and ends inside a
+    // disc 1e21 wide, which leaves nothing to hit.
+    World other;
+    other.spawn({ .position = { 0x1.8f33f2p+62F, 0x1.37faaap+62F },
+                  .shape = rmp::circle(0x1.a5e66p+68F) });
+    CHECK_FALSE(other.raycast({ -0x1.61e666p+8F, 0x1.fd3334p+7F },
+                              { 0x1.8f33f2p+63F, 0x1.37faaap+63F }));
+}
+
+TEST_CASE_FIXTURE(Fixture,
+                  "a ray two billion units long misses a disc 434 units off it, "
+                  "through the grid and past it") {
+    // Nightly finding #64. In float, b * b and 4 * a * c agreed to every digit
+    // a float keeps, and their difference -- the whole answer -- was noise that
+    // came out positive: testing every object found this disc, the grid, which
+    // never visits its cell, did not. From the line's nearest point, in double,
+    // the gap is 434 units, as it should be.
+    World world;
+    world.spawn({ .position = { -450, 34 }, .shape = rmp::circle(1) });
+    const rmp::RayQuery query{ .from = { -0x1.0642acp+31F, -400 }, .to = { 0, -400 } };
+    std::array<rmp::RayHit, 1> every{};
+    CHECK(rmp::objects::detail::raycast_for_tests(world, query, false, every) == 0);
+    std::array<rmp::RayHit, 1> grid{};
+    CHECK(rmp::objects::detail::raycast_for_tests(world, query, true, grid) == 0);
+    // And the same ray through a disc that IS on it is a hit, both ways.
+    World on;
+    auto &disc = on.spawn({ .position = { -450, -400 }, .shape = rmp::circle(1) });
+    CHECK(rmp::objects::detail::raycast_for_tests(on, query, false, every) == 1);
+    CHECK(every[0].object == disc.handle());
+    CHECK(rmp::objects::detail::raycast_for_tests(on, query, true, grid) == 1);
+    CHECK(grid[0].object == disc.handle());
+}
+
 TEST_CASE_FIXTURE(Fixture, "every face of a box hits with its own normal") {
     World world;
     world.spawn({ .position = { 0, 0 }, .shape = rmp::rect({ 20, 40 }) });
@@ -1288,6 +1342,222 @@ TEST_CASE_FIXTURE(Fixture, "an object that starts inside a wall gets out of it")
     CHECK(escaping.position.x > 40);
     for (int i = 0; i < 4; ++i) frame(world, 1.0f / 60);
     CHECK(escaping.position.x == doctest::Approx(250));
+}
+
+TEST_CASE_FIXTURE(Fixture,
+                  "a ray that grazes a disc touches it, and one from its edge "
+                  "inwards hits it there") {
+    // The two edges of a circle's ray test: the line exactly one radius from
+    // the centre is a hit with the normal straight out, and a ray that starts
+    // on the circle and goes in hits it at distance 0 -- where it enters, not
+    // where it leaves. Every number is exact in a float and a double alike.
+    // Weekly mutation run, #63.
+    World world;
+    auto &disc = world.spawn({ .position = { 0, 0 }, .shape = rmp::circle(10) });
+    const rmp::RayHit graze = world.raycast({ -100, 10 }, { 100, 10 });
+    REQUIRE(static_cast<bool>(graze));
+    CHECK(graze.object == disc.handle());
+    CHECK(graze.point.x == doctest::Approx(0));
+    CHECK(graze.point.y == doctest::Approx(10));
+    CHECK(graze.normal.y == doctest::Approx(1));
+    const rmp::RayHit edge = world.raycast({ -10, 0 }, { 10, 0 });
+    REQUIRE(static_cast<bool>(edge));
+    CHECK(edge.object == disc.handle());
+    CHECK(edge.point.x == doctest::Approx(-10));
+    CHECK(edge.distance == doctest::Approx(0));
+    CHECK(edge.normal.x == doctest::Approx(-1));
+}
+
+// One step of 1/16 s is exact in a float, so every distance below is too.
+constexpr float STEP = 0.0625F;
+
+TEST_CASE_FIXTURE(Fixture,
+                  "a sweep grows the wall by the mover's own size, for every "
+                  "pair of shapes, and stops it where they meet") {
+    // A mover 10 across passes 23 units off the axis of a wall 40 across: it
+    // reaches the wall by its own half and no other way, so a grown shape
+    // that forgot the mover's size on the far axis lets it through. Where it
+    // is put back is the grown shape's near side, so the size on the axis of
+    // travel is held as well. Weekly mutation run, #63.
+    struct Way {
+        bool round_mover;
+        bool round_wall;
+        float contact; // where the mover's centre meets the grown wall
+    };
+    const float circles = -std::sqrt(96.0F); // 25^2 - 23^2 = 96
+    for (const Way &way : { Way{ false, false, -15 }, Way{ true, false, -15 },
+                            Way{ true, true, circles }, Way{ false, true, -25 } }) {
+        for (const bool vertical : { false, true }) {
+            for (const bool mover_first : { true, false }) {
+                CAPTURE(way.round_mover);
+                CAPTURE(way.round_wall);
+                CAPTURE(vertical);
+                CAPTURE(mover_first);
+                World world;
+                const auto along = [vertical](float a, float across) {
+                    return vertical ? Vector2{ across, a } : Vector2{ a, across };
+                };
+                const rmp::Shape wall_shape = way.round_wall
+                    ? rmp::circle(20)
+                    : rmp::rect(vertical ? Vector2{ 40, 20 } : Vector2{ 20, 40 });
+                const rmp::Shape mover_shape =
+                    way.round_mover ? rmp::circle(5) : rmp::rect({ 10, 10 });
+                const rmp::ObjectOptions moving{ .position = along(-100, 23),
+                                                 .shape = mover_shape,
+                                                 .velocity = along(3200, 0) };
+                const rmp::ObjectOptions standing{ .position = { 0, 0 },
+                                                   .shape = wall_shape };
+                auto &first = world.spawn<Probe>(mover_first ? moving : standing);
+                auto &second = world.spawn<Probe>(mover_first ? standing : moving);
+                Probe &mover = mover_first ? first : second;
+                Probe &wall = mover_first ? second : first;
+                wall.solid = true;
+                wall.immovable = true;
+                mover.solid = true;
+
+                frame(world, STEP); // 200 units, from -100 to 100: clean over it
+                CHECK(mover.hits == 1);
+                CHECK(wall.hits == 1);
+                const float at = vertical ? mover.position.y : mover.position.x;
+                const float across = vertical ? mover.position.x : mover.position.y;
+                // Put back where it met the wall, and pushed out of it by
+                // nothing to speak of -- not by ten thousand.
+                CHECK(at == doctest::Approx(way.contact).epsilon(1e-4));
+                CHECK(across == doctest::Approx(23).epsilon(1e-4));
+                // And what it had into the wall is taken away: the push went
+                // the right way, out of it.
+                const float speed = vertical ? mover.velocity.y : mover.velocity.x;
+                CHECK(speed < 3200);
+                if (!(way.round_mover && way.round_wall))
+                    CHECK(speed == doctest::Approx(0));
+            }
+        }
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture,
+                  "a mover that starts against a wall, or inside one anywhere "
+                  "in the world, and leaves in one step, leaves") {
+    // Touching is inside, for the sweep: a ray from the very edge of the grown
+    // wall hits it at t = 0, and a rewind to t = 0 kept a mover that was only
+    // leaving where it was, frame after frame. (Against a box the broad phase
+    // already drops a pair whose boxes only touch; a disc left diagonally is
+    // the case that reaches the sweep, its box well inside the wall's.) And
+    // inside is asked of the wall where it is, not where the origin is.
+    // Weekly mutation run, #63.
+    struct Way {
+        rmp::Shape wall;
+        rmp::Shape mover;
+        Vector2 wall_at;
+        Vector2 from;
+        Vector2 velocity;
+    };
+    const auto ways = std::to_array<Way>({
+        // Against the side of a box, then its top, then against a disc, away
+        // along the 3-4-5 line from its centre: 15^2 + 20^2 = 25^2, exactly.
+        { rmp::rect({ 20, 40 }),
+          rmp::rect({ 10, 10 }),
+          { 0, 0 },
+          { 15, 0 },
+          { 3200, 0 } },
+        { rmp::rect({ 20, 40 }),
+          rmp::rect({ 10, 10 }),
+          { 0, 0 },
+          { 0, 25 },
+          { 0, 3200 } },
+        { rmp::circle(20), rmp::circle(5), { 0, 0 }, { 15, 20 }, { 1920, 2560 } },
+        // Inside, far from the origin, both ways.
+        { rmp::rect({ 40, 400 }),
+          rmp::rect({ 8, 8 }),
+          { 500, 300 },
+          { 500, 300 },
+          { 3200, 0 } },
+        { rmp::rect({ 400, 40 }),
+          rmp::rect({ 8, 8 }),
+          { 500, 300 },
+          { 500, 300 },
+          { 0, 3200 } },
+        { rmp::circle(30), rmp::circle(4), { 500, 300 }, { 500, 300 }, { 3200, 0 } },
+        { rmp::circle(30), rmp::circle(4), { 500, 300 }, { 500, 300 }, { 0, 3200 } },
+    });
+    for (const Way &way : ways) {
+        CAPTURE(way.from.x);
+        CAPTURE(way.from.y);
+        CAPTURE(way.velocity.y);
+        World world;
+        auto &wall = world.spawn({ .position = way.wall_at, .shape = way.wall });
+        wall.solid = true;
+        wall.immovable = true;
+        auto &mover = world.spawn(
+            { .position = way.from, .shape = way.mover, .velocity = way.velocity });
+        mover.solid = true;
+        frame(world, STEP); // 200 units away
+        CHECK(mover.position.x == doctest::Approx(way.from.x + way.velocity.x * STEP));
+        CHECK(mover.position.y == doctest::Approx(way.from.y + way.velocity.y * STEP));
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "shapes that only meet at an edge are not touching") {
+    // Edge to edge is a gap of zero, and a gap of zero is not an overlap:
+    // two tiles side by side, a ball resting exactly on the floor. The second
+    // one arrives fast, so the broad phase hands the pair over and only the
+    // narrow test decides. Weekly mutation run, #63.
+    struct Way {
+        rmp::Shape still;
+        rmp::Shape arriving;
+        Vector2 from, velocity;
+    };
+    const auto ways = std::to_array<Way>({
+        { rmp::rect({ 20, 20 }), rmp::rect({ 20, 20 }), { 5, 0 }, { 240, 0 } },
+        { rmp::rect({ 20, 20 }), rmp::rect({ 20, 20 }), { 0, 5 }, { 0, 240 } },
+        { rmp::circle(10), rmp::circle(10), { 5, 0 }, { 240, 0 } },
+        { rmp::circle(10), rmp::rect({ 20, 20 }), { 5, 0 }, { 240, 0 } },
+    });
+    for (const Way &way : ways) {
+        CAPTURE(way.velocity.y);
+        CAPTURE(way.arriving.kind == rmp::ShapeKind::CIRCLE);
+        CAPTURE(way.still.kind == rmp::ShapeKind::CIRCLE);
+        World world;
+        world.spawn({ .position = { 0, 0 }, .shape = way.still });
+        auto &arriving = world.spawn(
+            { .position = way.from, .shape = way.arriving, .velocity = way.velocity });
+        rmp::objects::detail::update(world, STEP); // 15 units, to exactly 20
+        CHECK(arriving.position.x + arriving.position.y == doctest::Approx(20));
+        CHECK(pairs_of(world, true).empty());
+        CHECK(pairs_of(world, false).empty());
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "a scaled shape collides at its scaled size, on each axis") {
+    // circle(10) at scale 2 reaches 20, rect({20, 20}) at scale (2, 1) is 40
+    // wide and 20 high: each touches a neighbour 25 away along the axis it
+    // grew on, and not one 25 away along the other. Weekly mutation run, #63.
+    struct Way {
+        rmp::Shape shape;
+        Vector2 scale;
+        Vector2 touches, misses;
+    };
+    const auto ways = std::to_array<Way>({
+        { rmp::circle(10), { 2, 2 }, { 25, 0 }, { 0, 35 } },
+        { rmp::rect({ 20, 20 }), { 2, 1 }, { 25, 0 }, { 0, 25 } },
+        { rmp::rect({ 20, 20 }), { 1, 2 }, { 0, 25 }, { 25, 0 } },
+    });
+    for (const Way &way : ways) {
+        CAPTURE(way.scale.x);
+        CAPTURE(way.scale.y);
+        World world;
+        auto &grown =
+            world.spawn({ .position = { 0, 0 }, .shape = way.shape, .scale = way.scale });
+        auto &near = world.spawn({ .position = way.touches, .shape = way.shape });
+        world.spawn({ .position = way.misses, .shape = way.shape });
+        rmp::objects::detail::update(world, STEP); // nothing moves
+        const PairList pairs = pairs_of(world, true);
+        REQUIRE(pairs.size() == 1);
+        // pairs_of() gives each pair lowest address first.
+        CHECK(((pairs[0].first == &grown && pairs[0].second == &near) ||
+               (pairs[0].first == &near && pairs[0].second == &grown)));
+        CHECK(pairs_of(world, false) == pairs);
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "a wrap is a teleport, and a teleport is not a sweep") {

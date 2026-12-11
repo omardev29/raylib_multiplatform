@@ -5385,7 +5385,7 @@ class DebugApkShowsTestAdsTest(unittest.TestCase):
                 self.assertRegex(default, rf"{name}.*project\.properties\['admob\.{key}'\]")
 
     def test_test_lab_gets_the_debug_apk_and_says_why(self):
-        firebase = (REPO / ".github" / "workflows" / "_firebase.yml").read_text()
+        firebase = job_code(REPO / ".github" / "workflows" / "_firebase.yml", "robo")
         for needle in ("name: android-debug-apk", "refusing to run Test Lab on a non-debug APK",
                        "the debug build type in raymob/app/build.gradle"):
             with self.subTest(needle=needle):
@@ -13565,6 +13565,199 @@ class AppleJobTest(unittest.TestCase):
         self.assertIn('FAIL in "Configure": a command failed with status 7', out)
 
 
+# A python3 that answers `tools/configure.py --print-name` and writes down
+# the rest of configure.py and finding.py, and runs anything else -- a
+# heredoc, `-c` -- with the real one.
+PASSTHROUGH_PYTHON = (
+    'case "$1" in\n'
+    '  tools/configure.py) [ "$2" = --print-name ] && echo demo; exit 0 ;;\n'
+    '  tools/finding.py) exit 0 ;;\n'
+    'esac\n'
+    'exec ' + sys.executable + ' "$@"')
+
+
+class NightlyJobTest(unittest.TestCase):
+    """tools/ci/nightly.sh, deep.yml's jobs: what tonight runs, and a run
+    that finds something written down for the report, and red."""
+
+    def job(self, *argv: str, env: dict | None = None, stubs: dict | None = None):
+        box = CiSandbox({"python3": PASSTHROUGH_PYTHON,
+                         "tools/fuzz.sh": 'case "$1" in targets) printf "save\\nyarn\\n" ;; '
+                                          'run) echo "#1 NEW cov: 1"; echo "crash!"; exit 1 ;; esac',
+                         "tools/mutation.sh": 'case "$1" in modules) printf "cxx app\\npy rmp\\n" ;; esac',
+                         **(stubs or {})})
+        try:
+            code, out = box.run("tools/ci/nightly.sh", *argv, env=env)
+            outputs = box.root / "build" / "ci" / "outputs.env"
+            return code, out, box.calls(), outputs.read_text() if outputs.exists() else ""
+        finally:
+            box.close()
+
+    def test_the_plan_reads_the_cron_and_what_was_asked(self):
+        code, out, _, outputs = self.job("plan", env={"SCHEDULE": "30 4 * * 0"})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(outputs.splitlines(), ["mode=weekly", "seconds=600",
+                                                'targets=["save","yarn"]', 'modules=["app","rmp"]'])
+        code, out, _, outputs = self.job("plan", env={"SCHEDULE": "0 3 * * *", "ONLY": "yarn",
+                                                      "SECONDS_IN": "30"})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(outputs.splitlines(), ["mode=nightly", "seconds=30",
+                                                'targets=["yarn"]', "modules=[]"])
+
+    def test_the_plan_refuses_what_it_cannot_run(self):
+        for env, says in (({"MODE": "hourly"}, "mode 'hourly': nightly or weekly"),
+                          ({"SECONDS_IN": "ten"}, "seconds 'ten': a whole number"),
+                          ({"ONLY": "nope"}, "'nope' is no fuzz target and no mutation module")):
+            with self.subTest(env=env):
+                code, out, _, outputs = self.job("plan", env=env)
+                self.assertEqual(code, 1, out)
+                self.assertIn(says, out)
+                self.assertEqual(outputs, "")
+
+    def test_a_fuzz_run_that_found_something_is_recorded_and_red(self):
+        code, out, calls, _ = self.job("fuzz", "save", "5")
+        self.assertEqual(code, 1, out)
+        self.assertIn("crash!", out)
+        self.assertNotIn("#1 NEW", out)
+        self.assertIn('FAIL in "Record what it found": fuzz_save found something (status 1)', out)
+        record = [c for c in calls if c.startswith("python3 tools/finding.py record fuzz save")]
+        self.assertEqual(len(record), 1, calls)
+        self.assertIn("bash tools/fuzz.sh replay save", record[0])
+        # Merged before it is recorded, whatever the run found.
+        self.assertIn("tools/fuzz.sh run save 5", calls)
+
+    def test_a_run_that_found_nothing_records_nothing(self):
+        code, out, calls, _ = self.job("fuzz", "save", "5", stubs={
+            "tools/fuzz.sh": 'case "$1" in run) echo "Done 10 runs" ;; esac'})
+        self.assertEqual(code, 0, out)
+        self.assertFalse([c for c in calls if "finding.py" in c], calls)
+
+
+class FirebaseJobTest(unittest.TestCase):
+    """tools/ci/firebase.sh: a project nobody signed up to Test Lab for is
+    warned about and skipped, never red; and only the debug APK goes there."""
+
+    def job(self, *argv: str, env: dict | None = None, apk: str | None = None):
+        box = CiSandbox({"python3": PASSTHROUGH_PYTHON, "gcloud": "", "gsutil": "exit 1"})
+        try:
+            if apk:
+                (box.root / "apk").mkdir()
+                (box.root / "apk" / apk).write_bytes(b"apk")
+            code, out = box.run("tools/ci/firebase.sh", *argv, env=env)
+            outputs = box.root / "build" / "ci" / "outputs.env"
+            return code, out, box.calls(), outputs.read_text() if outputs.exists() else ""
+        finally:
+            box.close()
+
+    def test_without_its_configuration_it_warns_and_skips(self):
+        code, out, _, outputs = self.job("check", env={"GITHUB_ACTIONS": "true"})
+        self.assertEqual(code, 0, out)
+        self.assertIn("::warning title=Firebase Test Lab::not configured; missing: "
+                      "[deploy.firebase] project_id secrets.GCP_SA_KEY", out)
+        self.assertEqual(outputs, "ok=false\n")
+        code, out, _, outputs = self.job("check", env={"PROJECT": "p", "SA": "{}"})
+        self.assertEqual((code, outputs), (0, "ok=true\n"), out)
+
+    def test_only_the_debug_apk_goes_to_test_lab(self):
+        env = {"PROJECT": "p", "SA_JSON": "{}", "RESULTS_DIR": "ci-1-1"}
+        code, out, calls, _ = self.job("run", "apk", env=env, apk="app-release.apk")
+        self.assertEqual(code, 1, out)
+        self.assertIn("refusing to run Test Lab on a non-debug APK (apk/app-release.apk)", out)
+        self.assertFalse([c for c in calls if c.startswith("gcloud")], calls)
+        code, out, calls, _ = self.job("run", "apk", env=env, apk="app-debug.apk")
+        self.assertEqual(code, 0, out)
+        self.assertTrue([c for c in calls if c.startswith("gcloud firebase test android run "
+                                                          "--type robo --app apk/app-debug.apk")],
+                        calls)
+        # The key goes through a file, never an argument.
+        self.assertFalse([c for c in calls if "{}" in c], calls)
+
+    def test_results_that_cannot_be_fetched_are_a_warning(self):
+        code, out, _, _ = self.job("fetch", "bucket", "ci-1-1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARNING: Firebase Test Lab: could not fetch the results from "
+                      "gs://bucket/ci-1-1", out)
+
+
+class CanaryJobTest(unittest.TestCase):
+    """tools/ci/canary.sh config: what the canary builds, narrowed when asked,
+    and what it floats, written down for triage."""
+
+    def test_the_families_are_narrowed_to_what_is_enabled(self):
+        python = ('case "$1 $2" in\n'
+                  '  "tools/configure.py --print-families") echo \'["apple","linux","windows"]\' ;;\n'
+                  '  "tools/configure.py --print-pins") echo "xcodegen=2.46.0" ;;\n'
+                  '  tools/configure.py*) echo x ;;\n'
+                  '  *) exec ' + sys.executable + ' "$@" ;;\n'
+                  'esac')
+        for families, want in (("windows, nope,apple", '["apple","windows"]'),
+                               ("", '["apple","linux","windows"]')):
+            box = CiSandbox({"python3": python})
+            try:
+                code, out = box.run("tools/ci/canary.sh", "config",
+                                    env={"FAMILIES": families, "XCODE": "26.9"})
+                outputs = (box.root / "build" / "ci" / "outputs.env").read_text().splitlines()
+            finally:
+                box.close()
+            with self.subTest(families=families):
+                self.assertEqual(code, 0, out)
+                self.assertIn(f"families={want}", outputs)
+                self.assertIn("build_image=ghcr.io/omardev29/rmp-image-build:latest", outputs)
+                self.assertIn("xcodegen=2.46.0", outputs)
+                self.assertIn('floating={"xcode":"26.9","macos_runner":"macos-latest",'
+                              '"windows_runner":"windows-latest","mesa":"latest"}', outputs)
+
+
+class WebBackendJobTest(unittest.TestCase):
+    """tools/ci/web.sh backend: an unknown backend is refused before anything
+    is touched, and rmp.toml comes back as it was however the job ends."""
+
+    TOML = '[project]\nname = "demo"\n\n[web]\nbackend = "glfw"\nmemory = 64\n'
+
+    def job(self, backend: str):
+        box = CiSandbox({"python3": PASSTHROUGH_PYTHON, "cmake": "exit 3"})
+        try:
+            (box.root / "rmp.toml").write_text(self.TOML)
+            code, out = box.run("tools/ci/web.sh", "backend", backend)
+            return code, out, (box.root / "rmp.toml").read_text(), box.calls()
+        finally:
+            box.close()
+
+    def test_an_unknown_backend_touches_nothing(self):
+        code, out, toml, calls = self.job("sdl")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no [web] backend 'sdl': glfw or emscripten", out)
+        self.assertEqual(toml, self.TOML)
+        self.assertFalse([c for c in calls if c.startswith("cmake")], calls)
+
+    def test_a_folder_a_build_left_is_served_and_booted(self):
+        """web-backends.yml boots the folder each backend's build left. The
+        server's log is written under build/ci, which a fresh checkout has
+        not got: the redirect failed, the server never started, and both
+        boots were refused a connection."""
+        box = CiSandbox({"python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+                         "npm": "", "npx": "", "node": ""})
+        try:
+            (box.root / "web").mkdir()
+            (box.root / "web" / "demo.html").write_text("<html></html>")
+            code, out = box.run("tools/ci/web.sh", "boot", "web")
+            calls = box.calls()
+        finally:
+            box.close()
+        self.assertEqual(code, 0, out)
+        self.assertIn("python3 -m http.server 8000 --directory web", calls)
+        self.assertIn("node .github/scripts/web_boot_test.js http://localhost:8000/demo.html", calls)
+
+    def test_the_toml_comes_back_after_a_failed_build(self):
+        code, out, toml, calls = self.job("emscripten")
+        self.assertEqual(code, 3, out)
+        self.assertIn('FAIL in "Configure"', out)
+        self.assertIn("cmake --preset web", calls)
+        # It was the backend asked for while it built, and is the game's again.
+        self.assertIn("python3 tools/configure.py --check", calls)
+        self.assertEqual(toml, self.TOML)
+
+
 class WindowsJobScriptTest(unittest.TestCase):
     """tools/ci/windows_native.ps1 and lib.ps1, read: what holds on any
     machine, pwsh or not."""
@@ -13575,7 +13768,7 @@ class WindowsJobScriptTest(unittest.TestCase):
         windows / x64-clang ended in "call depth overflow" before it built
         anything. Every `& NAME` of the script starts a program, never one
         of its functions."""
-        for name in ("windows_native.ps1", "lib.ps1"):
+        for name in ("windows_native.ps1", "lib.ps1", "future_windows.ps1"):
             code = (REPO / "tools" / "ci" / name).read_text()
             defined = set(re.findall(r"(?m)^function ([A-Za-z0-9_]+)", code))
             started = set(re.findall(r"&\s*([A-Za-z0-9_]+)\b(?![.:\\/])", code))

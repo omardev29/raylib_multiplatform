@@ -1964,6 +1964,8 @@ class DeployHereTest(unittest.TestCase):
     def test_the_command_line(self):
         for argv, words in ((["1.0.0", "--local", "--ssh"], "not both"),
                             (["1.0.0", "--remote"], "not --remote"),
+                            # The nightly search's `rmp deploy --`: an option, not a version.
+                            (["--"], "rmp deploy knows --local and --ssh, not --"),
                             (["--local"], "rmp deploy VERSION [--local|--ssh]")):
             with self.subTest(argv=argv):
                 code, out, err = self.deploy(*argv)
@@ -2746,6 +2748,36 @@ class FrameworkNameAgreesTest(unittest.TestCase):
         self.assertEqual(named, [])
 
 
+class CanaryTriageTest(unittest.TestCase):
+    """.github/scripts/canary_triage.py names where a red job stopped: with
+    every job one step, `rmp ci <job>`, the step says nothing, and the key
+    that dedupes a breakage across weeks would name the job instead of the
+    stage -- "apple/xcode-99.9/rmp-ci-apple-ios" for a missing Xcode."""
+
+    LOG = ("##[group]Run ./rmp ci apple ios\n./rmp ci apple ios\n##[endgroup]\n"
+           "##[group]Select Xcode\nAvailable:\n  /Applications/Xcode_26.6.app\n"
+           "FAIL: Xcode 99.9 is not installed on this machine.\n##[endgroup]\n"
+           'FAIL in "Select Xcode": Xcode 99.9 is not installed on this machine.\n'
+           "##[error]Xcode 99.9 is not installed on this machine.\n"
+           "##[error]Process completed with exit code 1.\n")
+
+    def setUp(self):
+        self.tool = load_script(REPO / ".github" / "scripts" / "canary_triage.py")
+
+    def test_the_stage_the_script_names_is_where_it_failed(self):
+        step = {"name": "rmp ci apple ios", "conclusion": "failure"}
+        self.assertEqual(self.tool.failing_stage(self.LOG, step), "Select Xcode")
+        self.assertEqual(self.tool.slug(self.tool.failing_stage(self.LOG, step)), "select-xcode")
+        # A step that is not one of ours: the step, as before.
+        self.assertEqual(self.tool.failing_stage("##[error]boom\n", step), "rmp ci apple ios")
+        self.assertIsNone(self.tool.failing_stage("##[error]boom\n", None))
+
+    def test_the_lines_start_at_the_failing_stage(self):
+        lines = self.tool.error_slice(self.LOG)
+        self.assertEqual(lines[0], "##[group]Select Xcode")
+        self.assertIn("FAIL: Xcode 99.9 is not installed on this machine.", lines)
+
+
 class FutureCanaryTest(unittest.TestCase):
     """canary.yml's future jobs (Omar, 2026-12-08): the framework built each
     week with the newest toolchains -- the newest distributions' compilers,
@@ -2760,7 +2792,20 @@ class FutureCanaryTest(unittest.TestCase):
     def setUp(self):
         self.canary = load_workflow(self, "canary.yml")
         self.job = self.canary["jobs"]["future"]
-        self.script = "\n".join(s.get("run", "") for s in self.job["steps"])
+        self.script = self.code("future")
+
+    def code(self, job: str) -> str:
+        """A job's steps and the tools/ci/ scripts they run."""
+        runs = "\n".join(str(s.get("run", "")) for s in self.canary["jobs"][job]["steps"])
+        return runs + "\n" + ci_scripts_code(runs)
+
+    @staticmethod
+    def function(name: str) -> str:
+        """A function of tools/ci/future.sh."""
+        code = (REPO / "tools" / "ci" / "future.sh").read_text()
+        found = re.search(rf"(?ms)^{name}\(\) \{{\n(.*?)^\}}$", code)
+        assert found, f"tools/ci/future.sh has no {name}()"
+        return found.group(1)
 
     def entries(self, job: str) -> list[dict]:
         return self.canary["jobs"][job]["strategy"]["matrix"]["include"]
@@ -2778,14 +2823,20 @@ class FutureCanaryTest(unittest.TestCase):
                 self.assertEqual(self.canary["jobs"][job]["needs"], "config")
 
     def test_every_distribution_has_its_packages_and_both_protocols(self):
-        install = self.job["steps"][0]["run"]
+        # Before the second checkout: the first one is the tarball, and the
+        # container has no git until the setup gives it one.
+        steps = [str(s.get("uses", "")) or str(s.get("run", "")) for s in self.job["steps"]]
+        self.assertTrue(steps[0].startswith("actions/checkout@"), steps)
+        self.assertEqual(steps[1], 'bash tools/ci/future.sh setup "$DISTRO"')
+        self.assertTrue(steps[2].startswith("actions/checkout@"), steps)
+        install = self.function("setup")
         for entry in self.entries("future"):
             with self.subTest(distro=entry["distro"]):
                 pattern = entry["distro"].split("-")[0] + ("-*)" if "-" in entry["distro"] else ")")
                 self.assertIn(pattern, install)
         for package in ("wayland", "xkbcommon", "libx", "clang"):
             self.assertGreaterEqual(install.lower().count(package), 3, package)
-        self.assertEqual(self.job["env"]["RMP_REQUIRE_PROTOCOLS"], "1")
+        self.assertIn("export RMP_REQUIRE_PROTOCOLS=1", self.function("linux"))
         for entry in self.entries("future"):
             if entry["name"] == entry["distro"]:
                 with self.subTest(distro=entry["distro"]):
@@ -2802,7 +2853,7 @@ class FutureCanaryTest(unittest.TestCase):
         self.assertEqual(seen["dev.linker"], {"mold", "lld"})
         self.assertEqual(seen["dev.compiler"], {"gcc", "clang"})
         self.assertIn("tcc", seen["dev.c_compiler"])
-        install = self.job["steps"][0]["run"]
+        install = self.function("setup")
         self.assertIn("mold tcc", install)
 
     def test_windows_has_every_compiler_and_every_backend(self):
@@ -2818,8 +2869,9 @@ class FutureCanaryTest(unittest.TestCase):
         # msvc has no UBSan, and configure.py refuses it: the entry asks for ASan.
         msvc = next(s for s in settings if s["dev.compiler"] == '"msvc"')
         self.assertEqual(msvc["dev.sanitize"], '["address"]')
-        script = "\n".join(s.get("run", "") for s in job["steps"])
-        for words in ("pip install --quiet --upgrade cmake ninja", "choco upgrade llvm",
+        script = self.code("future-windows")
+        for words in ("pip install --quiet --disable-pip-version-check --upgrade cmake ninja",
+                      "choco upgrade llvm",
                       "vcvarsall.bat", "pacman -Syuu", "mingw-w64-ucrt-x86_64-gcc",
                       "-W error::DeprecationWarning tools/configure.py",
                       "python tools/rmp.py build", "python tools/rmp.py build release",
@@ -2830,22 +2882,24 @@ class FutureCanaryTest(unittest.TestCase):
     def test_macos_has_the_newest_xcode_and_two_clangs(self):
         job = self.canary["jobs"]["future-macos"]
         self.assertEqual(job["runs-on"], "macos-latest")
-        script = "\n".join(s.get("run", "") for s in job["steps"])
-        self.assertIn("sort -V | tail -1", script)
-        self.assertIn("xcode-select -s", script)
+        script = self.code("future-macos")
+        self.assertIn("sort -V | tail -n 1", script)
+        # The newest Xcode for this job alone, as tools/ci/apple.sh chooses one.
+        self.assertIn('DEVELOPER_DIR="$newest/Contents/Developer"', script)
+        self.assertNotIn("xcode-select -s", script)
         self.assertEqual({e["llvm"] for e in self.entries("future-macos")}, {"", "brew"})
         self.assertIn("./build/debug/game_test", script)
 
     def test_the_web_has_the_newest_emsdk_and_every_backend(self):
-        job = self.canary["jobs"]["future-web"]
-        script = "\n".join(s.get("run", "") for s in job["steps"])
+        script = self.code("future-web")
         self.assertIn("emsdk\" install latest", script)
         self.assertIn("tools/rmp.py web", script)
         self.assertEqual({json.loads(s["web.backend"]) for s in self.settings("future-web")},
                          cfg_module().WEB_BACKENDS)
 
     def test_what_it_holds_the_framework_to(self):
-        for words in ("pip install --quiet cmake", "python3 -W error::DeprecationWarning "
+        for words in ("install --quiet --disable-pip-version-check cmake",
+                      "python3 -W error::DeprecationWarning "
                       "tools/configure.py", "python3 -W error::DeprecationWarning tools/rmp.py",
                       "cmake --preset debug", "./build/debug/game_test",
                       "tools/rmp.py build release", "tools/rmp.py new",
@@ -3046,7 +3100,8 @@ def job_steps(jobs: dict, name: str, scripts: dict | None = None):
     """(gated, code) for each step of one job of ci.yml. A job gated on the
     framework gates every step in it. A step that runs a script built of
     stages (script_stages: tools/ci/lint.sh) is each of its stages too, gated
-    where the step is or where STAGES gives the stage to the framework alone.
+    where the step is or where STAGES gives the stage to the framework alone;
+    a script of another shape (tools/ci/nightly.sh) is one more code, whole.
     `scripts` stands a text in for a script, by its path."""
     job = jobs[name]
     whole = gated(job.get("if"))
@@ -3062,7 +3117,11 @@ def job_steps(jobs: dict, name: str, scripts: dict | None = None):
             if rel is None:
                 continue
             text = (scripts or {}).get(rel) or (REPO / rel).read_text()
-            for scope, _name, body in script_stages(text) or []:
+            stages = script_stages(text)
+            if stages is None:
+                # A script of another shape is the step's code, all of it.
+                out.append((is_gated, code_lines(text)))
+            for scope, _name, body in stages or []:
                 out.append((is_gated or scope == "framework", code_lines(body)))
     return out
 
@@ -3295,7 +3354,7 @@ class StagesAgreeWithLintTest(unittest.TestCase):
                                         "build/test-locales", "tools/sanitize_check.sh")])
         deep = copy.deepcopy(load_workflow(self, "deep.yml")["jobs"])
         deep["mutation"]["steps"] = [st for st in deep["mutation"]["steps"]
-                                     if "tools/mutation.sh" not in str(st.get("run", ""))]
+                                     if "rmp ci nightly mutation" not in str(st.get("run", ""))]
         self.assertEqual(self.gaps(load_workflow(self, "ci.yml")["jobs"], rmp.STAGES,
                                    {"deep.yml": deep}),
                          ["`rmp test mutation` runs tools/mutation.sh all and the CI job "

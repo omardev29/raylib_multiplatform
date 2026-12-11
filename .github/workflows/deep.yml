@@ -85,30 +85,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           SECONDS_IN: ${{ inputs.seconds }}
           ONLY: ${{ inputs.only }}
-        run: |
-          set -euo pipefail
-          if [ "$SCHEDULE" = '30 4 * * 0' ]; then MODE=weekly; fi
-          MODE=${MODE:-nightly}
-          case "$MODE" in nightly | weekly) ;; *) echo "FAIL: mode '$MODE'"; exit 1 ;; esac
-          SECONDS_RUN=${SECONDS_IN:-600}
-          case "$SECONDS_RUN" in '' | *[!0-9]*) echo "FAIL: seconds '$SECONDS_RUN'"; exit 1 ;; esac
-          targets=$(bash tools/fuzz.sh targets)
-          modules=$(bash tools/mutation.sh modules | cut -d' ' -f2)
-          if [ -n "${ONLY:-}" ]; then
-            targets=$(printf '%s\n' "$targets" | grep -x -- "$ONLY" || true)
-            modules=$(printf '%s\n' "$modules" | grep -x -- "$ONLY" || true)
-            if [ -z "$targets$modules" ]; then echo "FAIL: '$ONLY' is no target and no module"; exit 1; fi
-          fi
-          json() { python3 -c 'import json, sys; print(json.dumps(sys.stdin.read().split()))'; }
-          {
-            echo "mode=$MODE"
-            echo "seconds=$SECONDS_RUN"
-            echo "targets=$(printf '%s\n' "$targets" | json)"
-            echo "modules=$(printf '%s\n' "$modules" | json)"
-          } >> "$GITHUB_OUTPUT"
-          echo "mode $MODE, ${SECONDS_RUN}s a target"
-          echo "targets: $targets"
-          echo "modules: $modules"
+        run: ./rmp ci nightly plan
 
   fuzz:
     needs: plan
@@ -136,47 +113,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Build
-        env:
-          RMP_REQUIRE_LIBFUZZER: "1"
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py > /dev/null
-          bash tools/fuzz.sh build
-
-      # A random seed, printed: `-seed=N` with the same corpus is the same run.
-      - name: Fuzz
-        id: fuzz
-        run: |
-          set -euo pipefail
-          RMP_FUZZ_SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
-          export RMP_FUZZ_SEED
-          echo "seed $RMP_FUZZ_SEED"
-          status=0
-          bash tools/fuzz.sh run "$TARGET" "$SECONDS_RUN" > build/fuzz/run.log 2>&1 || status=$?
-          grep -v -E '^#[0-9]+ +(NEW|REDUCE|pulse)' build/fuzz/run.log | tail -40
-          exit "$status"
-
-      - name: Record what it found
-        if: failure() && steps.fuzz.conclusion == 'failure'
-        run: |
-          set -euo pipefail
-          # ls, not find | head: under pipefail a head that stops reading
-          # fails the step with find's 141, and a run that died before
-          # making the folder must still be recorded.
-          crash=$(ls "build/fuzz/crashes/$TARGET" 2>/dev/null || true)
-          crash=${crash%%$'\n'*}
-          python3 tools/finding.py record fuzz "$TARGET" build/fuzz/run.log \
-            --repro "bash tools/fuzz.sh build && bash tools/fuzz.sh replay $TARGET <the input from the run's fuzz-$TARGET artifact: ${crash##*/}>"
-
-      # What adds coverage, merged into the committed corpus (only inputs that
-      # add coverage join it): the next pull request's to commit, after a look
-      # at its size.
-      - name: Merge what it found
-        if: always()
-        run: |
-          set -euo pipefail
-          if [ -d "build/fuzz/new/$TARGET" ]; then bash tools/fuzz.sh merge "$TARGET"; fi
+      - name: rmp ci nightly fuzz
+        run: ./rmp ci nightly fuzz "$TARGET" "$SECONDS_RUN"
 
       - name: Keep the inputs
         if: always()
@@ -230,43 +168,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      # Its own step: a property_test that does not build is a red job, with
-      # the compiler's error in the log (ninja prints it on stdout), and not a
-      # finding -- ci.yml's deep job builds the same on every push.
-      - name: Build the properties
-        env:
-          RMP_REQUIRE_SANITIZERS: "1"
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py > /dev/null
-          cmake --preset debug -DBUILD_TESTS=ON > /dev/null
-          cmake --build --preset debug --target property_test
-
-      - name: RapidCheck, at a random seed
-        id: rapidcheck
-        run: |
-          set -euo pipefail
-          total=$(./build/debug/property_test --count | sed -nE 's/.*passing the current filters: ([0-9]+).*/\1/p')
-          case "$total" in ''|*[!0-9]*|0) echo "FAIL: property_test --count said [$total]"; exit 1 ;; esac
-          per=$(( (total + SHARDS - 1) / SHARDS ))
-          first=$(( (SHARD - 1) * per + 1 ))
-          last=$(( SHARD * per ))
-          seed=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
-          echo "shard $SHARD of $SHARDS: test cases $first to $last of $total"
-          echo "RC_PARAMS=\"seed=$seed max_success=5000\" ./build/debug/property_test --first=$first --last=$last"
-          mkdir -p build/findings
-          status=0
-          RC_PARAMS="seed=$seed max_success=5000" ./build/debug/property_test \
-            --first="$first" --last="$last" > build/findings/rapidcheck.log 2>&1 || status=$?
-          tail -60 build/findings/rapidcheck.log
-          exit "$status"
-
-      - name: Record what RapidCheck found
-        if: failure() && steps.rapidcheck.conclusion == 'failure'
-        run: |
-          repro=$(grep -o 'RC_PARAMS="reproduce=[^"]*"' build/findings/rapidcheck.log | sed -n 1p || true)
-          python3 tools/finding.py record property "rapidcheck-$SHARD" build/findings/rapidcheck.log \
-            --repro "cmake --build --preset debug --target property_test && ${repro:-RC_PARAMS=<the seed above>} ./build/debug/property_test"
+      # A property_test that does not build is a red job, with the compiler's
+      # error in the log (ninja prints it on stdout), and not a finding: the
+      # build is a stage of its own, and only a property that fails is
+      # recorded. ci.yml's deep job builds the same on every push.
+      - name: rmp ci nightly properties
+        run: ./rmp ci nightly properties "$SHARD" "$SHARDS"
 
       - name: Keep the finding
         if: failure()
@@ -292,26 +199,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Hypothesis, at its nightly profile
-        id: hypothesis
-        env:
-          RMP_REQUIRE_HYPOTHESIS: "1"
-          RMP_HYPOTHESIS_PROFILE: nightly
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py > /dev/null
-          mkdir -p build/findings
-          status=0
-          python3 -m unittest discover -s tests -p '*_property_test.py' -v \
-            > build/findings/hypothesis.log 2>&1 || status=$?
-          tail -60 build/findings/hypothesis.log
-          exit "$status"
-
-      - name: Record what Hypothesis found
-        if: failure() && steps.hypothesis.conclusion == 'failure'
-        run: |
-          python3 tools/finding.py record hypothesis hypothesis build/findings/hypothesis.log \
-            --repro "python3 -m unittest discover -s tests -p '*_property_test.py' -v, with the @reproduce_failure line the log prints"
+      - name: rmp ci nightly hypothesis
+        run: ./rmp ci nightly hypothesis
 
       - name: Keep the finding
         if: failure()
@@ -353,22 +242,8 @@ jobs:
       - name: git trusts the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Mutate
-        id: mutate
-        run: |
-          set -euo pipefail
-          python3 tools/configure.py > /dev/null
-          mkdir -p build/mutation
-          status=0
-          bash tools/mutation.sh run "$MODULE" > build/mutation/run.log 2>&1 || status=$?
-          tail -40 build/mutation/run.log
-          exit "$status"
-
-      - name: Record what it found
-        if: failure() && steps.mutate.conclusion == 'failure'
-        run: |
-          python3 tools/finding.py record mutation "$MODULE" build/mutation/run.log \
-            --repro "bash tools/mutation.sh run $MODULE"
+      - name: rmp ci nightly mutation
+        run: ./rmp ci nightly mutation "$MODULE"
 
       - name: Keep the reports
         if: always()
@@ -409,7 +284,4 @@ jobs:
           merge-multiple: true
 
       - name: One issue per signature
-        run: |
-          set -euo pipefail
-          mkdir -p build/findings
-          python3 tools/finding.py report build/findings
+        run: ./rmp ci nightly report build/findings
