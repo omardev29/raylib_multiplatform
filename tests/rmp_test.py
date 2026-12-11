@@ -62,8 +62,11 @@ class Recorder:
     def __call__(self, ctx, argv, cwd=None, env=None, check=True, capture=False):
         argv = [str(a) for a in argv]
         self.calls.append((argv, env))
-        for needle, (code, out) in self.answers.items():
+        for needle, answer in self.answers.items():
             if needle in " ".join(argv):
+                # An answer is (status, output), or what gives one from the
+                # environment the program was started with.
+                code, out = answer(env or {}) if callable(answer) else answer
                 return subprocess.CompletedProcess(argv, code, out, "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -992,20 +995,67 @@ class SmokeStepTest(unittest.TestCase):
     BOOTED = ("INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=1\n"
               "INFO: RAY_TEST_RENDER_OK frame=5 hash=1\nINFO: RAY_TEST_DONE_FRAMES rendered=10\n"
               "INFO: RAY_TEST_REPORTS=0\n")
+    # What src/rmp/app/app.cpp says when InitWindow() opened nothing.
+    NO_SCREEN = ("WARNING: GLFW: Failed to initialize GLFW\n"
+                 "WARNING: SYSTEM: Failed to initialize platform\n"
+                 "ERROR: RAY_TEST_BOOT_FAIL no window: InitWindow() did not initialise the "
+                 "platform.\n")
 
-    def smoke(self, code, out, plain_c=False):
+    def smoke(self, code, out, plain_c=False, no_screen=(1, NO_SCREEN), system="Linux"):
         """A game on the framework -- its sources in src/rmp/, as `rmp new`
         copies them -- or, with plain_c, one that followed examples/plain_c's
-        recipe and has none."""
+        recipe and has none. Started with an empty DISPLAY and WAYLAND_DISPLAY,
+        it answers `no_screen`."""
+        def game_run(env):
+            return no_screen if env.get("DISPLAY") == "" else (code, out)
+
         with tempfile.TemporaryDirectory() as tmp:
             game = fake_project(Path(tmp) / "g")
             if not plain_c:
                 (game / "src" / "rmp").mkdir(parents=True)
             answers = {"tools/configure.py --print-name": (0, "demo\n"),
-                       str(Path("build") / "debug" / "demo"): (code, out)}
-            with windows(False), recording(answers), quiet() as printed:
-                code = rmp.main(["test", "smoke"], cwd=game)
+                       str(Path("build") / "debug" / "demo"): game_run}
+            original = rmp.system_name
+            rmp.system_name = lambda: system
+            try:
+                with windows(False), recording(answers) as rec, quiet() as printed:
+                    code = rmp.main(["test", "smoke"], cwd=game)
+            finally:
+                rmp.system_name = original
+            self.runs = [env for argv, env in rec.calls if argv[0].endswith("demo")]
             return code, printed.getvalue()
+
+    def test_with_no_screen_the_game_says_so_and_ends_with_1(self):
+        """raylib's CloseWindow() after a failed InitWindow() called OpenGL
+        through pointers nobody loaded: SIGSEGV on the way out, or ASan's SEGV
+        report in a Debug build (seen 2026-12-11 with a driver that refused).
+        The smoke starts the game a second time with no screen, and holds it to
+        the failure it should be: RAY_TEST_BOOT_FAIL and 1."""
+        code, out = self.smoke(0, self.BOOTED)
+        self.assertEqual(code, 0, out)
+        self.assertIn("with no screen to open a window on, it said so and ended with 1", out)
+        self.assertEqual(self.runs[1], {"RAY_TEST_MAX_FRAMES": "10", "DISPLAY": "",
+                                        "WAYLAND_DISPLAY": ""})
+        segv = ("==9==ERROR: AddressSanitizer: SEGV on unknown address 0xfffffffffffffff8\n"
+                "    #0 0x5 in rlUnloadRenderBatch thirdparty/raylib/src/rlgl.h:2915:5\n")
+        for answer, says in (((1, self.NO_SCREEN + segv), "a sanitizer reported the run above"),
+                             ((-11, self.NO_SCREEN), "the game ended with -11"),
+                             ((0, self.NO_SCREEN), "the game ended with 0"),
+                             ((1, "WARNING: something else\n"), "it must say RAY_TEST_BOOT_FAIL"),
+                             ((0, self.BOOTED), "the game ended with 0")):
+            with self.subTest(answer=answer):
+                code, out = self.smoke(0, self.BOOTED, no_screen=answer)
+                self.assertEqual(code, 1, out)
+                self.assertIn("with no screen to open a window on", out)
+                self.assertIn(says, out)
+
+    def test_only_linux_has_a_run_with_no_screen(self):
+        for system in ("Darwin", "Windows", "FreeBSD"):
+            with self.subTest(system=system):
+                code, out = self.smoke(0, self.BOOTED, no_screen=(-11, ""), system=system)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("no screen", out)
+                self.assertEqual(len(self.runs), 1)
 
     def test_a_mistake_the_framework_reported_fails_the_smoke(self):
         """RAY_TEST_REPORTS=<n> is how many of the game's mistakes the

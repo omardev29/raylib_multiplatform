@@ -2606,7 +2606,9 @@ typedef struct mg_element {
 typedef struct mg_mapping {
     char            name[128];
     char            guid[33];
-    mg_element buttons[16];
+    /* PATCHED (rmp): 17, every button parseMapping()
+       names -- MG_BUTTON_RIGHT_TRIGGER, the last, is 16. */
+    mg_element buttons[MG_BUTTON_RIGHT_TRIGGER + 1];
     mg_element axes[6];
 
     mg_button rButtons[256];
@@ -2744,11 +2746,15 @@ mg_bool parseMapping(mg_mapping* mapping, const char* string) {
 
     len = (sizeof(fields) / sizeof(mg_field));
 
-    for (i = 1; i < len - 8; i++) {
+    /* PATCHED (rmp): the table ends with SIX axes,
+       not eight. Split at 8, the buttons "lefttrigger" and "righttrigger" took
+       &axes[15] and &axes[16] of an array of 6, and what they were mapped to
+       was written past it. */
+    for (i = 1; i < len - 6; i++) {
         fields[i].element = &mapping->buttons[fields[i].val];
     }
 
-    for (i = len - 8; i < len; i++) {
+    for (i = len - 6; i < len; i++) {
         fields[i].element = &mapping->axes[fields[i].val];
     }
 
@@ -2875,7 +2881,7 @@ mg_bool parseMapping(mg_mapping* mapping, const char* string) {
     for (i = 0; i < 255; i++) {
         mg_size_t y;
         mapping->rButtons[i] = MG_BUTTON_UNKNOWN;
-        for (y = 0; y < 16; y++) {
+        for (y = 0; y < sizeof(mapping->buttons) / sizeof(mapping->buttons[0]); y++) { /* PATCHED (rmp) */
             mg_element e = mapping->buttons[y];
             if (e.index == i) {
                 mapping->rButtons[i] = (mg_button)y;

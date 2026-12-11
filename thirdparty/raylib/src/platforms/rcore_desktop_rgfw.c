@@ -1728,7 +1728,7 @@ int InitPlatform(void)
     {
         FLAG_SET(flags, RGFW_windowFullscreen);
         int result = RGFW_init();
-        if (result != 0)
+        if (result < 0) // PATCHED (rmp): 1 is "already started", below
         {
             TRACELOG(LOG_WARNING, "RGFW: Failed to initialize RGFW");
             return -1;
@@ -1777,6 +1777,15 @@ int InitPlatform(void)
             CORE.Window.screen.width = CORE.Window.screen.width*GetWindowScaleDPI().x;
             CORE.Window.screen.height = CORE.Window.screen.height*GetWindowScaleDPI().y;
         #endif
+    }
+
+    // PATCHED (rmp): RGFW started here, and its
+    // failure said -- RGFW_getGlobalHints_OpenGL() below starts it too, and
+    // threw the answer away: with no X display the game crashed instead.
+    if (RGFW_init() < 0)
+    {
+        TRACELOG(LOG_WARNING, "RGFW: Failed to initialize RGFW");
+        return -1;
     }
 
     // NOTE: Some OpenGL context attributes must be set before window creation
@@ -2021,7 +2030,7 @@ int InitPlatform(void)
 void ClosePlatform(void)
 {
     mg_gamepads_free(&platform.minigamepad);
-    RGFW_window_close(platform.window);
+    if (platform.window != NULL) RGFW_window_close(platform.window); // PATCHED (rmp): no window opened
 
     #if defined(GRAPHICS_API_OPENGL_SOFTWARE)
         if (platform.surfacePixels != NULL)

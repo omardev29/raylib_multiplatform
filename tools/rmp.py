@@ -884,6 +884,7 @@ def run_step(ctx: Ctx, step) -> None:
                           "above, said once each) -- or the run printed no RAY_TEST_REPORTS "
                           "line at all")
         print("  ok    booted and rendered, and the framework reported no mistake in it")
+        boot_without_a_screen(ctx)
     elif kind == "fmt-check":
         fmt(ctx, check=True)
     elif kind == "render":
@@ -893,6 +894,37 @@ def run_step(ctx: Ctx, step) -> None:
 
 
 SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:")
+
+# What a game says when no window could open (src/rmp/app/app.cpp).
+BOOT_FAIL = "RAY_TEST_BOOT_FAIL"
+
+
+def boot_without_a_screen(ctx: Ctx) -> None:
+    """A desktop Linux game started where no window can open -- no X server,
+    no Wayland compositor -- says so and ends with 1. raylib's CloseWindow()
+    after a failed InitWindow() called OpenGL through function pointers nobody
+    had loaded, and the game died of SIGSEGV on its way out instead
+    (thirdparty/raylib/PATCHES.md) -- as it did on any machine whose window
+    could not open: no OpenGL 3.3, a driver that refused. Linux's desktop only:
+    nowhere else can a run be given no screen, and a console's game is DRM's."""
+    if system_name() != "Linux" or ctx.session().drm:
+        return
+    # Empty, not unset: GLFW and RGFW read both, and a name that is there and
+    # names nothing is what a machine with neither server gives them.
+    got = ctx.run([ctx.exe(f"{ctx.build_dir()}/{ctx.name()}")],
+                  env={"RAY_TEST_MAX_FRAMES": "10", "DISPLAY": "", "WAYLAND_DISPLAY": ""},
+                  check=False, capture=True)
+    out = got.stdout or ""
+    report = sanitizer_report(out)
+    if report:
+        sys.stdout.write(report)
+        raise Refused(f"with no screen to open a window on, a sanitizer reported the run "
+                      f"above (exit {got.returncode})")
+    if got.returncode != 1 or BOOT_FAIL not in out:
+        sys.stdout.write(out[-4000:])
+        raise Refused(f"with no screen to open a window on, the game ended with "
+                      f"{got.returncode}: it must say {BOOT_FAIL} and end with 1")
+    print("  ok    and with no screen to open a window on, it said so and ended with 1")
 
 
 def sanitizer_report(out: str) -> str:
