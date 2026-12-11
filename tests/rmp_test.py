@@ -256,6 +256,33 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("get it: sudo apt install ccache", out)
         self.assertIn("get it: https://emscripten.org/", out)
 
+    def test_valgrind_and_rr_are_offered_where_they_run(self):
+        """valgrind, for [dev] sanitize = ["valgrind"], on Linux and FreeBSD;
+        rr, to record a run and replay it, on Linux only, and never in the
+        image (Omar, 2026-12-11). Each found is green with its version."""
+        self.a_machine_that_builds()
+        code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.OK, out)
+        self.assertIn('--      valgrind  -- [dev] sanitize = ["valgrind"]', out)
+        self.assertIn("get it: sudo apt install valgrind", out)
+        self.assertIn("--      rr  -- record a run and replay it in gdb, backwards too", out)
+        self.assertIn("get it: sudo apt install rr", out)
+        self.tool("valgrind", "valgrind-3.22.0")
+        self.tool("rr", "rr version 5.8.0")
+        code, out, _ = self.doctor()
+        self.assertIn("ok      valgrind  (valgrind-3.22.0", out)
+        self.assertIn("ok      rr  (rr version 5.8.0", out)
+        for system in ("Darwin", "Windows"):
+            with self.subTest(system=system), \
+                    unittest.mock.patch.object(rmp, "system_name", lambda s=system: s):
+                code, out, _ = self.doctor()
+                self.assertNotIn("valgrind", out)
+                self.assertNotIn("  rr  ", out)
+        with unittest.mock.patch.object(rmp, "system_name", lambda: "FreeBSD"):
+            code, out, _ = self.doctor()
+            self.assertIn("valgrind", out)
+            self.assertNotIn("  rr  ", out)
+
     def test_an_old_cmake_is_missing_and_said_with_its_version(self):
         self.a_machine_that_builds()
         self.tool("cmake", "cmake version 3.28.3")
@@ -1116,6 +1143,83 @@ class SmokeStepTest(unittest.TestCase):
         self.assertTrue(report.startswith("==1==ERROR: AddressSanitizer: x"))
         self.assertEqual(len(report.splitlines()), 40)
         self.assertEqual(rmp.sanitizer_report(self.BOOTED), "")
+
+class DoctorReportTest(unittest.TestCase):
+    """`rmp doctor report` (Omar, 2026-12-11): one run of the game's debug
+    build, written to one file with what explains how it went -- for a machine
+    nobody here can reach, a classroom's WSL where the leaks and the flicker
+    were seen together."""
+
+    LOG = ("INFO: Platform backend: DESKTOP (GLFW)\n"
+           "INFO: GL: Renderer: D3D12 (Intel(R) UHD Graphics)\n"
+           "INFO: GL: Version: 4.6 (Core Profile) Mesa 25.2.8\n"
+           "INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=1\n"
+           "INFO: RAY_TEST_DONE_FRAMES rendered=600\n")
+    LEAK = ("==1==ERROR: LeakSanitizer: detected memory leaks\n\n"
+            "Direct leak of 448 byte(s) in 2 object(s) allocated from:\n"
+            "    #0 0x5 in calloc\n    #1 0x7 (/lib/x86_64-linux-gnu/libGLX_mesa.so.0+0x4152e)\n"
+            + "".join(f"    #{i} 0x9 in frame_{i}\n" for i in range(2, 60)))
+
+    def report(self, code=0, out=LOG, project=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g") if project else Path(tmp)
+            answers = {"tools/configure.py --print-name": (0, "demo\n"),
+                       str(Path("build") / "debug" / "demo"): (code, out)}
+            ticks = iter((100.0, 110.0))
+            env = {"GALLIUM_DRIVER": "d3d12", "WSL_DISTRO_NAME": "Ubuntu",
+                   "GH_TOKEN": "ghp_not_to_be_written", "DISPLAY": ":0"}
+            with windows(False), recording(answers) as rec, quiet() as printed, \
+                    unittest.mock.patch.dict(os.environ, env), \
+                    unittest.mock.patch.object(rmp, "monotonic", lambda: next(ticks)):
+                status = rmp.main(["doctor", "report"], cwd=game)
+            written = game / "build" / "report" / "report.txt"
+            text = written.read_text() if written.is_file() else ""
+            self.calls = rec.calls
+            return status, printed.getvalue(), text
+
+    def test_one_run_written_with_what_explains_it(self):
+        status, out, text = self.report()
+        self.assertEqual(status, rmp.OK, out)
+        self.assertIn("wrote", out)
+        for section in ("== the machine ==", "== the environment ==", "== the GL stack ==",
+                        "== the game ==", "== what a sanitizer said ==", "== the whole log =="):
+            self.assertIn(section, text)
+        self.assertIn("60.0 frames a second (600 in 10.00 s", text)
+        self.assertIn("GALLIUM_DRIVER=d3d12", text)
+        self.assertIn("WSL_DISTRO_NAME=Ubuntu", text)
+        self.assertIn("vblank_mode (not set)", text)
+        self.assertIn("GL: Renderer: D3D12", text)
+        self.assertIn("nothing: no sanitizer reported this run", text)
+        game_runs = [env for argv, env in self.calls if argv[0].endswith("demo")]
+        self.assertEqual(len(game_runs), 1)
+        self.assertEqual(game_runs[0]["RAY_TEST_MAX_FRAMES"], str(rmp.REPORT_FRAMES))
+        self.assertIn("fast_unwind_on_malloc=0", game_runs[0]["ASAN_OPTIONS"])
+
+    def test_nothing_outside_the_list_is_written(self):
+        _, _, text = self.report()
+        self.assertNotIn("GH_TOKEN", text)
+        self.assertNotIn("ghp_not_to_be_written", text)
+
+    def test_a_leak_is_written_whole_not_cut_to_forty_lines(self):
+        status, out, text = self.report(code=1, out=self.LOG + self.LEAK)
+        self.assertEqual(status, rmp.OK, out)
+        self.assertIn("a sanitizer reported", out)
+        self.assertIn("libGLX_mesa.so.0", text)
+        self.assertIn("#59 0x9 in frame_59", text)
+        self.assertIn("exit      1", text)
+
+    def test_a_game_that_drew_nothing_says_so(self):
+        _, _, text = self.report(code=1, out="WARNING: GLFW: Failed to initialize GLFW\n")
+        self.assertIn("no frame was drawn", text)
+
+    def test_outside_a_project_it_is_refused_and_other_words_are_not_known(self):
+        status, out, _ = self.report(project=False)
+        self.assertEqual(status, 1, out)
+        self.assertIn("rmp doctor report runs this project's game", out)
+        code, out, err = call(["doctor", "reprot"])
+        self.assertNotEqual(code, rmp.OK, out)
+        self.assertIn("unexpected: reprot", out + err)
+
 
 class RetireOldBuildTest(unittest.TestCase):
     """build/ was the debug and the release build at once before each had a
