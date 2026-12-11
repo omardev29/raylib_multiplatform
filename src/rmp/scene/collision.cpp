@@ -331,31 +331,44 @@ bool ray_rect(Vector2 from, Vector2 to, const Placed &box, float *t, Vector2 *no
     return true;
 }
 
+// In double, from the point of the line nearest the centre. The quadratic in
+// float lost both ends of the range a scene can hold: a circle 10^20 units wide
+// squared to infinity, inf / inf made t a NaN, and `hit < 0 || hit > 1` let the
+// NaN through as a hit (nightly finding #73); and a ray two billion units long
+// passing 434 units from a disc 2 units wide came out as a hit, because b * b
+// and 4 * a * c agreed to the seven digits a float keeps and their difference
+// was noise (#64). From the nearest point, the gap between the radius and the line
+// is r^2 - |p|^2 with p about the size of the distance itself, and a float's
+// whole range squared is well inside a double's.
 bool ray_circle(Vector2 from, Vector2 to, const Placed &circle, float *t,
                 Vector2 *normal) {
-    const Vector2 d{ to.x - from.x, to.y - from.y };
-    const Vector2 m{ from.x - circle.centre.x, from.y - circle.centre.y };
-    const float a = d.x * d.x + d.y * d.y;
-    if (a < NEAR_ZERO) return false;
-    const float b = 2 * (m.x * d.x + m.y * d.y);
-    const float c = m.x * m.x + m.y * m.y - circle.radius * circle.radius;
+    const double dx = static_cast<double>(to.x) - from.x;
+    const double dy = static_cast<double>(to.y) - from.y;
+    const double mx = static_cast<double>(from.x) - circle.centre.x;
+    const double my = static_cast<double>(from.y) - circle.centre.y;
+    const double a = (dx * dx) + (dy * dy);
+    // Written so a NaN fails each test from here on: `!(x >= 0)`, never `x < 0`.
+    if (!(a >= NEAR_ZERO)) return false;
 
-    const float disc = b * b - 4 * a * c;
-    // Written so a NaN fails it: a circle on the far side of the floats from
-    // the ray's origin squares to infinity, b * b - 4 * a * c is then inf -
-    // inf, and `disc < 0` is false for the NaN -- which came back as a hit at
-    // t = NaN.
-    if (!(disc >= 0)) return false;
-    const float root = std::sqrt(disc);
-    float hit = (-b - root) / (2 * a);
-    if (hit < 0) hit = (-b + root) / (2 * a); // the origin is inside
-    if (hit < 0 || hit > 1) return false;
+    const double along = -((mx * dx) + (my * dy)) / a; // t of the nearest point
+    const double px = mx + (dx * along);
+    const double py = my + (dy * along);
+    const double radius = circle.radius;
+    const double gap = (radius * radius) - ((px * px) + (py * py));
+    if (!(gap >= 0)) return false;
 
-    *t = hit;
-    const Vector2 point{ from.x + d.x * hit, from.y + d.y * hit };
-    const Vector2 n{ point.x - circle.centre.x, point.y - circle.centre.y };
-    const float len = std::sqrt(n.x * n.x + n.y * n.y);
-    *normal = len > NEAR_ZERO ? Vector2{ n.x / len, n.y / len } : Vector2{ 0, -1 };
+    const double half = std::sqrt(gap / a); // half the chord, in t
+    double hit = along - half;
+    if (hit < 0) hit = along + half; // the origin is inside
+    if (!(hit >= 0 && hit <= 1)) return false;
+
+    *t = static_cast<float>(hit);
+    const double nx = mx + (dx * hit);
+    const double ny = my + (dy * hit);
+    const double len = std::sqrt((nx * nx) + (ny * ny));
+    *normal = len > NEAR_ZERO
+        ? Vector2{ static_cast<float>(nx / len), static_cast<float>(ny / len) }
+        : Vector2{ 0, -1 };
     return true;
 }
 
