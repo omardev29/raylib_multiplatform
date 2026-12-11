@@ -23,9 +23,12 @@
 
 #include <raylib.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace rmp::app::detail {
@@ -225,6 +228,115 @@ void frame_skipped(const double seconds) {
 
 void frame_drawn() {
     if (timing.drawn < 2) ++timing.drawn;
+}
+
+// ---------------------------------------------------------------------------
+// The vsync watch -- see internal.h.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Constant-initialised, like the clock.
+struct {
+    int warm = 0; // frames drawn in a row, up to VSYNC_WARMUP
+    std::array<float, VSYNC_SAMPLES> times{};
+    int taken = 0;
+    bool decided = false;
+    int capped = 0;
+} vsync;
+
+struct {
+    rmp::Callback<VsyncReading &> reading;
+    rmp::Callback<int> cap;
+} vsync_host;
+
+VsyncReading read_vsync() {
+    VsyncReading r;
+    if (vsync_host.reading) {
+        vsync_host.reading(r);
+        return r;
+    }
+    // RMP_COVERAGE_OFF(a window: the unit tests have none, and raylib asks GLFW for the window's monitor)
+    r.frame = GetFrameTime();
+    r.refresh = GetMonitorRefreshRate(GetCurrentMonitor());
+    return r;
+    // RMP_COVERAGE_ON
+}
+
+void apply_cap(const int fps) {
+    if (vsync_host.cap) {
+        vsync_host.cap(fps);
+        return;
+    }
+    // RMP_COVERAGE_OFF(a window whose vsync nothing waits for: the smoke run and the e2e driver step a fixed time)
+    SetTargetFPS(fps);
+    // RMP_COVERAGE_ON
+}
+
+float median_of(std::span<const float> seconds) {
+    std::array<float, VSYNC_SAMPLES> sorted{};
+    const std::size_t n = std::min(seconds.size(), sorted.size());
+    std::copy_n(seconds.begin(), n, sorted.begin());
+    const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(n / 2);
+    std::nth_element(sorted.begin(), middle,
+                     sorted.begin() + static_cast<std::ptrdiff_t>(n));
+    return *middle;
+}
+
+} // namespace
+
+int vsync_cap(std::span<const float> seconds, const int refresh) {
+    if (refresh <= 0 || seconds.empty()) return 0;
+    // Written so a NaN fails it, as every comparison of the clock's is.
+    const float median = median_of(seconds);
+    return median >= 0 && median < 0.5F / static_cast<float>(refresh) ? refresh : 0;
+}
+
+void set_vsync_provider(rmp::Callback<VsyncReading &> reading, rmp::Callback<int> cap) {
+    vsync_host.reading = std::move(reading);
+    vsync_host.cap = std::move(cap);
+}
+
+void watch_vsync(const bool asked) {
+    if (!asked || vsync.decided || timing.fixed > 0) return;
+    // A frame after a skipped one was timed across the skip: start again.
+    if (timing.drawn < 2) {
+        vsync.warm = 0;
+        vsync.taken = 0;
+        return;
+    }
+    if (vsync.warm < VSYNC_WARMUP) {
+        ++vsync.warm;
+        return;
+    }
+    const VsyncReading r = read_vsync();
+    vsync.times[static_cast<std::size_t>(vsync.taken)] = r.frame;
+    if (++vsync.taken < VSYNC_SAMPLES) return;
+    vsync.decided = true;
+    vsync.capped = vsync_cap(vsync.times, r.refresh);
+    if (vsync.capped == 0) return;
+    apply_cap(vsync.capped);
+    // A condition of the machine, not a mistake of the game's: a TraceLog,
+    // said once by the state that remembers it, never RMP_REPORT_ONCE --
+    // [dev] strict would stop a correct game on a remote desktop.
+    TraceLog(
+        LOG_WARNING,
+        "WINDOW: [window] vsync asked to wait for the screen's refresh, and frames came "
+        "every %.2f ms on a %d Hz screen: nothing waits here (WSLg, a remote desktop, a "
+        "driver set never to wait), and what moves tears. Capped at %d frames a second.",
+        static_cast<double>(median_of(vsync.times)) * 1000.0, vsync.capped, vsync.capped);
+}
+
+int vsync_capped() { return vsync.capped; }
+
+void reset_vsync_watch_for_tests() {
+    vsync.warm = 0;
+    vsync.times = {};
+    vsync.taken = 0;
+    vsync.decided = false;
+    vsync.capped = 0;
+    vsync_host.reading = {};
+    vsync_host.cap = {};
 }
 
 void reset_pace_for_tests() {

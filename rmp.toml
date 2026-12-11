@@ -35,6 +35,9 @@ orientation = "landscape"
 # Wait for the screen's refresh before showing each frame: no tearing, and no
 # frames drawn that nobody sees. Without it a desktop game runs as fast as the
 # GPU allows. The web paces the frame itself, so there it changes nothing.
+# Some desktops never wait -- WSLg, a remote desktop, a driver set not to -- and
+# with fps = 0 a desktop game that sees its frames come at more than twice the
+# screen's rate caps itself at that rate, and says so once in the log.
 vsync = true
 # A cap in frames per second; 0 is no cap. With vsync on, the screen already
 # paces the game and this is rarely needed. Ignored on the web and on iOS, where

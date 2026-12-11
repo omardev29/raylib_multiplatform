@@ -159,6 +159,36 @@ void frame_drawn();
 // Back to a focused, drawing, unheld clock, for tests.
 void reset_pace_for_tests();
 
+// The vsync watch (Omar, 2026-12-11). [window] vsync asks the driver to wait
+// for the screen's refresh, and fps = 0 trusts it to. Some never wait -- WSLg,
+// a remote desktop, a driver told not to -- and a game there drew as fast as
+// it could, hundreds of frames for each the screen showed, torn into bands on
+// whatever moved. After VSYNC_WARMUP frames the watch takes the median of
+// VSYNC_SAMPLES drawn in a row; under half a refresh, nothing is waiting, and
+// the game is capped at the screen's rate, said once in the log. A screen
+// whose rate nobody reports is left alone.
+constexpr int VSYNC_WARMUP = 30;
+constexpr int VSYNC_SAMPLES = 31; // odd: the median is one of them
+// The cap, or 0: the screen's rate when the median of `seconds` is under half
+// a refresh of it, and 0 when it is not, when the rate is unknown (0 or less)
+// or when there is nothing to judge.
+int vsync_cap(std::span<const float> seconds, int refresh);
+// What the watch reads -- the frame raylib just timed, the vsync wait
+// included, and the screen's rate -- and how it caps, from raylib or from a
+// test's callbacks. Empty ones go back to raylib.
+struct VsyncReading {
+    float frame = 0; // GetFrameTime()
+    int refresh = 0; // GetMonitorRefreshRate(GetCurrentMonitor()); 0 = unknown
+};
+void set_vsync_provider(rmp::Callback<VsyncReading &> reading, rmp::Callback<int> cap);
+// Called by draw_frame() once a frame is drawn. `asked` is [window] vsync with
+// fps = 0, on a desktop: the web, the phones and DRM pace the frame themselves.
+// Nothing under a fixed step, and frames that follow a skipped one do not count.
+void watch_vsync(bool asked);
+// What the watch decided: 0 while it watches or when it left the cap alone.
+int vsync_capped();
+void reset_vsync_watch_for_tests();
+
 // --- console.cpp -----------------------------------------------------------
 // The Linux console back, however a DRM/KMS game ends. guard_console() runs
 // before InitWindow: on a DRM/KMS build it remembers the terminal raylib is
