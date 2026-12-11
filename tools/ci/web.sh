@@ -100,6 +100,7 @@ boot() {
   local zip=${1:-web-build.zip} name dir server status=0
   name=$(ci_project_name)
   dir="$CI_DIR/web-boot"
+  mkdir -p "$CI_DIR"    # the server's log goes there, whatever is served
   if [ -d "$zip" ]; then
     dir=$zip    # a folder a build left (web backend's), served as it is
   else

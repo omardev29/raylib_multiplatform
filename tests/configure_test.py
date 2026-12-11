@@ -13730,6 +13730,24 @@ class WebBackendJobTest(unittest.TestCase):
         self.assertEqual(toml, self.TOML)
         self.assertFalse([c for c in calls if c.startswith("cmake")], calls)
 
+    def test_a_folder_a_build_left_is_served_and_booted(self):
+        """web-backends.yml boots the folder each backend's build left. The
+        server's log is written under build/ci, which a fresh checkout has
+        not got: the redirect failed, the server never started, and both
+        boots were refused a connection."""
+        box = CiSandbox({"python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+                         "npm": "", "npx": "", "node": ""})
+        try:
+            (box.root / "web").mkdir()
+            (box.root / "web" / "demo.html").write_text("<html></html>")
+            code, out = box.run("tools/ci/web.sh", "boot", "web")
+            calls = box.calls()
+        finally:
+            box.close()
+        self.assertEqual(code, 0, out)
+        self.assertIn("python3 -m http.server 8000 --directory web", calls)
+        self.assertIn("node .github/scripts/web_boot_test.js http://localhost:8000/demo.html", calls)
+
     def test_the_toml_comes_back_after_a_failed_build(self):
         code, out, toml, calls = self.job("emscripten")
         self.assertEqual(code, 3, out)
