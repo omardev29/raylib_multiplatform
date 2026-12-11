@@ -102,6 +102,7 @@ if grep -qx valgrind <<< "$(python3 tools/configure.py --print-sanitize 2> /dev/
   if command -v valgrind > /dev/null 2>&1; then
     UNDER=(valgrind --leak-check=full --show-leak-kinds=definite,indirect
            --errors-for-leak-kinds=definite,indirect --error-exitcode=99 --num-callers=40)
+    echo "  memcheck  every boot below is under valgrind ([dev] sanitize)"
   elif [ "${RMP_REQUIRE_SANITIZERS:-}" = "1" ]; then
     echo "FAIL: [dev] sanitize lists valgrind, valgrind is not installed, and"
     echo "      RMP_REQUIRE_SANITIZERS=1 refuses a run without it"
