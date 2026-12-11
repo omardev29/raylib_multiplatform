@@ -179,7 +179,7 @@ install_sh() {
       *) ci_fail "$link help printed: $help" ;;
     esac
     [ "$(grep -c 'added by rmp install' "$home/$rc")" = 1 ] \
-      || ci_fail "~/$rc does not hold exactly one rmp block"
+      || ci_fail "the temporary HOME's $rc does not hold exactly one rmp block"
     cmp "$home/$rc" "$temp/rc-first" || ci_fail "the second run changed ~/$rc"
     grep -q 'up to date' "$out" || ci_fail "the second run did not update the clone"
     echo "PASS: install.sh under $shell (SHELL=$login) linked rmp and wrote ~/$rc once"
