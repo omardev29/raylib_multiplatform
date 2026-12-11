@@ -26,6 +26,7 @@ Usage:
     tools/configure.py                     generate everything
     tools/configure.py --check             validate only, write nothing
     tools/configure.py --print-name        the project name
+    tools/configure.py --print-sanitize    [dev] sanitize, one name a line
     tools/configure.py --print-targets     JSON array of enabled targets
     tools/configure.py --print-upx         JSON array of targets that get UPX'd
     tools/configure.py --print-upx-max-bytes  [upx] max_size_mb, in bytes
@@ -834,7 +835,12 @@ LINKERS = {"auto", "mold", "lld", "default"}
 # uninstrumented, raylib and the game instrumented -- and together they catch
 # what a test cannot see: a read past a buffer, a use after free, a leak, a
 # signed overflow, a float cast past the range of its int.
-SANITIZERS = {"address", "undefined"}
+SANITIZERS = {"address", "undefined", "valgrind"}
+# valgrind is not a flag of the compiler (Omar, 2026-12-11): the Debug build is
+# left as it is by it, and rmp starts what it built under memcheck, every leak
+# and every bad read said. It replaces malloc, as ASan does, so the two are
+# never one process; UBSan instruments code and lives beside it.
+VALGRIND_SYSTEMS = ("Linux", "FreeBSD")
 # Recognised, so the answer is the reason rather than "unknown sanitizer" to
 # somebody who read the compiler's manual and found a third one.
 SANITIZE_REFUSED = {
@@ -1433,9 +1439,18 @@ def validate_sanitize(cfg: dict) -> None:
                 hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ConfigError(
                 f"[dev] sanitize: unknown sanitizer {name!r}.{hint}\n"
-                "The ones a Debug build can have: address, undefined.")
+                "The ones a Debug build can have: address, undefined, valgrind.")
     if len(set(sanitize)) != len(sanitize):
         raise ConfigError(f"[dev] sanitize = {sanitize!r} lists a sanitizer twice.")
+    if "valgrind" in sanitize and "address" in sanitize:
+        raise ConfigError(
+            "[dev] sanitize lists \"valgrind\" and \"address\", and they cannot share a "
+            "process: each one replaces malloc and keeps the heap its own way.\n"
+            'Use sanitize = ["address", "undefined"] for every build, and ["valgrind"] -- or '
+            '["valgrind", "undefined"] -- for the slower runs that read every leak.')
+    if "valgrind" in sanitize and platform.system() not in VALGRIND_SYSTEMS:
+        warn(f"[dev] sanitize lists \"valgrind\", which runs on Linux and FreeBSD, not on "
+             f"{platform.system()}: this machine's Debug builds start without it.")
     if cfg["dev"]["compiler"] == "msvc" and "undefined" in sanitize:
         raise ConfigError(
             "[dev] sanitize lists \"undefined\", and [dev] compiler = \"msvc\" has no "
@@ -3861,6 +3876,9 @@ def argument_parser() -> argparse.ArgumentParser:
                     help="also reject placeholder identifiers (a game's tag builds, "
                          "and rmp deploy in a game)")
     ap.add_argument("--print-name", action="store_true")
+    ap.add_argument("--print-sanitize", action="store_true",
+                    help="[dev] sanitize, one name a line: what rmp and "
+                         "tools/examples_build.sh read to start a program under valgrind")
     ap.add_argument("--print-targets", action="store_true")
     ap.add_argument("--only", metavar="GROUP_OR_TARGET[,...]",
                     help="narrow the printed targets to groups or targets, separated by "
@@ -3916,6 +3934,10 @@ def answer(args: argparse.Namespace, cfg: dict, targets: list[str]) -> int | Non
 
     if args.print_name:
         print(cfg["project"]["name"])
+        return 0
+    if args.print_sanitize:
+        for name in cfg["dev"]["sanitize"]:
+            print(name)
         return 0
     if args.print_glibc:
         print(cfg["linux"]["glibc"])

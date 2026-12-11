@@ -6315,6 +6315,47 @@ class ConfigureSanitizeTest(unittest.TestCase):
                 self.assertIn(f"Did you mean {near!r}?", message)
                 self.assertIn("address, undefined", message)
 
+    def test_valgrind_alone_or_beside_undefined_and_never_beside_address(self):
+        """valgrind (Omar, 2026-12-11) is no flag of the compiler: rmp starts the
+        Debug build under memcheck. It replaces malloc as ASan does, so the two
+        never share a process; UBSan lives beside it."""
+        for sanitize in (["valgrind"], ["valgrind", "undefined"], ["undefined", "valgrind"]):
+            for system in ("Linux", "FreeBSD"):
+                with self.subTest(sanitize=sanitize, system=system):
+                    self.assertIsNone(self.outcome(sanitize, system=system))
+        for sanitize in (["valgrind", "address"], ["address", "undefined", "valgrind"]):
+            with self.subTest(sanitize=sanitize):
+                message = self.outcome(sanitize)
+                self.assertIsNotNone(message, f"{sanitize} accepted")
+                self.assertIn('lists "valgrind" and "address"', message)
+                self.assertIn("each one replaces malloc", message)
+                self.assertIn('["valgrind", "undefined"]', message)
+        self.assertIn("Did you mean 'valgrind'?", self.outcome(["valgrnd"]))
+        self.assertIn("address, undefined, valgrind", self.outcome(["xyzzy"]))
+
+    def test_valgrind_where_it_does_not_run_is_a_warning_and_no_refusal(self):
+        """A .toml is shared by everybody on the game: a teammate on macOS or
+        Windows builds as before, told so."""
+        for system in ("Darwin", "Windows", "NetBSD"):
+            with self.subTest(system=system):
+                cfg = base_config(dev={"compiler": "clang", "linker": "auto",
+                                       "sanitize": ["valgrind"]})
+                with unittest.mock.patch.object(cfgmod.platform, "system", lambda s=system: s), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    cfgmod.validate(cfg, False)
+                said = err.getvalue() + out.getvalue()
+                self.assertIn('lists "valgrind", which runs on Linux and FreeBSD', said)
+                self.assertIn(f"not on {system}", said)
+
+    def test_print_sanitize_says_the_list_one_name_a_line(self):
+        """What tools/examples_build.sh reads to start each example under
+        valgrind."""
+        done = subprocess.run([sys.executable, str(REPO / "tools" / "configure.py"),
+                               "--print-sanitize"], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ["address", "undefined"])
+
     def test_a_comma_list_in_one_string_is_told_to_split(self):
         """What -fsanitize= spells with commas, TOML spells as two strings."""
         message = self.outcome(["address,undefined"])
@@ -6388,12 +6429,13 @@ class ConfigureSanitizeTest(unittest.TestCase):
             cfgmod.write = original
         self.assertIn("dev_sanitize.cmake", captured)
 
-    def test_the_schema_offers_the_two(self):
-        self.assertEqual(cfgmod.ALLOWED_ITEMS["dev.sanitize"](), ["address", "undefined"])
+    def test_the_schema_offers_the_three(self):
+        self.assertEqual(cfgmod.ALLOWED_ITEMS["dev.sanitize"](),
+                         ["address", "undefined", "valgrind"])
 
     def test_the_toml_comment_names_what_validate_takes_and_refuses(self):
         section = toml_section("dev")
-        self.assertIn("address | undefined, or [] for none", section)
+        self.assertIn("address | undefined | valgrind, or []\n# for none", section)
         for name in cfgmod.SANITIZE_REFUSED:
             with self.subTest(refused=name):
                 self.assertRegex(section, rf"#[^\n]*\b{re.escape(name)}\b")

@@ -781,15 +781,51 @@ def refuse_sudo_for_a_window(ctx: Ctx) -> None:
                     "builds for DRM/KMS.")
 
 
+# [dev] sanitize = ["valgrind"] (Omar, 2026-12-11): what goes before every
+# Debug program rmp starts. A definite or indirect leak and every bad read or
+# write is the program's exit status, 99; what a system library keeps until
+# the process ends is not a leak (CLAUDE.md, "No memory is lost").
+VALGRIND = ("valgrind", "--leak-check=full", "--show-leak-kinds=definite,indirect",
+            "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=99",
+            "--num-callers=40")
+VALGRIND_SYSTEMS = ("Linux", "FreeBSD")
+said_without_valgrind: set[Path] = set()
+
+
+def under_valgrind(ctx: Ctx) -> list[str]:
+    """valgrind and its options when the project's [dev] sanitize lists it and
+    this machine can run it; nothing otherwise. Missing, it is said once and
+    the program starts without it -- unless RMP_REQUIRE_SANITIZERS=1, where a
+    run without it is refused, as CMake refuses a build without the others."""
+    sanitize = read_toml_quietly(ctx.root).get("dev", {}).get("sanitize", [])
+    if not isinstance(sanitize, list) or "valgrind" not in sanitize:
+        return []
+    if system_name() not in VALGRIND_SYSTEMS:
+        return []
+    if shutil.which("valgrind"):
+        return list(VALGRIND)
+    if os.environ.get("RMP_REQUIRE_SANITIZERS") == "1":
+        raise Refused("[dev] sanitize lists valgrind, and valgrind is not installed here; "
+                      "RMP_REQUIRE_SANITIZERS=1 refuses a run without it. `rmp doctor` says "
+                      "how to get it")
+    if ctx.root not in said_without_valgrind:
+        said_without_valgrind.add(ctx.root)
+        print("  warning  [dev] sanitize lists valgrind, which is not installed here: the "
+              "program starts without it (rmp doctor says how to get it)")
+    return []
+
+
 def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool = False):
     """Start a game the debug build made, and hand back how it ended. On a
     Linux console, ask first whether it can reach the screen and the keyboard
     -- refused, with what to do, when it cannot -- and put the terminal back
-    afterwards, whatever the game did to it."""
+    afterwards, whatever the game did to it. Under valgrind when [dev]
+    sanitize says so."""
     if sudo:
         refuse_sudo_for_a_window(ctx)
+    under = under_valgrind(ctx)
     if not ctx.session().drm:
-        return ctx.run([exe], env=env, check=False, capture=capture)
+        return ctx.run([*under, exe], env=env, check=False, capture=capture)
     found = device_access(DEV)
     if sudo:
         # Root opens every node, which is what sudo is for; it does not make a
@@ -804,6 +840,8 @@ def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool 
     for note in found.notes:
         print(f"  note     {note}")
     argv = sudo_argv(exe) if sudo else [str(exe)]
+    # After sudo, before the game: valgrind cannot start a set-uid sudo.
+    argv = [*argv[:-1], *under, argv[-1]]
     terminal = TerminalState.save(GAME_STDIN)
     try:
         return ctx.run(argv, env=env, check=False, capture=capture)
@@ -835,10 +873,14 @@ def run_step(ctx: Ctx, step) -> None:
     if kind == "run":
         argv = [ctx.python if a == "{python}" else ctx.bash() if a == "bash" else a
                 for a in step[1]]
-        # A program the debug build made: .exe on Windows, and the one in
-        # build/debug-drm on a Linux console.
+        # A program the debug build made -- .exe on Windows, and the one in
+        # build/debug-drm on a Linux console -- under valgrind when [dev]
+        # sanitize says so.
+        built = isinstance(argv[0], str) and argv[0].startswith(DEBUG_DIR + "/")
         argv = [str(ctx.exe(ctx.build_dir() + a[len(DEBUG_DIR):]))
                 if isinstance(a, str) and a.startswith(DEBUG_DIR + "/") else a for a in argv]
+        if built:
+            argv = [*under_valgrind(ctx), *argv]
         env = step[2] if len(step) > 2 else None
         ctx.run(argv, env=env)
     elif kind == "configure":
@@ -894,7 +936,12 @@ def run_step(ctx: Ctx, step) -> None:
         raise AssertionError(f"unknown step {kind!r}")
 
 
-SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:")
+SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:",
+                   # valgrind's memcheck, under [dev] sanitize = ["valgrind"]
+                   "are definitely lost in loss record", "are indirectly lost in loss record",
+                   "Invalid read of size", "Invalid write of size", "Invalid free()",
+                   "Mismatched free()", "depends on uninitialised value",
+                   "Use of uninitialised value")
 
 # What a game says when no window could open (src/rmp/app/app.cpp).
 BOOT_FAIL = "RAY_TEST_BOOT_FAIL"
@@ -912,7 +959,7 @@ def boot_without_a_screen(ctx: Ctx) -> None:
         return
     # Empty, not unset: GLFW and RGFW read both, and a name that is there and
     # names nothing is what a machine with neither server gives them.
-    got = ctx.run([ctx.exe(f"{ctx.build_dir()}/{ctx.name()}")],
+    got = ctx.run([*under_valgrind(ctx), ctx.exe(f"{ctx.build_dir()}/{ctx.name()}")],
                   env={"RAY_TEST_MAX_FRAMES": "10", "DISPLAY": "", "WAYLAND_DISPLAY": ""},
                   check=False, capture=True)
     out = got.stdout or ""

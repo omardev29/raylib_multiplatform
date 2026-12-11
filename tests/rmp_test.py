@@ -1144,6 +1144,106 @@ class SmokeStepTest(unittest.TestCase):
         self.assertEqual(len(report.splitlines()), 40)
         self.assertEqual(rmp.sanitizer_report(self.BOOTED), "")
 
+class ValgrindRunTest(unittest.TestCase):
+    """[dev] sanitize = ["valgrind"] (Omar, 2026-12-11): every Debug program
+    rmp starts -- the game, the smoke run, the unit tests -- goes under
+    memcheck, and a leak or a bad read or write is its exit status, 99."""
+
+    BOOTED = SmokeStepTest.BOOTED
+    LEAK = ("==9== 448 bytes in 2 blocks are definitely lost in loss record 3 of 4\n"
+            "==9==    at 0x4846828: malloc (vgpreload_memcheck-amd64-linux.so)\n"
+            "==9==    by 0x10A: make_one (src/rmp/x.cpp:12)\n")
+
+    def smoke(self, sanitize, which="/usr/bin/valgrind", system="Linux", env=None,
+              out=None, code=0):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g")
+            (game / "src" / "rmp").mkdir(parents=True)
+            with open(game / rmp.TOML, "a") as f:
+                f.write(f"[dev]\nsanitize = {json.dumps(sanitize)}\n")
+            answers = {"tools/configure.py --print-name": (0, "demo\n"),
+                       str(Path("build") / "debug" / "demo"):
+                           lambda e: SmokeStepTest.NO_SCREEN and (1, SmokeStepTest.NO_SCREEN)
+                           if e.get("DISPLAY") == "" else (code, out or self.BOOTED)}
+            real_which = shutil.which
+            with windows(False), recording(answers) as rec, quiet() as printed, \
+                    unittest.mock.patch.object(rmp, "system_name", lambda: system), \
+                    unittest.mock.patch.object(rmp.shutil, "which",
+                                               lambda n, *a, **k: which if n == "valgrind"
+                                               else real_which(n, *a, **k)), \
+                    unittest.mock.patch.dict(os.environ, env or {}):
+                rmp.said_without_valgrind.clear()
+                status = rmp.main(["test", "smoke"], cwd=game)
+            self.games = [argv for argv, _ in rec.calls if argv[-1].endswith("demo")]
+            return status, printed.getvalue()
+
+    def test_the_game_starts_under_memcheck_when_the_toml_says_so(self):
+        status, out = self.smoke(["valgrind"])
+        self.assertEqual(status, rmp.OK, out)
+        self.assertEqual(len(self.games), 2)  # the boot, and the boot with no screen
+        for argv in self.games:
+            self.assertEqual(argv[:len(rmp.VALGRIND)], list(rmp.VALGRIND))
+            self.assertIn("--error-exitcode=99", argv)
+            self.assertIn("--errors-for-leak-kinds=definite,indirect", argv)
+        status, out = self.smoke(["address", "undefined"])
+        self.assertEqual(status, rmp.OK, out)
+        self.assertTrue(all(argv[0].endswith("demo") for argv in self.games), self.games)
+
+    def test_a_leak_memcheck_reports_fails_the_smoke(self):
+        status, out = self.smoke(["valgrind", "undefined"], out=self.BOOTED + self.LEAK, code=99)
+        self.assertEqual(status, 1, out)
+        self.assertIn("a sanitizer reported the run above (exit 99)", out)
+        self.assertIn("are definitely lost in loss record 3 of 4", out)
+        self.assertIn("make_one (src/rmp/x.cpp:12)", out)
+
+    def test_without_valgrind_it_is_said_once_and_the_game_starts_as_it_is(self):
+        status, out = self.smoke(["valgrind"], which=None)
+        self.assertEqual(status, rmp.OK, out)
+        self.assertEqual(out.count("[dev] sanitize lists valgrind, which is not installed"), 1)
+        self.assertTrue(all(argv[0].endswith("demo") for argv in self.games), self.games)
+
+    def test_without_valgrind_a_ci_run_is_refused(self):
+        status, out = self.smoke(["valgrind"], which=None,
+                                 env={"RMP_REQUIRE_SANITIZERS": "1"})
+        self.assertEqual(status, 1, out)
+        self.assertIn("RMP_REQUIRE_SANITIZERS=1 refuses a run without it", out)
+
+    def test_not_where_valgrind_does_not_run(self):
+        for system in ("Darwin", "Windows"):
+            with self.subTest(system=system):
+                status, out = self.smoke(["valgrind"], system=system)
+                self.assertEqual(status, rmp.OK, out)
+                self.assertTrue(all(argv[0].endswith("demo") for argv in self.games))
+
+    def test_the_examples_boot_under_the_same_options(self):
+        """tools/examples_build.sh says the options again, in bash: they are
+        held to tools/rmp.py's, so an example and the game meet one memcheck."""
+        text = (REPO / "tools" / "examples_build.sh").read_text()
+        found = re.search(r"UNDER=\((valgrind[^)]*)\)", text)
+        self.assertIsNotNone(found, "examples_build.sh no longer starts the examples under valgrind")
+        self.assertEqual(tuple(found.group(1).split()), rmp.VALGRIND)
+        self.assertIn('${UNDER[@]+"${UNDER[@]}"} "$exe"', text)
+        self.assertIn("--print-sanitize", text)
+
+    def test_the_unit_tests_run_under_it_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g")
+            with open(game / rmp.TOML, "a") as f:
+                f.write('[dev]\nsanitize = ["valgrind"]\n')
+            ctx = rmp.Ctx(game)
+            with windows(False), recording() as rec, quiet(), \
+                    unittest.mock.patch.object(rmp, "system_name", lambda: "Linux"), \
+                    unittest.mock.patch.object(rmp.shutil, "which",
+                                               lambda n, *a, **k: "/usr/bin/" + n):
+                rmp.run_step(ctx, ("run", [rmp.DEBUG_DIR + "/game_test", "-ts=x"]))
+                rmp.run_step(ctx, ("run", ["{python}", "tools/x.py"]))
+            built, script = rec.calls[0][0], rec.calls[1][0]
+            self.assertEqual(built[:len(rmp.VALGRIND)], list(rmp.VALGRIND))
+            self.assertTrue(built[len(rmp.VALGRIND)].endswith("game_test"))
+            self.assertEqual(built[-1], "-ts=x")
+            self.assertNotIn("valgrind", script)
+
+
 class DoctorReportTest(unittest.TestCase):
     """`rmp doctor report` (Omar, 2026-12-11): one run of the game's debug
     build, written to one file with what explains how it went -- for a machine

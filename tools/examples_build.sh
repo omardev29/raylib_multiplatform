@@ -93,6 +93,25 @@ if command -v timeout >/dev/null 2>&1; then
   E2E_LIMIT="timeout 600"
 fi
 
+# [dev] sanitize = ["valgrind"] (Omar, 2026-12-11): every example boots under
+# valgrind's memcheck -- the options are tools/rmp.py's VALGRIND -- and a leak,
+# or a read or write past a block, is its exit status, 99. Not the e2e half:
+# a script's thousands of frames would take hours.
+UNDER=()
+if grep -qx valgrind <<< "$(python3 tools/configure.py --print-sanitize 2> /dev/null)"; then
+  if command -v valgrind > /dev/null 2>&1; then
+    UNDER=(valgrind --leak-check=full --show-leak-kinds=definite,indirect
+           --errors-for-leak-kinds=definite,indirect --error-exitcode=99 --num-callers=40)
+  elif [ "${RMP_REQUIRE_SANITIZERS:-}" = "1" ]; then
+    echo "FAIL: [dev] sanitize lists valgrind, valgrind is not installed, and"
+    echo "      RMP_REQUIRE_SANITIZERS=1 refuses a run without it"
+    exit 1
+  else
+    echo "  warning  [dev] sanitize lists valgrind, which is not installed here:"
+    echo "           the examples boot without it (rmp doctor says how to get it)"
+  fi
+fi
+
 # What says this is the pinned build image; tools/versions_check.sh reads it
 # too. The e2e goldens are compared exactly, so one compiler, one libm and one
 # renderer draw them and check them: this image's.
@@ -337,7 +356,8 @@ for t in $targets; do
   # (an assignment cannot fail), and "happened to be harmless" is how the shape
   # stays in a codebase until the day it is not.
   status=0
-  out=$(RAY_TEST_MAX_FRAMES="$FRAMES" RAY_TEST_SCREENSHOT="$shot" $LIMIT "$exe" 2>&1 < /dev/null) || status=$?
+  out=$(RAY_TEST_MAX_FRAMES="$FRAMES" RAY_TEST_SCREENSHOT="$shot" $LIMIT \
+          ${UNDER[@]+"${UNDER[@]}"} "$exe" 2>&1 < /dev/null) || status=$?
   ran=$((ran + 1))
   ok=1
   grep -q "RAY_TEST_BOOT_OK assets_failed=0 " <<< "$out" || ok=0
