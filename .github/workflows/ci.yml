@@ -15,7 +15,8 @@
 # side. None takes over about seven minutes on the runner -- at c93818c
 # (runs 38140549914 and 38140551313) lint and tidy about six, deep three to
 # five -- and each job's timeout-minutes is a ceiling well above that, from 5
-# for config to 25 for deep.
+# for config to 30 for tidy. They have grown since (Omar, 2026-12-11: lint 15,
+# tidy 30), and the comment on each says how long it takes now.
 #
 # Every platform lives in its own `_*.yml` reusable workflow. Three things
 # routinely go wrong when splitting workflows this way, so they are worth
@@ -149,8 +150,10 @@ jobs:
     # of its 15), which is the `tidy` job's now; the gcc build of the unit
     # tests (70 s of it in run 38114100697) is the `deep` job's. The unit
     # tests, the layout test and the render check are instrumented by ASan
-    # and UBSan.
-    timeout-minutes: 12
+    # and UBSan. 15 since 2026-12-11 (Omar): over its last 16 green runs the
+    # job took 7.4 to 12.0 minutes, and run 48797262481 hit the 12 inside
+    # cppcheck on a runner that took 2 minutes to start the image.
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: read
@@ -212,7 +215,9 @@ jobs:
     # rmp/object.h, so every file that draws a widget reads ~18k more lines,
     # and the job took 9m59s on f6aa958 and ran into 12 minutes on bbd1f9b and
     # b447ee0 (runs 41160787228 and 41185720704).
-    timeout-minutes: 20
+    # 30 since 2026-12-11 (Omar): 11.1 to 19.0 minutes over its last 13
+    # green runs, a minute under the 20.
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: read
