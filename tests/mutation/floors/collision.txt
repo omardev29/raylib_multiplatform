@@ -12,4 +12,7 @@ tests    property_test -ts=*collision
 # double. Most of the rest are comparisons at their edge in the broad phase
 # and the walk, which only ever make a candidate list longer or shorter by
 # a cell the narrow phase then decides about.
+# The weekly run fell to 68.31% (498 of 729) by 2026-11-22, #63. Measured in
+# the image on 2026-12-11, with the circle's ray in double and the sweep's,
+# edges' and scales' cases of collision_test.cpp: 527 of 721, 73.09%.
 floor    70
