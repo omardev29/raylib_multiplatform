@@ -1402,40 +1402,31 @@ TEST_CASE_FIXTURE(Fixture,
                     : rmp::rect(vertical ? Vector2{ 40, 20 } : Vector2{ 20, 40 });
                 const rmp::Shape mover_shape =
                     way.round_mover ? rmp::circle(5) : rmp::rect({ 10, 10 });
-                Probe *mover = nullptr;
-                Probe *wall = nullptr;
-                const auto spawn_mover = [&] {
-                    mover = &world.spawn<Probe>({ .position = along(-100, 23),
-                                                  .shape = mover_shape,
-                                                  .velocity = along(3200, 0) });
-                };
-                const auto spawn_wall = [&] {
-                    wall = &world.spawn<Probe>(
-                        { .position = { 0, 0 }, .shape = wall_shape });
-                };
-                if (mover_first) {
-                    spawn_mover();
-                    spawn_wall();
-                } else {
-                    spawn_wall();
-                    spawn_mover();
-                }
-                wall->solid = true;
-                wall->immovable = true;
-                mover->solid = true;
+                const rmp::ObjectOptions moving{ .position = along(-100, 23),
+                                                 .shape = mover_shape,
+                                                 .velocity = along(3200, 0) };
+                const rmp::ObjectOptions standing{ .position = { 0, 0 },
+                                                   .shape = wall_shape };
+                auto &first = world.spawn<Probe>(mover_first ? moving : standing);
+                auto &second = world.spawn<Probe>(mover_first ? standing : moving);
+                Probe &mover = mover_first ? first : second;
+                Probe &wall = mover_first ? second : first;
+                wall.solid = true;
+                wall.immovable = true;
+                mover.solid = true;
 
                 frame(world, STEP); // 200 units, from -100 to 100: clean over it
-                CHECK(mover->hits == 1);
-                CHECK(wall->hits == 1);
-                const float at = vertical ? mover->position.y : mover->position.x;
-                const float across = vertical ? mover->position.x : mover->position.y;
+                CHECK(mover.hits == 1);
+                CHECK(wall.hits == 1);
+                const float at = vertical ? mover.position.y : mover.position.x;
+                const float across = vertical ? mover.position.x : mover.position.y;
                 // Put back where it met the wall, and pushed out of it by
                 // nothing to speak of -- not by ten thousand.
                 CHECK(at == doctest::Approx(way.contact).epsilon(1e-4));
                 CHECK(across == doctest::Approx(23).epsilon(1e-4));
                 // And what it had into the wall is taken away: the push went
                 // the right way, out of it.
-                const float speed = vertical ? mover->velocity.y : mover->velocity.x;
+                const float speed = vertical ? mover.velocity.y : mover.velocity.x;
                 CHECK(speed < 3200);
                 if (!(way.round_mover && way.round_wall))
                     CHECK(speed == doctest::Approx(0));
@@ -1562,10 +1553,9 @@ TEST_CASE_FIXTURE(Fixture, "a scaled shape collides at its scaled size, on each 
         rmp::objects::detail::update(world, STEP); // nothing moves
         const PairList pairs = pairs_of(world, true);
         REQUIRE(pairs.size() == 1);
-        rmp::Object *first = &grown;
-        rmp::Object *second = &near;
-        if (second < first) std::swap(first, second);
-        CHECK(pairs[0] == std::pair{ first, second });
+        // pairs_of() gives each pair lowest address first.
+        CHECK(((pairs[0].first == &grown && pairs[0].second == &near) ||
+               (pairs[0].first == &near && pairs[0].second == &grown)));
         CHECK(pairs_of(world, false) == pairs);
     }
 }

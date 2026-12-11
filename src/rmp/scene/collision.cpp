@@ -360,7 +360,7 @@ bool ray_circle(Vector2 from, Vector2 to, const Placed &circle, float *t,
     const double half = std::sqrt(gap / a); // half the chord, in t
     double hit = along - half;
     if (hit < 0) hit = along + half; // the origin is inside
-    if (!(hit >= 0 && hit <= 1)) return false;
+    if (!(hit >= 0) || !(hit <= 1)) return false;
 
     *t = static_cast<float>(hit);
     const double nx = mx + (dx * hit);
