@@ -277,8 +277,8 @@ void apply_cap(const int fps) {
 #else
     (void)fps;
 #endif
-    // RMP_COVERAGE_ON
 }
+// RMP_COVERAGE_ON
 
 float median_of(std::span<const float> seconds) {
     std::array<float, VSYNC_SAMPLES> sorted{};
