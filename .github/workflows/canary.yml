@@ -316,9 +316,9 @@ jobs:
           set -euo pipefail
           . /etc/os-release
           echo "$PRETTY_NAME"
-          gcc --version | head -1
-          clang --version | head -1
-          cmake --version | head -1
+          gcc --version | sed -n 1p
+          clang --version | sed -n 1p
+          cmake --version | sed -n 1p
           python3 --version
 
       - name: The configuration
@@ -516,8 +516,8 @@ jobs:
         run: |
           set -euo pipefail
           sw_vers
-          clang --version | head -1
-          cmake --version | head -1
+          clang --version | sed -n 1p
+          cmake --version | sed -n 1p
           python3 --version
 
       - name: The configuration
@@ -599,7 +599,7 @@ jobs:
           set -euo pipefail
           # shellcheck disable=SC1091
           . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          emcc --version | head -1
+          emcc --version | sed -n 1p
           python3 -W error::DeprecationWarning tools/configure.py
           python3 -W error::DeprecationWarning tools/rmp.py web
           ls -l build/web

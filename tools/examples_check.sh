@@ -83,13 +83,13 @@ done
 # Markdown link targets only -- `]( ... )`. Matching bare names anywhere in the
 # prose finds "raylib.c" inside "raylib.com", which is a false alarm in a gate,
 # and a gate that cries wolf gets switched off.
-for name in $(grep -oE '\]\([a-z0-9_./-]+\)' examples/README.md | sed 's/^](//; s/)$//' | sort -u); do
-  case "$name" in http*|../*) continue ;; esac
+while IFS= read -r name; do
+  case "$name" in ''|http*|../*) continue ;; esac
   if [ ! -e "examples/$name" ]; then
     fail "examples/README.md points at $name, which does not exist." \
          "Delete the row, or restore the file."
   fi
-done
+done < <(grep -oE '\]\([a-z0-9_./-]+\)' examples/README.md | sed 's/^](//; s/)$//' | sort -u)
 
 [ "$FAILED" -eq 0 ] || exit 1
 echo "  ok    $(find examples -type d -name src | wc -l | tr -d ' ') examples, each using the framework's entry point"

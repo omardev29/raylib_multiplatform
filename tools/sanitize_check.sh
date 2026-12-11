@@ -41,7 +41,7 @@ if ! command -v gcc >/dev/null 2>&1 || ! command -v g++ >/dev/null 2>&1; then
     echo "      The clang run is \`rmp test unit\`: the framework's Debug build is sanitized."
     exit 1
 fi
-echo "  compiler: $(g++ --version | head -1)"
+echo "  compiler: $(g++ --version | sed -n 1p)"
 
 echo "== sanitize =="
 mkdir -p "$BUILD"
@@ -70,8 +70,8 @@ out=$(RMP_REQUIRE_SANITIZERS=1 "$BUILD/unit_test" --test-suite-exclude="audio: d
 # What the run said that matters, or nothing: under set -e and pipefail, a
 # grep that finds none of it -- a test binary that died before printing a
 # line -- ended the script there, red and silent, before its FAIL.
-said() { printf '%s\n' "$out" | grep -E "$1" | head -60 || true; }
-if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q 'Status: SUCCESS'; then
+said() { grep -E "$1" <<< "$out" | sed -n '1,60p' || true; }
+if [ "$status" -ne 0 ] || ! grep -q 'Status: SUCCESS' <<< "$out"; then
   said 'runtime error|ERROR: AddressSanitizer|ERROR: LeakSanitizer|SUMMARY|#[0-9]+ |Status|ERROR:'
   echo "FAIL: the unit tests are not clean under ASan and UBSan (exit $status)"
   exit 1
@@ -79,7 +79,7 @@ fi
 said '^\[doctest\] test cases' | sed 's/^/  /'
 status=0
 out=$(RMP_REQUIRE_SANITIZERS=1 "$BUILD/ui_layout_test" 2>&1 < /dev/null) || status=$?
-if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -qx 'PASS'; then
+if [ "$status" -ne 0 ] || ! grep -qx 'PASS' <<< "$out"; then
   said 'runtime error|ERROR: AddressSanitizer|ERROR: LeakSanitizer|SUMMARY|#[0-9]+ |FAIL'
   echo "FAIL: the UI layout test is not clean under ASan and UBSan (exit $status)"
   exit 1

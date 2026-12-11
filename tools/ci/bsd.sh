@@ -175,7 +175,7 @@ finish() {
   upx_out=$(bash tools/upx_pack.sh "$target" "$ship")
   printf '%s\n' "$upx_out"
   after=$(wc -c < "$ship")
-  if printf '%s' "$upx_out" | grep -q "leaving the binary alone"; then
+  if grep -q "leaving the binary alone" <<< "$upx_out"; then
     [ "$after" -eq "$before" ] || ci_fail "upx declined but the binary changed size ($before -> $after)"
     echo "  ok    upx did not apply to $target; the binary is untouched"
   else

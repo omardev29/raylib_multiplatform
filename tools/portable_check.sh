@@ -19,7 +19,7 @@
 # Usage: tools/portable_check.sh          (from the repo root)
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 # What to look in: the things a developer runs, not the workflows. A workflow
 # step declares the OS it runs on, so GNU flags in a Linux job are correct.

@@ -109,7 +109,7 @@ FAMILY_FILES = {
     "windows": ".github/workflows/_windows.yml",
     "apple": ".github/workflows/_apple.yml",
     "bsd": "tools/ci/bsd.sh",
-    "web": ".github/workflows/_web.yml",
+    "web": "tools/ci/web.sh",
     "android": "raymob/app/build.gradle",
     "ios": "tools/configure.py",
 }

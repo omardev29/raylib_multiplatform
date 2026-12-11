@@ -126,7 +126,7 @@ build() {
     engine=libfuzzer
   elif [ "${RMP_REQUIRE_LIBFUZZER:-}" = 1 ]; then
     echo "FAIL: clang cannot link and run a libFuzzer program here, and RMP_REQUIRE_LIBFUZZER=1."
-    if [ -s "$BUILD/probe/log" ]; then sed 's/^/      /' "$BUILD/probe/log" | head -12; fi
+    if [ -s "$BUILD/probe/log" ]; then sed 's/^/      /' "$BUILD/probe/log" | sed -n '1,12p'; fi
     echo "      The pinned build image has clang 18 with compiler-rt."
     exit 1
   else
@@ -144,7 +144,7 @@ build() {
     cc=gcc
     cxx=g++
   fi
-  echo "== fuzz: build ($engine, $($cxx --version | head -1)) =="
+  echo "== fuzz: build ($engine, $($cxx --version | sed -n 1p)) =="
   # PLATFORM=Memory: raylib's headless platform, so nothing here asks for X11.
   # The three emptied flags are what a build directory would otherwise keep.
   RMP_REQUIRE_SANITIZERS=1 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Debug \

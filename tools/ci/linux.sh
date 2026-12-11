@@ -181,13 +181,13 @@ what_it_is() {
       # own libc and compiler-rt, 3.7 MB of the 4.6, and nothing took it back
       # out. -Wl,-s in CMakeLists.txt does now; this notices if it ever stops,
       # on the one job that builds natively for its own architecture.
-      if objdump -h "$bin" | grep -q '\.debug_'; then
+      if grep -q '\.debug_' <<< "$(objdump -h "$bin")"; then
         objdump -h "$bin" | grep '\.debug_'
         ci_fail "the release binary carries debug sections: is the -Wl,-s block still in CMakeLists.txt, and did check_linker_flag accept it?"
       fi ;;
     linux-x64-musl)
       # A musl binary asks for musl's libc.so and names no GLIBC_ symbol at all.
-      if objdump -T "$bin" | grep -q "GLIBC_"; then
+      if grep -q "GLIBC_" <<< "$(objdump -T "$bin")"; then
         objdump -p "$bin" | grep NEEDED
         ci_fail "this is linked against glibc, not musl"
       fi
@@ -197,9 +197,9 @@ what_it_is() {
     *-drm)
       # The point of the job: without this the build could quietly fall back
       # to the desktop backend and pass while proving nothing.
-      ldd "$bin" | grep -q libdrm || { ldd "$bin"; ci_fail "not linked against libdrm -- did PLATFORM=DRM take effect?"; }
+      grep -q libdrm <<< "$(ldd "$bin")" || { ldd "$bin"; ci_fail "not linked against libdrm -- did PLATFORM=DRM take effect?"; }
       # And GLFW must be gone: on DRM there is no windowing system to talk to.
-      if ldd "$bin" | grep -qE "libX11|libwayland"; then
+      if grep -qE "libX11|libwayland" <<< "$(ldd "$bin")"; then
         ldd "$bin"
         ci_fail "still linked against a windowing system"
       fi
@@ -482,7 +482,7 @@ vkms() {
     sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" < /dev/null \
       || ci_fail "no linux-modules-extra for $(uname -r) in the archive"
   fi
-  modinfo vkms 2>&1 | head -3 || echo "  (this kernel has no vkms module)"
+  modinfo vkms 2>&1 | sed -n '1,3p' || echo "  (this kernel has no vkms module)"
   sudo modprobe vkms || ci_fail "the runner kernel cannot load vkms"
   # The runner has a display of its own beside vkms, numbered before or after
   # it as the provider pleases (Hyper-V's was card1 on Azure; vkms is card1 on
@@ -584,8 +584,8 @@ drm_run() {
   local ldd_out
   ldd_out=$(docker run --rm --network none -v "$PWD:/work" -w /work --entrypoint ldd \
     "$image" "build/debug-drm/$name")
-  printf '%s\n' "$ldd_out" | grep -q libdrm || { printf '%s\n' "$ldd_out"; ci_fail "not linked against libdrm"; }
-  if printf '%s\n' "$ldd_out" | grep -qE "libX11|libwayland"; then
+  grep -q libdrm <<< "$ldd_out" || { printf '%s\n' "$ldd_out"; ci_fail "not linked against libdrm"; }
+  if grep -qE "libX11|libwayland" <<< "$ldd_out"; then
     printf '%s\n' "$ldd_out"
     ci_fail "a windowing system was linked"
   fi

@@ -21,7 +21,7 @@
 # Usage: tools/header_check.sh          (from the repo root)
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 # The generated header has to exist, or every header fails for a reason that
 # has nothing to do with this check.
@@ -52,7 +52,7 @@ CPP
     echo "  ok    rmp/$name"
   else
     echo "  FAIL  rmp/$name — alone, it does not compile or does not reach the config"
-    echo "$out" | head -5 | sed 's/^/          /'
+    echo "$out" | sed -n '1,5p' | sed 's/^/          /'
     fails=$((fails + 1))
   fi
 done

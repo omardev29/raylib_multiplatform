@@ -77,7 +77,8 @@ GATES = {
     "sanitize_check.sh": "here",
     "seam_check.sh": "here",
     "shell_pattern_check.sh": "configure_test.py::ShellPatternCheckTest: the pattern, across "
-                              "a continued line, in a workflow's run block; and the tree",
+                              "a continued line, in a workflow's run block; each early reader "
+                              "under pipefail, and the e2e verdict that had one; and the tree",
     "shipped_check.sh": "here",
     "style_check.sh": "here",
     "versions_check.sh": "configure_test.py::VersionsCheckRunImageTest: a digest planted in "

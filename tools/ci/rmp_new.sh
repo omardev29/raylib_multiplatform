@@ -81,7 +81,7 @@ fi
 # A game has no golden frame: the boot, the pixels and a clean exit.
 OUT=$(./rmp test render 2>&1) || { printf '%s\n' "$OUT"; ci_fail "rmp test render, in the game"; }
 printf '%s\n' "$OUT"
-printf '%s\n' "$OUT" | grep -q "no golden hash" \
+grep -q "no golden hash" <<< "$OUT" \
   || ci_fail "the game compared a golden frame it should not have"
 xvfb-run -a -s "-screen 0 1280x720x24" ./rmp test smoke
 
@@ -94,20 +94,20 @@ xvfb-run -a -s "-screen 0 1280x720x24" ./rmp test smoke
 ci_stage "The game's own tests, with tests/game/ and without"
 RAN='^\[doctest\] test cases: *[1-9][0-9]* \| *[1-9][0-9]* passed \| *0 failed'
 OUT=$(./rmp test unit 2>&1) || { printf '%s\n' "$OUT"; ci_fail "rmp test unit, in the game"; }
-printf '%s\n' "$OUT" | grep -Eq "$RAN" || {
+grep -Eq "$RAN" <<< "$OUT" || {
   printf '%s\n' "$OUT"; ci_fail "rmp test unit ran no test of the game"; }
 OUT=$(bash tools/ci/lint.sh game_tests 2>&1) || {
   printf '%s\n' "$OUT"; ci_fail "the game's CI failed its own tests"; }
-printf '%s\n' "$OUT" | grep -Eq "$RAN" || {
+grep -Eq "$RAN" <<< "$OUT" || {
   printf '%s\n' "$OUT"; ci_fail "the game's CI ran no test of the game"; }
 echo "  ok    tests/game/ runs, under rmp test unit and in the game's CI"
 mv tests/game "$SCRATCH/ci_game_tests"
 OUT=$(./rmp test unit 2>&1) || { printf '%s\n' "$OUT"; ci_fail "rmp test unit, with no tests/game/"; }
-printf '%s\n' "$OUT" | grep -q 'skip  nothing matches tests/game/' || {
+grep -q 'skip  nothing matches tests/game/' <<< "$OUT" || {
   printf '%s\n' "$OUT"; ci_fail "rmp test unit did not say there was nothing"; }
 OUT=$(bash tools/ci/lint.sh game_tests 2>&1) || {
   printf '%s\n' "$OUT"; ci_fail "the game's CI failed with no tests/game/"; }
-printf '%s\n' "$OUT" | grep -q 'skip  no tests/game' || {
+grep -q 'skip  no tests/game' <<< "$OUT" || {
   printf '%s\n' "$OUT"; ci_fail "the game's CI did not say there was nothing"; }
 cmake --preset lint > /dev/null
 mv "$SCRATCH/ci_game_tests" tests/game
@@ -177,7 +177,7 @@ for f in .github/workflows/ci.yml .gitlab-ci.yml; do
   if OUT=$(python3 tools/configure.py --check 2>&1); then
     ci_fail "--check passed a $f whose triggers the .toml does not ask for"
   fi
-  printf '%s\n' "$OUT" | grep -q 'rmp.toml:[0-9]*: on_push = false' || {
+  grep -q 'rmp.toml:[0-9]*: on_push = false' <<< "$OUT" || {
     printf '%s\n' "$OUT"; ci_fail "the refusal of $f does not point at [ci] on_push"; }
   echo "  ok    a $f the .toml does not ask for is refused at its line"
   # Written again from the .toml, so the next file is the only one wrong.

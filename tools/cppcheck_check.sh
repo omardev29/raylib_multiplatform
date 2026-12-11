@@ -36,7 +36,7 @@
 #                                      and include paths -- the tests' probes
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 # Suppressed everywhere, or for one file, and why. THE LIST ONLY SHRINKS.
 SUPPRESS=(
@@ -103,7 +103,7 @@ cppcheck --version
 
 jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
 flags=(--std=c++20 -D__cplusplus=202002L --inline-suppr -q "-j$jobs"
-       --enable=warning,style,performance,portability,information
+       "--enable=warning,style,performance,portability,information"
        --template='{file}:{line}:{column}: {severity}: {message} [{id}]')
 for s in "${SUPPRESS[@]}"; do flags+=("--suppress=$s"); done
 

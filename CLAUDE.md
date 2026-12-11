@@ -473,12 +473,18 @@ here so that nobody "fixes" one back.
   and BSD jobs are scripts (`linux.sh`, `bsd.sh`, and `bsd_vm.sh`, which runs
   in the VM; `alpine.sh`, which starts musl inside the Alpine run image), and
   so are `ci.yml`'s `config`, `lint` and `rmp_new` (`config.sh`, `lint.sh`,
-  `rmp_new.sh`); the rest of the workflows follow. `lint.sh` is a stage per
-  function and a `STAGES` list that gives each to `all` or to the `framework`
-  alone -- what a game's CI skips -- and `rmp ci lint STAGE` runs one, which
-  is how `rmp_new` runs a game's own tests the way its CI does. What a
+  `rmp_new.sh`), its `tidy`, `examples`, `e2e`, `coverage`, `deep` and `docs`
+  (Omar, 2026-12-10: a script each, of the same name), the web and Android
+  jobs (`web.sh build` and `boot`, `android.sh build` and `guard`, the upload
+  key from the service's secrets), and windows-x64 built with MinGW-w64 and
+  started under Wine (`windows.sh mingw`, GitLab's); the rest of the
+  workflows follow. A job of stages -- `lint.sh` and the framework's six --
+  is a function per stage and a `STAGES` list that gives each to `all` or to
+  the `framework` alone -- what a game's CI skips -- run by
+  `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how
+  `rmp_new` runs a game's own tests the way its CI does. What a
   workflow's step was held to, its script is held to: shellcheck over
-  `tools/ci/` in the lint job, every gate that read the workflows reads the
+  `tools/` and `tools/ci/` in the lint job, every gate that read the workflows reads the
   scripts they run (`job_code()`, `ci_scripts_called()`, `ci_script_images()`
   in `tests/configure_test.py`; `job_steps()` and `game_view()`, the stages of
   `lint.sh` and what a game reaches of it, in `tests/rmp_test.py`), and a
@@ -489,17 +495,23 @@ here so that nobody "fixes" one back.
   (`sync_gitlab_rules()`, as `ci.yml`'s triggers): a config job runs
   `configure.py --print-gitlab` in the build image and starts what it prints
   as a child pipeline -- `rmp ci lint` (GitHub's lint job), `rmp ci rmp_new`
-  in the framework, `rmp ci linux release <target>` for every
+  and the framework's `tidy`, `examples`, `e2e`, `coverage`, `deep` and
+  `docs` in the framework, `rmp ci linux release <target>` for every
   enabled Linux target on GitLab's hosted runners of its architecture, musl
   started by `tools/ci/alpine.sh` in the Alpine run image as the job's own
-  image -- with every image by the digest `FROZEN_VERSIONS.md` pins
-  (`versions_check.sh` reads `.gitlab-ci.yml` too). What GitLab cannot run, or
-  not yet, is a job that says so and passes: DRM is built but not started
-  (vkms is a kernel module a container cannot load), riscv64 is the cross
-  build, the BSDs need KVM GitLab's runners do not have, and the families
-  still in GitHub's YAML -- and the framework's tidy, examples, e2e,
-  coverage, deep and docs jobs -- follow as they move into `tools/ci/`
-  (`GitlabPipelineTest`). `"gitlab"` in `[deploy] destinations` stays refused
+  image, `rmp ci web build`, `rmp ci android build` (the upload key in the
+  project's masked CI/CD variables, GitHub's secrets' names) and
+  windows-x64 built with MinGW-w64 and started under Wine (`rmp ci windows
+  mingw`; Omar, 2026-12-10) -- with every image by the digest
+  `FROZEN_VERSIONS.md` pins (`versions_check.sh` reads `.gitlab-ci.yml` too),
+  and what GitHub uploads kept as artifacts. What GitLab cannot run, or not
+  yet, is a job that says so and passes: DRM is built but not started (vkms
+  is a kernel module a container cannot load), riscv64 is the cross build,
+  the web is built and not booted (Playwright needs Node 20, which no pinned
+  image carries), what a Windows release ships is built on Windows, the BSDs
+  need KVM GitLab's runners do not have (left for later, Omar, 2026-12-10),
+  and Apple follows as it moves into `tools/ci/` (`GitlabPipelineTest`).
+  Firebase stays GitHub's alone (Omar, 2026-12-10). `"gitlab"` in `[deploy] destinations` stays refused
   until a release can be published from there.
 - **A BSD job fails, saying why, on a machine that cannot hold its VM**
   (Omar, 2026-12-09). `rmp ci bsd prepare` asks the runner before the VM
@@ -906,7 +918,16 @@ here so that nobody "fixes" one back.
   so it is `tools/shell_pattern_check.sh` now, in `rmp test` and in `lint`,
   and it went red on those two the day it existed. A line continued with `\`
   is read as one: `A && B \` over `|| C` passed it until 2026-10-11 (shellcheck
-  says SC2015 there, and nothing runs shellcheck over `tools/`). Two disagreeing checks on
+  says SC2015 there, and nothing ran shellcheck over `tools/` until 2026-12-10;
+  the lint job does now, over every script of `tools/` and `tools/ci/`). The
+  same gate refuses, under pipefail, a pipe into a reader that stops early --
+  `head`, `grep -q`, `-m`, `-l` (Omar, 2026-12-10): `printf '%s\n' "$out" |
+  grep -q X` answers no when grep finds X first and the writer dies of SIGPIPE
+  with the rest, status 141 -- examples_build.sh's e2e verdict failed
+  `ui/11_localization` 3 runs of 5 on GitHub's runner that way, with the mark
+  in its log, after the shape had been fixed twice one line at a time. Write
+  `grep -q X <<< "$out"`, `<<< "$(cmd)"`, or `sed -n '1,Np'` for `head`.
+  Two disagreeing checks on
   `[dev] compiler` would have made `mingw` unusable, and the configure tests
   found it the day they existed. A context window ends; a gate does not.
 - **Every release binary has a size budget, and growing it is a decision.**

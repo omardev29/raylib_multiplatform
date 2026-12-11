@@ -55,7 +55,7 @@ while IFS= read -r pat; do
       echo
     fi
     echo "  pattern $pat"
-    echo "$HITS" | sed 's/^/    /'
+    awk '{ print "    " $0 }' <<< "$HITS"
     FOUND=1
   fi
 done <<EOF
@@ -77,7 +77,7 @@ if [ -n "$IGNORED_BUT_TRACKED" ]; then
   echo "FAIL: these files are tracked AND matched by .gitignore."
   echo "      Ignore rules do not apply to files git already tracks, so this"
   echo "      is either a leftover \`git add\` or a wrong rule."
-  echo "$IGNORED_BUT_TRACKED" | sed 's/^/    /'
+  awk '{ print "    " $0 }' <<< "$IGNORED_BUT_TRACKED"
   exit 1
 fi
 

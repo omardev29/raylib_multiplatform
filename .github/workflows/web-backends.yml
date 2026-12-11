@@ -126,7 +126,7 @@ jobs:
           PY
           )
           echo "$CMD" | tr ' ' '\n' | grep -E '^-D(PLATFORM|GRAPHICS)' | sort || true
-          if ! echo "$CMD" | grep -q -- "-D${{ matrix.expect_define }}"; then
+          if ! grep -q -- "-D${{ matrix.expect_define }}" <<< "$CMD"; then
             echo "FAIL: rcore.c was not compiled with -D${{ matrix.expect_define }}"
             echo "      [web] backend = ${{ matrix.backend }} did not reach raylib."
             exit 1

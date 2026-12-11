@@ -55,7 +55,7 @@
 #                                   which is how the tests watch it go red
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 python3 - "$@" <<'PY'
 import pathlib

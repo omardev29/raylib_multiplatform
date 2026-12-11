@@ -10,15 +10,16 @@
 #
 # A stage is a function lint_<name>, and STAGES says which run and where:
 # `all` in the framework and in every game made from it, `framework` in the
-# framework alone -- the tests of tools a game does not have, and the gates
-# over code a game does not write. tests/rmp_test.py reads both, the list and
-# each function, to hold every stage of `rmp test` to the step here that
-# runs it (StagesAgreeWithLintTest).
+# framework alone (tools/ci/stages.sh runs them). tests/rmp_test.py reads both,
+# the list and each function, to hold every stage of `rmp test` to the step
+# here that runs it (StagesAgreeWithLintTest).
 
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tools/ci/lib.sh
 . tools/ci/lib.sh
+# shellcheck source=tools/ci/stages.sh
+. tools/ci/stages.sh
 ci_trap
 
 STAGES=(
@@ -90,9 +91,11 @@ lint_actionlint() {
   # pattern straight through as a filename.
   actionlint -color
   echo "PASS: actionlint clean (with shellcheck)"
-  # And the scripts the jobs run, which actionlint does not open.
-  shellcheck -x tools/ci/*.sh
-  echo "PASS: shellcheck clean over tools/ci/"
+  # And the scripts the jobs and rmp run, which actionlint does not open:
+  # tools/ci/, and every script of tools/ -- 19 findings had gathered there,
+  # one of them a local that named the one before it (mutation.sh).
+  shellcheck -x tools/*.sh tools/ci/*.sh
+  echo "PASS: shellcheck clean over tools/ and tools/ci/"
 }
 
 # What actionlint cannot see: it reads one file at a time, so a reusable
@@ -484,48 +487,4 @@ lint_cppcheck() {
 
 # ---------------------------------------------------------------------------
 
-# The framework, or a game. Anything but those two words stops here: a stage
-# gated on a value nobody checked is a stage that quietly never runs.
-MODE=$(python3 tools/rmp.py --mode)
-case "$MODE" in
-  framework|game) ;;
-  *) ci_fail "tools/rmp.py --mode said '$MODE', not framework or game" ;;
-esac
-
-scope_of() {
-  local entry
-  for entry in "${STAGES[@]}"; do
-    if [ "${entry#* }" = "$1" ]; then
-      echo "${entry%% *}"
-      return 0
-    fi
-  done
-  return 1
-}
-
-run_stage() {
-  local scope
-  scope=$(scope_of "$1") || {
-    echo "usage: rmp ci lint [STAGE ...]" >&2
-    echo "  no stage called '$1'. These exist:" >&2
-    printf '    %s\n' "${STAGES[@]#* }" >&2
-    exit 2
-  }
-  if [ "$scope" = framework ] && [ "$MODE" != framework ]; then
-    echo "  skip  $1: the framework's alone"
-    return 0
-  fi
-  "lint_$1"
-}
-
-if [ "$#" -eq 0 ]; then
-  for entry in "${STAGES[@]}"; do
-    run_stage "${entry#* }"
-  done
-else
-  for name in "$@"; do
-    run_stage "$name"
-  done
-fi
-ci_stage_end
-echo "PASS: lint ($MODE)"
+ci_stages lint "$@"

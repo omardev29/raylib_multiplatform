@@ -15,7 +15,7 @@
 # Usage:  tools/test_locales.sh <dir>        then  LOCPATH=<dir> ./build/debug/unit_test
 
 set -uo pipefail
-cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 
 out=${1:?usage: tools/test_locales.sh <dir>}
 if ! command -v localedef >/dev/null 2>&1; then
