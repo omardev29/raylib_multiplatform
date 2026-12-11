@@ -1077,7 +1077,33 @@ here so that nobody "fixes" one back.
   caches to the end) is not a leak. LeakSanitizer holds every Debug run to it;
   valgrind 3.22 over the unit tests and every example, headless and through
   GLFW and Mesa, found none of ours on 2026-12-11.
-- **Ownership is RAII, everywhere, public headers included.** No owning raw
+- **`[dev] sanitize = ["valgrind"]` puts every Debug program rmp starts under
+  memcheck** (Omar, 2026-12-11). It is no flag of the compiler: CMake leaves
+  the build as it is and defines `RMP_SANITIZE_VALGRIND` -- never
+  `RMP_SANITIZE`, which says a sanitizer's runtime is linked, and
+  `src/rmp/app/console.cpp` calls it. `rmp run`, the programs of `rmp test`,
+  the smoke's two boots, `rmp doctor report` and `tools/examples_build.sh`'s
+  boots start under `valgrind --leak-check=full
+  --errors-for-leak-kinds=definite,indirect --error-exitcode=99` (`VALGRIND` in
+  `tools/rmp.py`; `ValgrindRunTest` holds the script's copy to it), and the
+  smoke reads memcheck's reports as it reads ASan's. Never beside "address",
+  which replaces malloc too (`configure.py` refuses it); beside "undefined" it
+  is fine. Linux and FreeBSD: elsewhere `configure.py` warns and the programs
+  start without it, and a machine without valgrind is told once -- except
+  under `RMP_REQUIRE_SANITIZERS=1`, which refuses. Each night `rmp ci nightly
+  valgrind` (`tools/ci/nightly.sh`) runs the unit tests and every example's
+  boot under it, with the .toml put back however the run ends; the build
+  image carries valgrind and `libc6-dbg`, whose symbols valgrind needs to
+  start at all, and what memcheck finds is a finding of kind `valgrind`
+  (`tools/finding.py`). rr is listed by `rmp doctor` and is not in the image
+  (Omar, 2026-12-11): it needs the processor's counters, which GitHub's
+  runners and WSL2 do not give. `rmp doctor report` runs the game's debug
+  build 600 frames with every allocation's whole stack and writes
+  `build/report/report.txt` -- the machine, its display and GL variables (a
+  fixed list, `REPORT_ENV`: the environment can hold a token), glxinfo, the GL
+  packages, the frames a second, the log and any sanitizer's report whole --
+  for a run on a machine nobody here can reach.
+- **Ownership is RAII, everywhere, public headers included.**- **Ownership is RAII, everywhere, public headers included.** No owning raw
   pointer, no bare `new`/`delete`/`malloc`/`free` under `include/rmp/` or
   `src/rmp/`; `tools/ownership_check.sh` is the ratchet and its exception list
   only shrinks. **No raw pointer and no C string in a declaration a game can
