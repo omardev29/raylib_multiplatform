@@ -153,7 +153,7 @@ change. A new header search path goes in FOUR places, not one: the `rmp`
 library target in the root `CMakeLists.txt` (every CMake target inherits it),
 `raymob/app/src/main/cpp/CMakeLists.txt` (Android), `HEADER_SEARCH_PATHS` in
 `tools/configure.py` (iOS), and the MSVC syntax pass in
-`.github/workflows/_windows.yml`. `tests/configure_test.py` compares the four.
+`tools/ci/windows_native.ps1`. `tests/configure_test.py` compares the four.
 
 **Warn once, never per frame.** A diagnostic the game can trigger every frame
 goes through `RMP_REPORT_ONCE(fmt, ...)` / `RMP_REPORT_ONCE_KEYED(key, fmt, ...)`

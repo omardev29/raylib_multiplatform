@@ -480,8 +480,14 @@ here so that nobody "fixes" one back.
   started under Wine (`windows.sh mingw`, GitLab's), and a release's assets
   and its itch.io channels (`release.sh assemble`: one line per target, flat,
   SHA256SUMS of what is attached; `itch.sh check` and `push`) -- the action
-  that publishes a GitHub release stays in `_release.yml`, GitHub's own; the
-  rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
+  that publishes a GitHub release stays in `_release.yml`, GitHub's own --
+  and the Windows jobs built on Windows (`windows_native.ps1 x64`, `clang`,
+  `rmp` and `arm64`): PowerShell 7, which `rmp ci` starts for a
+  `tools/ci/<job>.ps1`, on `tools/ci/lib.ps1` -- lib.sh's words in
+  PowerShell, and `ci_with_env` for a stage whose environment (MSVC's, the
+  boot's PATH) no later stage may see -- where a part a game skips begins
+  `if (-not (is_framework)) { ... return }`, which `game_view()` reads as it
+  reads STAGES; the rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
   is a function per stage and a `STAGES` list that gives each to `all` or to
   the `framework` alone -- what a game's CI skips -- run by
   `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how
@@ -1088,7 +1094,7 @@ here so that nobody "fixes" one back.
   report sink `begin_run()` installs) -- in an e2e shot too -- and a boot that
   reported one fails: `rmp test smoke`, a game's included, every boot in
   `examples_build.sh`, `render_check.sh`, `shipped_check.sh` and every boot step
-  CI runs under a frame budget (`tools/ci/linux.sh`, `_windows.yml`, the iOS
+  CI runs under a frame budget (`tools/ci/linux.sh`, `tools/ci/windows_native.ps1`, the iOS
   simulator's) require `RAY_TEST_REPORTS=0` -- a game in plain C, with no
   `src/rmp/`, prints no count and is spared (`EveryBootRequiresNoReportTest`).
   The web boots with no frame budget and prints none.
@@ -1364,7 +1370,7 @@ Each of these was a real bug, found by reproducing rather than by reading.
   the tests, every example) inherits; Android builds through
   `raymob/app/src/main/cpp/CMakeLists.txt`; iOS through a generated Xcode
   project whose `HEADER_SEARCH_PATHS` live in `tools/configure.py`; and the
-  MSVC syntax pass over `examples/` in `_windows.yml` has its own. cute_aseprite
+  MSVC syntax pass over `examples/` in `tools/ci/windows_native.ps1` has its own. cute_aseprite
   and cute_tiled went into the first one only, and the matrix came back with
   `fatal error: 'cute_tiled.h' file not found` from iOS and
   `'cute_aseprite.h' file not found` from Android — twenty minutes after the

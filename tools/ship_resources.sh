@@ -10,8 +10,8 @@
 # that says why, the way the cross-compiled targets' archives do.
 #
 # One file, called by every POSIX packaging step (tools/ci/linux.sh,
-# _apple.yml, tools/ci/bsd.sh) and by tools/shipped_check.sh; _windows.yml says the same in
-# PowerShell. Runnable here:
+# _apple.yml, tools/ci/bsd.sh) and by tools/shipped_check.sh; tools/ci/windows_native.ps1
+# says the same in PowerShell. Runnable here:
 #
 #     sh tools/ship_resources.sh package
 #

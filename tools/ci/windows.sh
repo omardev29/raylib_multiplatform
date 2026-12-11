@@ -8,8 +8,8 @@
 #                           folder under Wine, on Xvfb and Mesa's llvmpipe
 #
 # GitLab's Windows job. What a release ships for windows-x64 is GitHub's:
-# built on Windows with the compiler [windows] says (.github/workflows/
-# _windows.yml), and held to its size line there; this .exe is MinGW's, so
+# built on Windows with the compiler [windows] says (tools/ci/
+# windows_native.ps1), and held to its size line there; this .exe is MinGW's, so
 # that line is not its. Wine is not Windows: this proves the code builds with
 # a second toolchain and starts on the Win32 API Wine gives it.
 
