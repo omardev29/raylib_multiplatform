@@ -1344,6 +1344,30 @@ TEST_CASE_FIXTURE(Fixture, "an object that starts inside a wall gets out of it")
     CHECK(escaping.position.x == doctest::Approx(250));
 }
 
+TEST_CASE_FIXTURE(Fixture,
+                  "a ray that grazes a disc touches it, and one from its edge "
+                  "inwards hits it there") {
+    // The two edges of a circle's ray test: the line exactly one radius from
+    // the centre is a hit with the normal straight out, and a ray that starts
+    // on the circle and goes in hits it at distance 0 -- where it enters, not
+    // where it leaves. Every number is exact in a float and a double alike.
+    // Weekly mutation run, #63.
+    World world;
+    auto &disc = world.spawn({ .position = { 0, 0 }, .shape = rmp::circle(10) });
+    const rmp::RayHit graze = world.raycast({ -100, 10 }, { 100, 10 });
+    REQUIRE(static_cast<bool>(graze));
+    CHECK(graze.object == disc.handle());
+    CHECK(graze.point.x == doctest::Approx(0));
+    CHECK(graze.point.y == doctest::Approx(10));
+    CHECK(graze.normal.y == doctest::Approx(1));
+    const rmp::RayHit edge = world.raycast({ -10, 0 }, { 10, 0 });
+    REQUIRE(static_cast<bool>(edge));
+    CHECK(edge.object == disc.handle());
+    CHECK(edge.point.x == doctest::Approx(-10));
+    CHECK(edge.distance == doctest::Approx(0));
+    CHECK(edge.normal.x == doctest::Approx(-1));
+}
+
 // One step of 1/16 s is exact in a float, so every distance below is too.
 constexpr float STEP = 0.0625F;
 
@@ -1425,8 +1449,11 @@ TEST_CASE_FIXTURE(Fixture,
                   "in the world, and leaves in one step, leaves") {
     // Touching is inside, for the sweep: a ray from the very edge of the grown
     // wall hits it at t = 0, and a rewind to t = 0 kept a mover that was only
-    // leaving where it was, frame after frame. And inside is asked of the
-    // wall where it is, not where the origin is. Weekly mutation run, #63.
+    // leaving where it was, frame after frame. (Against a box the broad phase
+    // already drops a pair whose boxes only touch; a disc left diagonally is
+    // the case that reaches the sweep, its box well inside the wall's.) And
+    // inside is asked of the wall where it is, not where the origin is.
+    // Weekly mutation run, #63.
     struct Way {
         rmp::Shape wall;
         rmp::Shape mover;
@@ -1435,7 +1462,8 @@ TEST_CASE_FIXTURE(Fixture,
         Vector2 velocity;
     };
     const auto ways = std::to_array<Way>({
-        // Against the side of a box, then its top, then against a disc.
+        // Against the side of a box, then its top, then against a disc, away
+        // along the 3-4-5 line from its centre: 15^2 + 20^2 = 25^2, exactly.
         { rmp::rect({ 20, 40 }),
           rmp::rect({ 10, 10 }),
           { 0, 0 },
@@ -1446,7 +1474,7 @@ TEST_CASE_FIXTURE(Fixture,
           { 0, 0 },
           { 0, 25 },
           { 0, 3200 } },
-        { rmp::circle(20), rmp::circle(5), { 0, 0 }, { 25, 0 }, { 3200, 0 } },
+        { rmp::circle(20), rmp::circle(5), { 0, 0 }, { 15, 20 }, { 1920, 2560 } },
         // Inside, far from the origin, both ways.
         { rmp::rect({ 40, 400 }),
           rmp::rect({ 8, 8 }),
