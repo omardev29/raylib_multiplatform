@@ -476,9 +476,12 @@ here so that nobody "fixes" one back.
   `rmp_new.sh`), its `tidy`, `examples`, `e2e`, `coverage`, `deep` and `docs`
   (Omar, 2026-12-10: a script each, of the same name), the web and Android
   jobs (`web.sh build` and `boot`, `android.sh build` and `guard`, the upload
-  key from the service's secrets), and windows-x64 built with MinGW-w64 and
-  started under Wine (`windows.sh mingw`, GitLab's); the rest of the
-  workflows follow. A job of stages -- `lint.sh` and the framework's six --
+  key from the service's secrets), windows-x64 built with MinGW-w64 and
+  started under Wine (`windows.sh mingw`, GitLab's), and a release's assets
+  and its itch.io channels (`release.sh assemble`: one line per target, flat,
+  SHA256SUMS of what is attached; `itch.sh check` and `push`) -- the action
+  that publishes a GitHub release stays in `_release.yml`, GitHub's own; the
+  rest of the workflows follow. A job of stages -- `lint.sh` and the framework's six --
   is a function per stage and a `STAGES` list that gives each to `all` or to
   the `framework` alone -- what a game's CI skips -- run by
   `tools/ci/stages.sh`, and `rmp ci lint STAGE` runs one, which is how
