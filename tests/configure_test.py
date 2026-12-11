@@ -937,9 +937,9 @@ class ProductionBuildEverywhereTest(unittest.TestCase):
         self.assertRegex(text, r'CMAKE_BUILD_TYPE STREQUAL "Debug"')
 
     def test_the_msvc_syntax_pass_defines_both(self):
-        text = (REPO / ".github" / "workflows" / "_windows.yml").read_text()
+        text = job_code(REPO / ".github" / "workflows" / "_windows.yml", "x64")
         for flag in ("/DRMP_PRODUCTION_BUILD=0", "/DRMP_RESOURCES_PATH="):
-            self.assertTrue(flag in text, f"_windows.yml does not pass {flag}")
+            self.assertTrue(flag in text, f"windows-x64's MSVC pass does not pass {flag}")
 
     def test_the_entry_point_refuses_a_build_system_that_forgot(self):
         text = (REPO / "src" / "rmp" / "app" / "app.cpp").read_text()
@@ -2039,6 +2039,17 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
                 self.assertIn("tools/size_check.py", step)
                 called = re.search(r"python3? tools/size_check\.py (\"[^\"]+\"|\S+) (.*)", step)
                 self.assertIsNotNone(called, step)
+                body = ps1_job_function(job_block(WORKFLOW_DIR / wf, job))
+                if body is not None:
+                    # windows_native.ps1's size_and_toml measures what the job's
+                    # function names, once that function has packed it.
+                    self.assertEqual(called.group(1), "$Target")
+                    self.assertEqual(called.group(2).split(),
+                                     ['"build/release/$Name.exe"', '"package/$Name.exe"'])
+                    self.assertIn(f'size_and_toml "{target}" $name', body)
+                    self.assertLess(body.index('ci_stage "Package"'), body.index("size_and_toml"),
+                                    "the size is read before the binary is final")
+                    continue
                 if called.group(1) == '"$target"' and target != "$target":
                     # A script's stage measures the target its job hands it.
                     block = job_block(WORKFLOW_DIR / wf, job)
@@ -2075,7 +2086,7 @@ class ReleaseJobsHoldTheirSizeTest(unittest.TestCase):
                 # the script that does its target: release, board, finish, or
                 # the web's and Android's build.
                 ships = re.search(r"zip -q?r [^\n]*-build\.zip|-DestinationPath \S*-build\.zip|"
-                                  r"bundleRelease", block) or \
+                                  r"bundleRelease", block + (ps1_job_function(block) or "")) or \
                     re.search(r"rmp ci linux release |tools/ci/linux\.sh board |rmp ci bsd finish |"
                               r"rmp ci web build|rmp ci android build", block)
                 if ships:
@@ -4656,7 +4667,7 @@ class ReleaseStartsFromAnyFolderTest(unittest.TestCase):
         self.assertNotIn("-w /app", alpine)
 
     def test_windows_starts_the_exe_from_another_folder_next_to_its_pack(self):
-        text = (self.WORKFLOWS / "_windows.yml").read_text()
+        text = job_code(self.WORKFLOWS / "_windows.yml", "x64")
         self.assertIn("Copy-Item resources/resources.rres build/release/resources/", text)
         self.assertIn("Start-Process -FilePath $exe -WorkingDirectory $elsewhere", text)
 
@@ -6935,7 +6946,7 @@ class MsvcUtf8Test(unittest.TestCase):
         self.assertEqual(self.CMAKE.count("/utf-8>"), 2)
 
     def test_the_msvc_pass_over_the_examples_reads_utf8(self):
-        workflow = (REPO / ".github" / "workflows" / "_windows.yml").read_text()
+        workflow = job_code(REPO / ".github" / "workflows" / "_windows.yml", "x64")
         passes = [line for line in workflow.splitlines() if re.search(r"&\s*cl\b.*/Zs", line)]
         self.assertTrue(passes)
         for line in passes:
@@ -9973,7 +9984,7 @@ class VendoredHeaderPathsTest(unittest.TestCase):
         "CMakeLists.txt": "CMakeLists.txt",
         "Android CMakeLists": "raymob/app/src/main/cpp/CMakeLists.txt",
         "iOS (configure.py)": "tools/configure.py",
-        "the MSVC examples pass": ".github/workflows/_windows.yml",
+        "the MSVC examples pass": "tools/ci/windows_native.ps1",
     }
 
     # The bare thirdparty root, spelled the way each build spells an include
@@ -11338,18 +11349,59 @@ def job_block(path: Path, job: str) -> str:
     return "\n".join(out)
 
 
+# `rmp ci <job>` -- through the POSIX launcher, rmp.ps1 or rmp.cmd -- and a
+# script of tools/ci/ named by its path, in bash or in PowerShell.
+CI_CALL_RE = re.compile(r"\brmp(?:\.ps1|\.cmd)? ci ([a-z0-9_]+)")
+CI_PATH_RE = re.compile(r"tools/ci/([a-z0-9_]+)\.(?:sh|ps1)")
+
+
+def ci_script(name: str) -> Path | None:
+    """tools/ci/<name>.sh or .ps1, whichever is there -- what `rmp ci` runs."""
+    for suffix in (".sh", ".ps1"):
+        path = REPO / "tools" / "ci" / f"{name}{suffix}"
+        if path.is_file():
+            return path
+    return None
+
+
+def ps1_function(code: str, name: str) -> str:
+    """The body of `function NAME` in a tools/ci/ PowerShell script, to the
+    `}` that closes it at the start of a line: what one of its jobs runs
+    (`rmp ci windows_native x64` runs `x64`)."""
+    found = re.search(rf"^function {re.escape(name)}\b[^\n]*\{{\n(.*?)^\}}", code, re.M | re.S)
+    if not found:
+        raise AssertionError(f"no function {name!r}")
+    return found.group(1)
+
+
+def ps1_job_function(block: str) -> str | None:
+    """The function of windows_native.ps1 a workflow job's block runs, or None."""
+    called = re.search(r"\brmp\.ps1 ci windows_native ([a-z0-9_]+)", block)
+    if not called:
+        return None
+    code = (REPO / "tools" / "ci" / "windows_native.ps1").read_text()
+    # The script's last switch names the function for each job it takes.
+    runs = re.search(rf'^\s*"{re.escape(called.group(1))}" \{{ ([a-z0-9_]+) \}}', code, re.M)
+    if not runs:
+        raise AssertionError(f"windows_native.ps1 takes no job {called.group(1)!r}")
+    return ps1_function(code, runs.group(1))
+
+
 def ci_scripts_called(text: str) -> list[Path]:
     """The tools/ci/ scripts `text` calls -- as `rmp ci <job>` or by their
-    path -- and, in turn, the ones they call, each once."""
+    path -- and, in turn, the ones they call, each once: a PowerShell job's
+    lib.ps1 as a bash job's lib.sh."""
     seen: list[Path] = []
     todo = [text]
     while todo:
         body = without_comments(todo.pop())
-        names = re.findall(r"\brmp ci ([a-z0-9_]+)", body) + \
-            re.findall(r"tools/ci/([a-z0-9_]+)\.sh", body)
+        names = CI_CALL_RE.findall(body) + CI_PATH_RE.findall(body)
+        if "lib.ps1" in body:
+            names.append("lib")
         for name in names:
-            path = REPO / "tools" / "ci" / f"{name}.sh"
-            if path.is_file() and path not in seen:
+            path = ci_script(name) if name != "lib" else REPO / "tools" / "ci" / (
+                "lib.ps1" if "lib.ps1" in body else "lib.sh")
+            if path is not None and path.is_file() and path not in seen:
                 seen.append(path)
                 todo.append(path.read_text(encoding="utf-8"))
     return seen
@@ -13435,6 +13487,106 @@ class CiLibTest(unittest.TestCase):
         code, out = self.boot(good.replace("RAY_TEST_RENDER_OK\n", "") + "RAY_TEST_REPORTS=0\n",
                               True, "no-render")
         self.assertEqual(code, 0, out)
+
+
+class CiLibPs1Test(unittest.TestCase):
+    """tools/ci/lib.ps1: lib.sh's words for the jobs that run on Windows,
+    said the same way, run under pwsh -- the shell `rmp ci` starts a
+    PowerShell job in. Where pwsh is not installed (the build image) this
+    says so and runs nothing; GitHub's Windows jobs run the library for real."""
+
+    def setUp(self):
+        self.pwsh = shutil.which("pwsh")
+        if not self.pwsh:
+            self.skipTest("pwsh is not on PATH")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        shutil.copy(REPO / "tools" / "ci" / "lib.ps1", self.root / "lib.ps1")
+
+    def job(self, body: str, env: dict | None = None) -> tuple[int, str, Path]:
+        """A job of `body`, run inside ci_job as windows_native.ps1 runs its own."""
+        (self.root / "job.ps1").write_text(
+            '$ErrorActionPreference = "Stop"\n'
+            "$PSNativeCommandUseErrorActionPreference = $false\n"
+            '. (Join-Path $PSScriptRoot "lib.ps1")\n'
+            "ci_job {\n" + body + "\n}\n")
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("GITHUB_ACTIONS", "GITLAB_CI", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY",
+                              "RMP_CI_DIR", "RMP_PS_PROBE")}
+        clean["RMP_CI_DIR"] = str(self.root / "ci")
+        got = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-File",
+                              str(self.root / "job.ps1")], cwd=self.root, capture_output=True,
+                             text=True, env={**clean, **(env or {})}, timeout=120)
+        return got.returncode, got.stdout + got.stderr, self.root / "ci"
+
+    def test_a_job_that_passes_ends_with_0_and_its_stages_are_parts_of_the_log(self):
+        for env, start, end in (({"GITHUB_ACTIONS": "true"}, "::group::Build it", "::endgroup::"),
+                                ({"GITLAB_CI": "true"}, ":Build_it[collapsed=true]", "section_end:"),
+                                ({}, "=== Build it", None)):
+            with self.subTest(env=env):
+                code, out, _ = self.job('ci_stage "Build it"\nWrite-Host inside', env)
+                self.assertEqual(code, 0, out)
+                self.assertIn(start, out)
+                self.assertLess(out.index(start), out.index("inside"))
+                if end:
+                    self.assertIn(end, out[out.index("inside"):])
+
+    def test_a_failure_names_its_stage_outside_it_and_ends_with_1(self):
+        code, out, _ = self.job('ci_stage "Pack"\nci_fail "no pack"\nWrite-Host "never"',
+                                {"GITHUB_ACTIONS": "true"})
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("never", out)
+        self.assertIn("FAIL: no pack", out)
+        self.assertLess(out.index("FAIL: no pack"), out.index("::endgroup::"))
+        self.assertGreater(out.index('FAIL in "Pack": no pack'), out.index("::endgroup::"))
+        self.assertIn("::error title=Pack::no pack", out)
+
+    def test_a_native_command_that_failed_is_named_by_ci_check(self):
+        code, out, _ = self.job('ci_stage "Run"\n& pwsh -NoProfile -Command "exit 3"\n'
+                                'ci_check "the probe"\nWrite-Host "never"')
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL in "Run": the probe exited 3', out)
+        self.assertNotIn("never", out)
+
+    def test_an_error_of_powershell_says_its_stage_and_where_it_was(self):
+        code, out, _ = self.job('ci_stage "Read"\nGet-Item no-such-file-here | Out-Null')
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL in "Read":', out)
+        self.assertIn("no-such-file-here", out)
+        self.assertIn("job.ps1", out)
+
+    def test_an_environment_is_put_back_after_its_stage_however_it_ends(self):
+        body = ('$env:RMP_PS_KEEP = "before"\n'
+                'ci_with_env { $env:RMP_PS_KEEP = "inside"; $env:RMP_PS_PROBE = "x" }\n'
+                'Write-Host "after: [$env:RMP_PS_KEEP] [$env:RMP_PS_PROBE]"\n'
+                'try { ci_with_env { $env:RMP_PS_KEEP = "inside"; ci_fail "in the middle" } }\n'
+                'catch { Write-Host "caught: $($_.Exception.Message) [$env:RMP_PS_KEEP]" }\n')
+        code, out, _ = self.job(body)
+        self.assertEqual(code, 0, out)
+        self.assertIn("after: [before] []", out)
+        self.assertIn("caught: FAIL: in the middle [before]", out)
+
+    def test_outputs_warnings_and_the_summary_go_where_each_service_reads_them(self):
+        gh_out, gh_sum = self.root / "gh_output", self.root / "gh_summary"
+        code, out, ci = self.job('ci_output ok true\nci_warning "Late" "it was late"',
+                                 {"GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": str(gh_out),
+                                  "GITHUB_STEP_SUMMARY": str(gh_sum)})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(gh_out.read_text(encoding="utf-8-sig").split(), ["ok=true"])
+        self.assertEqual((ci / "outputs.env").read_text(encoding="utf-8-sig").split(), ["ok=true"])
+        self.assertIn("::warning title=Late::it was late", out)
+        self.assertIn("### Late", gh_sum.read_text(encoding="utf-8-sig"))
+        self.assertIn("it was late", (ci / "summary.md").read_text(encoding="utf-8-sig"))
+        code, out, _ = self.job('ci_warning "Late" "it was late"')
+        self.assertIn("WARNING: Late: it was late", out)
+
+    def test_the_windows_jobs_say_their_usage_and_end_with_2(self):
+        got = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-File",
+                              str(REPO / "tools" / "ci" / "windows_native.ps1"), "nope"],
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(got.returncode, 2, got.stdout + got.stderr)
+        self.assertIn("usage: rmp ci windows_native x64 | clang | rmp | arm64", got.stdout)
 
 
 class BsdInlineScriptSizeTest(unittest.TestCase):

@@ -106,7 +106,7 @@ NO_NOTICE_OWED = {"CC0", "Unlicense", "WTFPL", "public-domain", "MIT-0"}
 # row's `linked` column means linux + windows + macos + bsd.
 FAMILY_FILES = {
     "linux": "tools/ci/linux.sh",
-    "windows": ".github/workflows/_windows.yml",
+    "windows": "tools/ci/windows_native.ps1",
     "apple": ".github/workflows/_apple.yml",
     "bsd": "tools/ci/bsd.sh",
     "web": "tools/ci/web.sh",

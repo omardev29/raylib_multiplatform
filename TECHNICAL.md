@@ -632,7 +632,7 @@ targets — but see the Android note below before you try it there.
 
 So a file the pack cannot serve -- a song `LoadMusicStream` opens itself -- works in development,
 works on Web and Android, and is missing only in the packaged desktop builds of the first row. If you
-need one, extend the `package/` step in `tools/ci/linux.sh`, `.github/workflows/_windows.yml`,
+need one, extend the `package/` step in `tools/ci/linux.sh`, `tools/ci/windows_native.ps1`,
 `_apple.yml` and `tools/ci/bsd.sh` to copy it alongside the pack.
 
 > The pack is also never used on **Android**, whatever you do. rres opens the container with plain
@@ -1205,7 +1205,7 @@ job, and `rmp ci lint STAGE ...` some of them (`rmp ci lint nosuch` lists the st
 | `ci.yml` | Triggers, the build-image pin and the job graph; `rmp ci config` (the fast-lane/full decision), `rmp ci lint`, `rmp ci rmp_new`, and the framework's `rmp ci tidy`, `examples`, `e2e`, `coverage`, `deep`, `docs` |
 | `_linux.yml` | x64, ARM64, RISC-V, musl, DRM (in the frozen image): `rmp ci linux`, `tools/ci/linux.sh` |
 | `_web.yml` | Emscripten build + headless-Chromium boot/render test: `rmp ci web build` and `boot`, `tools/ci/web.sh` |
-| `_windows.yml` | x64 (native, real render test) and ARM64 (MSVC cross) |
+| `_windows.yml` | x64 (native, real render test), its clang build, the launchers and ARM64 (MSVC cross): `rmp ci windows_native x64`, `clang`, `rmp` and `arm64`, `tools/ci/windows_native.ps1` (PowerShell 7) and `lib.ps1` |
 | `_apple.yml` | macOS universal binary + iOS xcframework, app and simulator test |
 | `_android.yml` | Debug APK + release AAB: `rmp ci android build` and `guard`, `tools/ci/android.sh` |
 | `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs: `rmp ci bsd`, `tools/ci/bsd.sh` and `bsd_vm.sh` |
@@ -1248,7 +1248,8 @@ in -- the framework has `tests/configure_test.py`, a game does not -- and stops 
 answer but `framework` or `game`. What only the framework has is skipped by that answer, never cut out
 of a copy: the framework's own steps in `lint` (its tests and its gates over its own sources),
 the `tidy`, `examples`, `e2e`, `coverage`, `deep` and `docs` jobs, the steps of `api`, the MSVC
-pass over `examples/` in `_windows.yml`, and `rmp_new`. A game's
+pass over `examples/` in `tools/ci/windows_native.ps1` (which asks `rmp.py --mode` itself), and
+`rmp_new`. A game's
 `lint` job is actionlint, its configuration, the pinned versions, the licences and a frame drawn
 in software. `release` accepts those jobs as skipped only in a game.
 

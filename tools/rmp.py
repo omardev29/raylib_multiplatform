@@ -1533,15 +1533,29 @@ def examples(ctx) -> list[str]:
 
 
 def ci_jobs(root: Path) -> list[str]:
-    """The jobs `rmp ci` runs: tools/ci/<job>.sh, but for what those scripts
-    share (lib.sh) and what runs inside a BSD VM (bsd_vm.sh, POSIX sh, called
-    by its job's step itself, in the VM)."""
+    """The jobs `rmp ci` runs: tools/ci/<job>.sh, and tools/ci/<job>.ps1 for
+    the jobs that run on Windows, but for what those scripts share (lib.sh,
+    lib.ps1, stages.sh) and what runs inside a BSD VM (bsd_vm.sh, POSIX sh,
+    called by its job's step itself, in the VM)."""
     folder = root / "tools" / "ci"
-    return sorted(p.stem for p in folder.glob("*.sh") if p.stem not in CI_NOT_JOBS) \
-        if folder.is_dir() else []
+    if not folder.is_dir():
+        return []
+    return sorted({p.stem for p in [*folder.glob("*.sh"), *folder.glob("*.ps1")]
+                   if p.stem not in CI_NOT_JOBS})
 
 
 CI_NOT_JOBS = ("lib", "stages", "bsd_vm")
+
+
+def find_pwsh() -> str:
+    """PowerShell 7, for a job written in it (tools/ci/<job>.ps1): pwsh, never
+    Windows PowerShell 5.1, whose native commands' stderr under 2>&1 stops a
+    script that asked to stop on errors."""
+    found = shutil.which("pwsh")
+    if not found:
+        raise Refused("this job is written for PowerShell 7, and pwsh is not on PATH: "
+                      "https://aka.ms/powershell")
+    return found
 
 
 def cmd_ci(ctx, args):
@@ -1552,6 +1566,9 @@ def cmd_ci(ctx, args):
     job = args[0]
     if job not in jobs:
         raise Refused(f"no CI job called {job!r}. These exist:\n  " + "\n  ".join(jobs))
+    if (ctx.root / "tools" / "ci" / f"{job}.ps1").is_file():
+        return ctx.run([find_pwsh(), "-NoProfile", "-NonInteractive", "-File",
+                        f"tools/ci/{job}.ps1", *args[1:]], check=False).returncode
     return ctx.run([ctx.bash(), f"tools/ci/{job}.sh", *args[1:]], check=False).returncode
 
 

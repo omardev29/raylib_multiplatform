@@ -730,7 +730,9 @@ class CiTest(unittest.TestCase):
         ci = game / "tools" / "ci"
         ci.mkdir(parents=True)
         (ci / "lib.sh").write_text("# shared\n")
+        (ci / "lib.ps1").write_text("# shared, in PowerShell\n")
         (ci / "bsd_vm.sh").write_text("# runs in the VM\n")
+        (ci / "windows_native.ps1").write_text("exit 4\n")
         (ci / "linux.sh").write_text('echo "linux $*"; exit 3\n')
         (ci / "bsd.sh").write_text('echo "bsd $*"\n')
         return game
@@ -739,7 +741,7 @@ class CiTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             code, out, _ = call(["ci"], cwd=self.project(tmp))
         self.assertEqual(code, 0)
-        self.assertEqual(out.split(), ["bsd", "linux"])
+        self.assertEqual(out.split(), ["bsd", "linux", "windows_native"])
 
     def test_the_frameworks_jobs(self):
         code, out, _ = call(["ci", "list"])
@@ -758,12 +760,33 @@ class CiTest(unittest.TestCase):
         self.assertEqual(got.returncode, 3, got.stdout + got.stderr)
         self.assertIn("linux linux-x64-glibc two words", got.stdout)
 
+    def test_a_powershell_job_runs_under_pwsh_with_its_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp, recording({"pwsh": (4, "")}) as rec, \
+                unittest.mock.patch.object(rmp.shutil, "which",
+                                           lambda name, *a, **k: f"/opt/{name}" if name == "pwsh"
+                                           else None):
+            code, _, _ = call(["ci", "windows_native", "x64", "two words"], cwd=self.project(tmp))
+        self.assertEqual(code, 4)
+        self.assertEqual([argv for argv, _ in rec.calls],
+                         [["/opt/pwsh", "-NoProfile", "-NonInteractive", "-File",
+                           "tools/ci/windows_native.ps1", "x64", "two words"]])
+
+    def test_a_powershell_job_without_pwsh_says_where_to_get_it(self):
+        """Windows PowerShell 5.1 is not a stand-in: under it a native
+        command's stderr, piped, stops a script that stops on errors."""
+        with tempfile.TemporaryDirectory() as tmp, recording() as rec, \
+                unittest.mock.patch.object(rmp.shutil, "which", lambda *a, **k: None):
+            code, out, err = call(["ci", "windows_native", "x64"], cwd=self.project(tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("written for PowerShell 7, and pwsh is not on PATH", out + err)
+        self.assertEqual(rec.calls, [])
+
     def test_an_unknown_job_is_refused_with_the_list(self):
         with tempfile.TemporaryDirectory() as tmp, recording() as rec:
             code, out, err = call(["ci", "lnux"], cwd=self.project(tmp))
         self.assertEqual(code, 1)
         self.assertIn("no CI job called 'lnux'", out + err)
-        self.assertIn("  bsd\n  linux", out + err)
+        self.assertIn("  bsd\n  linux\n  windows_native", out + err)
         self.assertEqual(rec.calls, [])
 
 
@@ -2954,13 +2977,42 @@ def script_stages(text: str) -> list[tuple[str, str, str]] | None:
     return out
 
 
+# A PowerShell job's function that is the framework's from some point on
+# says so there, and the rest of the function is what a game skips.
+PS1_FRAMEWORK_ONLY = re.compile(
+    r"(?ms)^(\s*if \(-not \(is_framework\)\) \{[^\n}]*\breturn \}\n).*?(?=^\})")
+
+
 def game_view(text: str) -> str:
     """What a game's CI runs of a script: all of it, but the functions of the
-    stages STAGES gives the framework alone."""
+    stages STAGES gives the framework alone -- and, in a PowerShell job, what
+    follows `if (-not (is_framework)) { ... return }` to its function's end."""
     for scope, name, body in script_stages(text) or []:
         if scope == "framework":
             text = re.sub(rf"(?ms)^[a-z0-9]+_{name}\(\) \{{\n.*?^\}}$\n?", "", text, count=1)
-    return text
+    return PS1_FRAMEWORK_ONLY.sub(r"\1", text)
+
+
+def ps1_job_body(job: str) -> str:
+    """The function of tools/ci/windows_native.ps1 that `rmp ci
+    windows_native JOB` runs: its last switch names one for each job."""
+    code = (REPO / "tools" / "ci" / "windows_native.ps1").read_text()
+    runs = re.search(rf'^\s*"{re.escape(job)}" \{{ ([a-z0-9_]+) \}}', code, re.M)
+    if not runs:
+        raise AssertionError(f"windows_native.ps1 takes no job {job!r}")
+    found = re.search(rf"(?ms)^function {runs.group(1)} \{{\n(.*?)^\}}", code)
+    if not found:
+        raise AssertionError(f"windows_native.ps1 has no function {runs.group(1)!r}")
+    return found.group(1)
+
+
+def ci_script_rel(name: str) -> str | None:
+    """tools/ci/<name>.sh or .ps1, whichever is there -- what `rmp ci` runs."""
+    for suffix in (".sh", ".ps1"):
+        rel = f"tools/ci/{name}{suffix}"
+        if (REPO / rel).is_file():
+            return rel
+    return None
 
 
 def ci_scripts_code(code: str, replaced: dict | None = None, game: bool = False) -> str:
@@ -2972,10 +3024,10 @@ def ci_scripts_code(code: str, replaced: dict | None = None, game: bool = False)
     seen, out, todo = set(), [], [code]
     while todo:
         text = code_lines(todo.pop())
-        for name in re.findall(r"\brmp ci ([a-z0-9_]+)", text) + \
-                re.findall(r"tools/ci/([a-z0-9_]+)\.sh", text):
-            rel = f"tools/ci/{name}.sh"
-            if rel in seen or not (REPO / rel).is_file():
+        for name in re.findall(r"\brmp(?:\.ps1|\.cmd)? ci ([a-z0-9_]+)", text) + \
+                re.findall(r"tools/ci/([a-z0-9_]+)\.(?:sh|ps1)", text):
+            rel = ci_script_rel(name)
+            if rel is None or rel in seen:
                 continue
             seen.add(rel)
             body = (replaced or {}).get(rel) or (REPO / rel).read_text()
@@ -2999,11 +3051,11 @@ def job_steps(jobs: dict, name: str, scripts: dict | None = None):
         is_gated = whole or gated(step.get("if"))
         code = code_lines(str(step.get("run", "")) + " " + str(step.get("uses", "")))
         out.append((is_gated, code))
-        called = re.findall(r"\brmp ci ([a-z0-9_]+)", code) + \
-            re.findall(r"tools/ci/([a-z0-9_]+)\.sh", code)
+        called = re.findall(r"\brmp(?:\.ps1|\.cmd)? ci ([a-z0-9_]+)", code) + \
+            re.findall(r"tools/ci/([a-z0-9_]+)\.(?:sh|ps1)", code)
         for script in dict.fromkeys(called):
-            rel = f"tools/ci/{script}.sh"
-            if not (REPO / rel).is_file():
+            rel = ci_script_rel(script)
+            if rel is None:
                 continue
             text = (scripts or {}).get(rel) or (REPO / rel).read_text()
             for scope, _name, body in script_stages(text) or []:
@@ -3460,8 +3512,9 @@ class CiModeTest(unittest.TestCase):
                     where = f"{rel}: {job_name} / {step.get('name', step.get('uses'))}"
                     # `rmp ci JOB` is tools/ci/JOB.sh, and a game without it
                     # is told there is no such job.
-                    for job in dict.fromkeys(re.findall(r"\brmp ci ([a-z0-9_]+)", code)):
-                        script = f"tools/ci/{job}.sh"
+                    for job in dict.fromkeys(re.findall(r"\brmp(?:\.ps1|\.cmd)? ci ([a-z0-9_]+)",
+                                                        code)):
+                        script = ci_script_rel(job) or f"tools/ci/{job}.sh"
                         if rmp.classify(script) and rmp.classify(script)[0] != "include":
                             found.append(f"{where} runs {script}, which a game does not get")
                     if re.search(r"(?<![\w/.-])examples(?![\w/-])", code):
@@ -3497,10 +3550,10 @@ class CiModeTest(unittest.TestCase):
              "  rmp_new:\n    needs: config\n",
              "ci.yml: rmp_new / rmp ci rmp_new runs tools/ci/rmp_new.sh, "
              "which a game does not get", 1),
-            ("_windows.yml", "      - name: Examples still compile (MSVC)\n"
-                             "        if: inputs.framework\n",
-             "      - name: Examples still compile (MSVC)\n",
-             "_windows.yml: x64 / Examples still compile (MSVC) uses examples/", 1),
+            ("tools/ci/windows_native.ps1",
+             '    if (-not (is_framework)) { Write-Host "  skip: a game has no examples/"; return }\n',
+             "",
+             "_windows.yml: x64 / rmp ci windows_native x64 uses examples/", 1),
             ("tools/ci/alpine.sh", "if [ -f tests/fixtures/render_hash.txt ]; then",
              "if true; then",
              "reads tests/fixtures/render_hash.txt without asking if it is there", 9),
@@ -5949,7 +6002,14 @@ class InstallerCiTest(unittest.TestCase):
                 self.assertIn(needle, run)
 
     def test_windows_runs_install_ps1_under_iex_in_both_powershells(self):
-        run = self.step("_windows.yml", "rmp", "install.ps1")
+        steps = load_workflow(self, "_windows.yml")["jobs"]["rmp"]["steps"]
+        self.assertEqual([s["run"].strip() for s in steps if "rmp.ps1 ci" in str(s.get("run"))],
+                         ["./rmp.ps1 ci windows_native rmp"])
+        body = ps1_job_body("rmp")
+        run = code_lines(body)
+        # The framework's alone: a game's CI does not reach it.
+        self.assertIn("install.ps1", run)
+        self.assertNotIn("install.ps1", code_lines(game_view(body + "}\n")))
         for needle in ("Invoke-Expression", "RMP_AFTER_IEX", "'powershell', 'pwsh'",
                        "LOCALAPPDATA", "RMP_INSTALL_SOURCE", "git archive",
                        "HKCU:\\Environment", "GetValueKind", "cmd /c rmp help", "where rmp"):
