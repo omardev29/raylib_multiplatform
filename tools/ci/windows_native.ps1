@@ -451,7 +451,7 @@ function ignored_flags([string[]]$Logs) {
     }
 }
 
-function clang {
+function clang_build {
     $name = project_name
     # Visual Studio's own clang, first on PATH. Its STL names the clang it was
     # made for: the image of 2026-11-16 brought MSVC 14.52, whose yvals_core.h
@@ -688,7 +688,7 @@ function arm64 {
 ci_job {
     switch ($Job) {
         "x64" { x64 }
-        "clang" { clang }
+        "clang" { clang_build }
         "rmp" { rmp_launchers }
         "arm64" { arm64 }
         default { usage }

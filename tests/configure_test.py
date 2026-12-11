@@ -13489,6 +13489,25 @@ class CiLibTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
 
 
+class WindowsJobScriptTest(unittest.TestCase):
+    """tools/ci/windows_native.ps1 and lib.ps1, read: what holds on any
+    machine, pwsh or not."""
+
+    def test_no_function_of_a_windows_job_is_named_like_a_program_it_starts(self):
+        """In PowerShell a function hides a program of its name: `& clang
+        --version` inside `function clang` called the function again, and
+        windows / x64-clang ended in "call depth overflow" before it built
+        anything. Every `& NAME` of the script starts a program, never one
+        of its functions."""
+        for name in ("windows_native.ps1", "lib.ps1"):
+            code = (REPO / "tools" / "ci" / name).read_text()
+            defined = set(re.findall(r"(?m)^function ([A-Za-z0-9_]+)", code))
+            started = set(re.findall(r"&\s*([A-Za-z0-9_]+)\b(?![.:\\/])", code))
+            with self.subTest(script=name):
+                self.assertTrue(defined)
+                self.assertEqual(sorted(defined & started), [])
+
+
 class CiLibPs1Test(unittest.TestCase):
     """tools/ci/lib.ps1: lib.sh's words for the jobs that run on Windows,
     said the same way, run under pwsh -- the shell `rmp ci` starts a
