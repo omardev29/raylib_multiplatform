@@ -1212,7 +1212,7 @@ job, and `rmp ci lint STAGE ...` some of them (`rmp ci lint nosuch` lists the st
 | `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs: `rmp ci bsd`, `tools/ci/bsd.sh` and `bsd_vm.sh` |
 | `_release.yml` | `SHA256SUMS` + GitHub Release: `rmp ci release assemble`, `tools/ci/release.sh`, and GitHub's release action |
 | `_itch.yml` | itch.io upload with butler: `rmp ci itch check` and `push`, `tools/ci/itch.sh` |
-| `_firebase.yml` | Firebase Test Lab robo test on a real Android device |
+| `_firebase.yml` | Firebase Test Lab robo test on a real Android device: `rmp ci firebase check`, `run` and `fetch`, `tools/ci/firebase.sh` |
 
 ### GitLab
 
@@ -1337,7 +1337,9 @@ against Xcode 26.6 while everyone else is on 28.
 > immediately. Nobody's private game repo ends up with a weekly build it did not ask for. If you
 > fork this to maintain your own, change that string; otherwise leave it alone.
 
-**`canary.yml`** runs `0 4 * * 1` (Mondays) and on dispatch. It calls **the same reusable
+**`canary.yml`** runs `0 4 * * 1` (Mondays) and on dispatch. Its `config` job is `rmp ci canary
+config`, its `future` jobs are `rmp ci future linux | macos | web` and `rmp ci future_windows`
+(`tools/ci/future.sh`, `future_windows.ps1`), and the rest calls **the same reusable
 workflows** as `ci.yml` — not copies, which would drift — with the pins deliberately unset:
 
 | Family | CI uses | The canary uses |
@@ -1555,8 +1557,10 @@ author thought of; these look for the ones nobody did, under ASan and UBSan, eve
   build of the unit tests under the sanitizers, RapidCheck at a fixed seed, Hypothesis
   derandomized, every committed fuzz input replayed -- deterministic, so a red is the commit's.
   `.github/workflows/deep.yml`: every night, ten minutes of fuzzing per target and the properties
-  at a random seed; every Sunday, every mutation module. What they find is an issue labelled
-  `nightly-finding`, one per signature (`tools/finding.py`), with the command that replays it.
+  at a random seed; every Sunday, every mutation module -- each job one `rmp ci nightly` line
+  (`tools/ci/nightly.sh plan`, `fuzz`, `properties`, `hypothesis`, `mutation`, `report`). What they
+  find is an issue labelled `nightly-finding`, one per signature (`tools/finding.py`), with the
+  command that replays it.
 - *Resilience.* `tests/property/waivers.txt` is every public function of `include/rmp/` that no
   property holds yet (`// covers: <function>` in a `_prop.cpp` is what holds one); it only
   shrinks, and a new public function arrives with its property.

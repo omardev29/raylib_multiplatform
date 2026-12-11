@@ -23,16 +23,6 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . tools/ci/lib.sh
 ci_trap
 
-# Every line of a configure.py answer, as outputs: key=value, the value
-# whatever follows the first "=".
-outputs_of() {
-  local line
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    ci_output "${line%%=*}" "${line#*=}"
-  done < <(python3 tools/configure.py "$@")
-}
-
 ci_stage "The images"
 [ -n "${PINNED_IMAGE:-}" ] || ci_fail "PINNED_IMAGE is not set: the workflow names the build image"
 ci_output build_image "${RMP_CI_IMAGE:-$PINNED_IMAGE}"
@@ -90,12 +80,12 @@ ci_output project_name "$(python3 tools/configure.py --print-name)"
 ci_output targets "$(python3 tools/configure.py --print-targets ${NARROW:+"$NARROW"})"
 ci_output families "$(python3 tools/configure.py --print-families ${NARROW:+"$NARROW"})"
 ci_output bsd_matrix "$(python3 tools/configure.py --print-matrix bsd ${NARROW:+"$NARROW"})"
-outputs_of --print-deploy
+ci_outputs_of --print-deploy
 # on_push=... and riscv64=...; only the second is read downstream.
-outputs_of --print-ci
+ci_outputs_of --print-ci
 # The pins the Apple and Windows jobs build with. They live in
 # thirdparty/FROZEN_VERSIONS.md and are read ONCE, here, so that `_apple.yml`
 # and `_windows.yml` carry no version of their own -- a default in a callee is
 # a second source of truth that nothing compares against the first one.
-outputs_of --print-pins
+ci_outputs_of --print-pins
 python3 tools/configure.py --print-targets ${NARROW:+"$NARROW"} | sed 's/^/targets: /'

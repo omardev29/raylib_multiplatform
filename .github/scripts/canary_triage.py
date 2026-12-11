@@ -186,6 +186,17 @@ def failing_step(job: dict) -> dict | None:
     return None
 
 
+def failing_stage(log: str, step: dict | None) -> str | None:
+    """Where the job failed. A job is one step now, `rmp ci <job>`, and the
+    script names the stage it stopped in on a line of its own after it
+    (tools/ci/lib.sh's ci_finish, lib.ps1's ci_job): `FAIL in "<stage>": ...`.
+    That name, or else the workflow's failing step, or None."""
+    stages = re.findall(r'^FAIL in "([^"]+)"', log, re.M)
+    if stages:
+        return stages[-1]
+    return step["name"] if step else None
+
+
 def error_slice(log: str) -> list[str]:
     """The lines worth reading.
 
@@ -205,8 +216,10 @@ def error_slice(log: str) -> list[str]:
     idx = [i for i, ln in enumerate(lines) if "##[error]" in ln]
     if idx:
         start = max(0, idx[0] - 60)
+        # A script's stage is a group of its own (ci_stage): the failing one
+        # starts at the last group before the error.
         for i in range(idx[0], start - 1, -1):
-            if lines[i].startswith("##[group]Run "):
+            if lines[i].startswith("##[group]"):
                 start = i
                 break
         end = min(len(lines), idx[-1] + 10)
@@ -252,7 +265,7 @@ def main() -> int:
     for job in broken:
         family = job["name"].split("/")[0].strip()
         log = job_log(job["id"])
-        step = failing_step(job)
+        step = failing_stage(log, failing_step(job))
         obs = observed(log)
 
         # A job that dies early — a bad Xcode pin fails at "Select Xcode",
@@ -287,7 +300,7 @@ def main() -> int:
         key = "/".join([
             family,
             f"{cause['key']}-{cause['observed']}" if cause else "no-version-delta",
-            slug(step["name"]) if step else slug(job["conclusion"]),
+            slug(step) if step else slug(job["conclusion"]),
         ])
 
         entry = {
@@ -296,7 +309,7 @@ def main() -> int:
             "job": job["name"],
             "job_url": job.get("html_url"),
             "conclusion": job["conclusion"],
-            "step": step["name"] if step else None,
+            "step": step,
             "version_delta": delta,
             "observed": obs,
             "error_lines": error_slice(log),
