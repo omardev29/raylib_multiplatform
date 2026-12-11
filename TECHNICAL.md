@@ -1209,8 +1209,8 @@ job, and `rmp ci lint STAGE ...` some of them (`rmp ci lint nosuch` lists the st
 | `_apple.yml` | macOS universal binary + iOS xcframework, app and simulator test |
 | `_android.yml` | Debug APK + release AAB: `rmp ci android build` and `guard`, `tools/ci/android.sh` |
 | `_bsd.yml` | FreeBSD / OpenBSD / NetBSD in QEMU VMs: `rmp ci bsd`, `tools/ci/bsd.sh` and `bsd_vm.sh` |
-| `_release.yml` | `SHA256SUMS` + GitHub Release |
-| `_itch.yml` | itch.io upload with butler |
+| `_release.yml` | `SHA256SUMS` + GitHub Release: `rmp ci release assemble`, `tools/ci/release.sh`, and GitHub's release action |
+| `_itch.yml` | itch.io upload with butler: `rmp ci itch check` and `push`, `tools/ci/itch.sh` |
 | `_firebase.yml` | Firebase Test Lab robo test on a real Android device |
 
 ### GitLab

@@ -30,35 +30,13 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
 
-      # Release asset names are flat (no directories). The xcframework holds
-      # repeated file names across its slices (Info.plist, raylib.h, ...), so
-      # uploading it file-by-file collides. Zip it into a single asset instead,
-      # keeping the raylib.xcframework/ folder name Xcode expects.
-      - name: Zip iOS xcframework
-        run: |
-          if [ -d ios-raylib-xcframework ]; then
-            cp -r ios-raylib-xcframework raylib.xcframework
-            zip -rq ios-raylib-xcframework.zip raylib.xcframework
-          fi
-
-      # Lets anyone verify a download without having to trust the transport.
-      # Release assets are flat, so the sums are recorded by basename — that is
-      # what `sha256sum -c SHA256SUMS` expects next to the downloaded files.
-      - name: Generate SHA256SUMS
-        run: |
-          set -euo pipefail
-          ROOT=$PWD
-          : > "$ROOT/SHA256SUMS"
-          # -path exclusion, not just a name filter: the CI-signed bundle is
-          # downloaded as an artifact but deliberately not attached to the
-          # release, and listing it here would make `sha256sum -c SHA256SUMS`
-          # complain about a file that was never shipped.
-          find . -maxdepth 2 \( -name '*.zip' -o -name '*.apk' -o -name '*.aab' \) \
-            -not -path './android-unsigned-aab/*' \
-            -print0 | sort -z | while IFS= read -r -d '' f; do
-              ( cd "$(dirname "$f")" && sha256sum "$(basename "$f")" ) >> "$ROOT/SHA256SUMS"
-            done
-          echo "--- SHA256SUMS ---"; cat "$ROOT/SHA256SUMS"
+      # Every stage is tools/ci/release.sh's: the assets, one line per target,
+      # flat; the iOS xcframework zipped; THIRD_PARTY_LICENSES.md; and
+      # SHA256SUMS of what is attached and nothing else. All of it lands in
+      # build/ci/release/ (tools/dev_shell.sh ./rmp ci release assemble DIR
+      # does the same with a folder of downloaded artifacts).
+      - name: rmp ci release assemble
+        run: ./rmp ci release assemble .
 
       - name: Create Release
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228  # v3.0.2
@@ -69,35 +47,8 @@ jobs:
           # flagged. The action does not infer this on its own, and an RC
           # announced as stable is a bad surprise for anyone watching the repo.
           prerelease: ${{ contains(github.ref_name, '-') }}
-          # android-release-aab only exists when real signing secrets are set,
-          # so its glob will not always match. Be explicit rather than relying
-          # on the default. Note what is NOT here: android-unsigned-aab, the
-          # throwaway-signed bundle, which must never become a release asset.
-          fail_on_unmatched_files: false
-          # ONE LINE PER TARGET, and tests/configure_test.py derives the list
-          # from configure.py's TARGETS and fails if one is missing. It was
-          # hand-maintained, and two targets had been missing since the day
-          # they were added: linux-x64-musl and linux-arm64-glibc-drm both
-          # built, both passed their gates, both uploaded an artifact, and
-          # neither was ever attached to a release -- while SHA256SUMS listed
-          # them, because it globs whatever was downloaded. An Alpine user got
-          # nothing, and anyone running `sha256sum -c SHA256SUMS` got a missing
-          # file and a non-zero exit, which reads as a tampered download.
-          files: |
-            linux-x64-glibc-build/linux-x64-glibc-build.zip
-            linux-arm64-glibc-build/linux-arm64-glibc-build.zip
-            linux-riscv64-glibc-build/linux-riscv64-glibc-build.zip
-            linux-x64-musl-build/linux-x64-musl-build.zip
-            linux-x64-glibc-drm-build/linux-x64-glibc-drm-build.zip
-            linux-arm64-glibc-drm-build/linux-arm64-glibc-drm-build.zip
-            web-build/web-build.zip
-            android-debug-apk/*.apk
-            android-release-aab/*.aab
-            windows-x64-build/windows-x64-build.zip
-            windows-arm64-build/windows-arm64-build.zip
-            macos-build/macos-build.zip
-            bsd-*-build/*.zip
-            ios-raylib-xcframework.zip
-            ios-app-simulator/ios-app-simulator.zip
-            THIRD_PARTY_LICENSES.md
-            SHA256SUMS
+          # Everything the script put there, and SHA256SUMS always is: a glob
+          # that matches nothing is a mistake of the script's, not a target
+          # this run did not build (those the script says are absent).
+          fail_on_unmatched_files: true
+          files: build/ci/release/*

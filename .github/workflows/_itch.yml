@@ -105,25 +105,19 @@ jobs:
           - { artifact: web-build,           channel: html5,         kind: web }
           - { artifact: android-debug-apk,   channel: android,       kind: raw }
     steps:
-      - name: Check configuration
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # tools/ci/itch.sh check: [deploy.itch] user and game, and the API key;
+      # with any missing, a warning and ok=false, and nothing below runs.
+      - name: rmp ci itch check
         id: cfg
         env:
           ITCH_USER: ${{ vars.ITCH_USER || inputs.itch_user }}
           ITCH_GAME: ${{ vars.ITCH_GAME || inputs.itch_game }}
-          API_KEY: ${{ secrets.BUTLER_API_KEY }}
-        run: |
-          set -euo pipefail
-          MISSING=""
-          [ -n "$ITCH_USER" ] || MISSING="$MISSING [deploy.itch] user"
-          [ -n "$ITCH_GAME" ] || MISSING="$MISSING [deploy.itch] game"
-          [ -n "$API_KEY" ]   || MISSING="$MISSING secrets.BUTLER_API_KEY"
-          if [ -n "$MISSING" ]; then
-            echo "::warning::itch.io not configured; missing:$MISSING — skipping upload. See TECHNICAL.md."
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          fi
+          BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
+        run: ./rmp ci itch check
 
+      # A target this run did not build has no artifact: the channel is skipped.
       - name: Download artifact
         id: dl
         if: steps.cfg.outputs.ok == 'true'
@@ -133,65 +127,18 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist
 
-      # butler comes from the image, pinned and sha256-checked when the image was
-      # built. It used to be downloaded here with no checksum at all, from a host
-      # that is not GitHub — the single most fragile step in the release path.
-      - name: The butler the image carries
-        if: steps.cfg.outputs.ok == 'true' && steps.dl.outcome == 'success'
-        run: butler -V
-
-      - name: Prepare payload
-        id: payload
-        if: steps.cfg.outputs.ok == 'true' && steps.dl.outcome == 'success'
-        env:
-          PROJECT_NAME: ${{ inputs.project_name }}
-        run: |
-          set -euo pipefail
-          test -n "$(ls -A dist 2>/dev/null)" || { echo "::error::artifact came back empty"; exit 1; }
-          mkdir -p payload
-
-          case "${{ matrix.kind }}" in
-            web)
-              # itch's HTML5 embed loads index.html from the root of an
-              # UPLOADED DIRECTORY. Pushing a .zip instead produces a
-              # downloadable file that nobody can play in the browser, which is
-              # the single easiest way to ship a broken web build.
-              unzip -q dist/*.zip -d payload
-              if [ ! -f payload/index.html ]; then
-                test -f "payload/${PROJECT_NAME}.html" \
-                  || { echo "::error::no ${PROJECT_NAME}.html in the web artifact"; exit 1; }
-                cp "payload/${PROJECT_NAME}.html" payload/index.html
-              fi
-              ;;
-            zip)
-              # Unpack so itch stores individual files: butler can then do
-              # differential uploads, and players get a folder rather than a
-              # zip inside a zip.
-              unzip -q dist/*.zip -d payload
-              ;;
-            raw)
-              cp -r dist/. payload/
-              ;;
-          esac
-          echo "--- payload ---"; find payload -maxdepth 2 | sed -n '1,20p'
-
-      - name: Push to itch.io
+      # tools/ci/itch.sh push: the image's butler, the payload laid out for
+      # the channel's kind, and the push at the tag's version.
+      - name: rmp ci itch push
         if: steps.cfg.outputs.ok == 'true' && steps.dl.outcome == 'success'
         env:
           BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
           ITCH_USER: ${{ vars.ITCH_USER || inputs.itch_user }}
           ITCH_GAME: ${{ vars.ITCH_GAME || inputs.itch_game }}
           CHANNEL: ${{ matrix.channel }}
+          KIND: ${{ matrix.kind }}
           # Passed through env, never interpolated into the script body: the
           # version comes from a tag name, and whoever pushes the tag chooses
           # that string. `${{ }}` inside `run:` would make it executable.
           VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          # --userversion puts the number on the itch page and makes the push
-          # idempotent: re-running the same tag does not create a duplicate build.
-          butler push \
-            payload \
-            "${ITCH_USER}/${ITCH_GAME}:${CHANNEL}" \
-            --userversion "$VERSION"
-          echo "published ${ITCH_USER}/${ITCH_GAME}:${CHANNEL} @ ${VERSION}"
+        run: ./rmp ci itch push "$CHANNEL" "$KIND" dist

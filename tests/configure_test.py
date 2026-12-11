@@ -11392,19 +11392,20 @@ class ReleaseAttachesEveryTargetTest(unittest.TestCase):
     }
 
     def files_block(self):
-        text = (REPO / ".github" / "workflows" / "_release.yml").read_text()
-        block = text.split("files: |", 1)[1]
-        out = []
-        for line in block.splitlines()[1:]:
-            if line.strip() and not line.startswith("            "):
-                break
-            if line.strip():
-                out.append(line.strip())
-        return out
+        """The ASSETS list of tools/ci/release.sh, which the release job's
+        `rmp ci release assemble` attaches -- and the job does hand on what it
+        made, and nothing else."""
+        workflow = (REPO / ".github" / "workflows" / "_release.yml").read_text()
+        self.assertIn("run: ./rmp ci release assemble .", workflow)
+        self.assertIn("files: build/ci/release/*", workflow)
+        text = (REPO / "tools" / "ci" / "release.sh").read_text()
+        block = re.search(r"(?ms)^ASSETS=\(\n(.*?)^\)$", text)
+        self.assertIsNotNone(block, "release.sh has no ASSETS list")
+        return re.findall(r'^\s*"([^"]+)"\s*$', block.group(1), re.M)
 
     def test_every_target_zip_is_attached_to_the_release(self):
         attached = " ".join(self.files_block())
-        self.assertIn("SHA256SUMS", attached, "the file list did not parse")
+        self.assertIn("android-debug-apk/*.apk", attached, "the file list did not parse")
         for target in cfgmod.TARGETS:
             if target in self.NOT_A_TARGET_ZIP:
                 continue
@@ -11445,6 +11446,139 @@ class ReleaseAttachesEveryTargetTest(unittest.TestCase):
                     f"`# no-itch-channel: {target} — <why>` line in _itch.yml.")
                 self.assertFalse(has_channel and excluded,
                                  f"{target} is both published and excluded")
+
+
+class ReleaseAssembleTest(unittest.TestCase):
+    """`rmp ci release assemble`, run on a folder of downloaded artifacts as
+    GitHub's release job lays them out: what it attaches, flat; what it never
+    does (the throwaway-signed bundle); the xcframework as one zip; and
+    SHA256SUMS of exactly what is attached -- the old step summed whatever was
+    downloaded, so a target built and not attached was listed and missing."""
+
+    def run_assemble(self, layout):
+        if shutil.which("zip") is None or shutil.which("sha256sum") is None:
+            self.skipTest("no zip or sha256sum here")
+        box = CiSandbox({"python3": ""})
+        try:
+            (box.root / "THIRD_PARTY_LICENSES.md").write_text("licences\n")
+            downloads = box.root / "downloads"
+            for rel, data in layout.items():
+                path = downloads / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data)
+            code, out = box.run("tools/ci/release.sh", "assemble", "downloads")
+            release = box.root / "build" / "ci" / "release"
+            files = sorted(p.name for p in release.iterdir()) if release.is_dir() else []
+            sums = (release / "SHA256SUMS").read_text() if (release / "SHA256SUMS").exists() else ""
+            return code, out, files, sums
+        finally:
+            box.close()
+
+    def test_it_attaches_what_ships_and_sums_exactly_that(self):
+        code, out, files, sums = self.run_assemble({
+            "linux-x64-glibc-build/linux-x64-glibc-build.zip": "linux",
+            "web-build/web-build.zip": "web",
+            "android-debug-apk/app-debug.apk": "apk",
+            "android-unsigned-aab/app-release-NOT-FOR-PLAY.aab": "throwaway",
+            "bsd-freebsd-x64-build/freebsd-x64-build.zip": "bsd",
+            "ios-raylib-xcframework/ios-arm64/Info.plist": "plist",
+            "coverage/summary.md": "not an asset",
+        })
+        self.assertEqual(code, 0, out)
+        self.assertEqual(files, ["SHA256SUMS", "THIRD_PARTY_LICENSES.md", "app-debug.apk",
+                                 "freebsd-x64-build.zip", "ios-raylib-xcframework.zip",
+                                 "linux-x64-glibc-build.zip", "web-build.zip"])
+        summed = sorted(line.split()[1] for line in sums.splitlines())
+        self.assertEqual(summed, ["app-debug.apk", "freebsd-x64-build.zip",
+                                  "ios-raylib-xcframework.zip", "linux-x64-glibc-build.zip",
+                                  "web-build.zip"])
+        self.assertNotIn("NOT-FOR-PLAY", out + sums)
+        self.assertIn("absent  windows-x64-build/windows-x64-build.zip", out)
+
+    def test_nothing_downloaded_and_two_assets_of_one_name_fail(self):
+        code, out, _, _ = self.run_assemble({"coverage/summary.md": "x"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("nothing to release", out)
+        code, out, _, _ = self.run_assemble({"bsd-a-build/same.zip": "a", "bsd-b-build/same.zip": "b"})
+        self.assertEqual(code, 1, out)
+        self.assertIn("two assets are called same.zip", out)
+
+
+class ItchJobTest(unittest.TestCase):
+    """`rmp ci itch check` and `push`, with butler as a stand-in: a channel
+    nobody configured is a warning and ok=false, never a red run; and a web
+    channel is pushed as a folder with index.html at its root, which is the
+    only thing itch's HTML5 embed can play."""
+
+    STUBS = {"python3": 'case "$1 $2" in "tools/configure.py --print-name") echo demo ;; esac',
+             "butler": 'echo "butler $*" >> "$PWD/butler.log"'}
+    CONFIGURED = {"ITCH_USER": "me", "ITCH_GAME": "demo", "BUTLER_API_KEY": "k", "VERSION": "v1.0.0"}
+
+    def run_itch(self, *argv, env=None, dist=None):
+        if shutil.which("zip") is None or shutil.which("unzip") is None:
+            self.skipTest("no zip here")
+        box = CiSandbox(self.STUBS)
+        try:
+            out_file = box.root / "github_output"
+            out_file.write_text("")
+            if dist:
+                (box.root / "dist").mkdir()
+                for name, files in dist.items():
+                    staging = box.root / "staging"
+                    staging.mkdir(exist_ok=True)
+                    for rel, data in files.items():
+                        (staging / rel).write_text(data)
+                    subprocess.run(["zip", "-qr", str(box.root / "dist" / name), "."], cwd=staging,
+                                   check=True)
+            code, out = box.run("tools/ci/itch.sh", *argv,
+                                env={"GITHUB_ACTIONS": "true", "GITHUB_OUTPUT": str(out_file),
+                                     **(env or {})})
+            log = (box.root / "butler.log").read_text() if (box.root / "butler.log").exists() else ""
+            payload = box.root / "build" / "ci" / "itch-payload"
+            files = sorted(p.name for p in payload.iterdir()) if payload.is_dir() else []
+            return code, out, out_file.read_text(), log, files
+        finally:
+            box.close()
+
+    def test_unconfigured_is_a_warning_and_ok_false(self):
+        for missing in ("ITCH_USER", "ITCH_GAME", "BUTLER_API_KEY"):
+            with self.subTest(missing=missing):
+                env = {k: v for k, v in self.CONFIGURED.items() if k != missing}
+                code, out, output, _, _ = self.run_itch("check", env=env)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(output, "ok=false\n")
+                self.assertIn("::warning title=itch.io::", out)
+        code, out, output, _, _ = self.run_itch("check", env=self.CONFIGURED)
+        self.assertEqual((code, output), (0, "ok=true\n"), out)
+
+    def test_a_web_channel_is_a_folder_with_index_html(self):
+        code, out, _, log, files = self.run_itch(
+            "push", "html5", "web", "dist", env=self.CONFIGURED,
+            dist={"web-build.zip": {"demo.html": "<html>", "demo.wasm": "w"}})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(files, ["demo.html", "demo.wasm", "index.html"])
+        self.assertIn("butler -V", log)
+        self.assertRegex(log, r"butler push \S+/itch-payload me/demo:html5 --userversion v1\.0\.0")
+
+    def test_what_cannot_be_pushed_fails(self):
+        cases = {
+            "a web zip with no page": (("push", "html5", "web", "dist"),
+                                       {"web-build.zip": {"other.html": "x"}}, "no demo.html"),
+            "an empty artifact": (("push", "osx", "zip", "dist"), {}, "came back empty"),
+            "a kind it does not know": (("push", "osx", "dmg", "dist"),
+                                        {"a.zip": {"x": "y"}}, "zip, web or raw"),
+        }
+        for label, (argv, dist, said) in cases.items():
+            with self.subTest(label):
+                code, out, _, log, _ = self.run_itch(*argv, env=self.CONFIGURED, dist=dist or None)
+                self.assertEqual(code, 1, out)
+                self.assertIn(said, out)
+                self.assertNotIn("butler push", log)
+        code, out, _, log, _ = self.run_itch("push", "osx", "zip", "dist",
+                                             env={**self.CONFIGURED, "BUTLER_API_KEY": ""},
+                                             dist={"a.zip": {"x": "y"}})
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("butler push", log)
 
 
 class NoJobLevelContinueOnErrorTest(unittest.TestCase):
