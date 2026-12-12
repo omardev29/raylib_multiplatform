@@ -59,13 +59,14 @@ struct Run {
     std::string out;
 };
 
-#if defined(RMP_SANITIZER_CANARY) && !defined(_WIN32)
-// The canary in one mode, stdout and stderr together, and how it ended. Its
-// stdin is /dev/null: a program started from a test reads nothing of ours.
-Run canary(const std::string &mode) {
+#if !defined(_WIN32)
+// A program of ours with its arguments, stdout and stderr together, and how it
+// ended. Its stdin is /dev/null: a program started from a test reads nothing
+// of ours.
+[[maybe_unused]] Run started(const std::string &program, const std::string &args) {
     Run run;
     const std::string command =
-        std::string("'") + RMP_SANITIZER_CANARY + "' " + mode + " 2>&1 < /dev/null";
+        std::string("'") + program + "' " + args + " 2>&1 < /dev/null";
     // NOLINTNEXTLINE(bugprone-command-processor): our own binary, by its build path
     FILE *pipe = popen(command.c_str(), "r");
     REQUIRE(pipe != nullptr);
@@ -77,6 +78,11 @@ Run canary(const std::string &mode) {
     run.status = WIFEXITED(raw) ? WEXITSTATUS(raw) : 128 + WTERMSIG(raw);
     return run;
 }
+#endif
+
+#if defined(RMP_SANITIZER_CANARY) && !defined(_WIN32)
+// The canary in one mode.
+Run canary(const std::string &mode) { return started(RMP_SANITIZER_CANARY, mode); }
 #endif
 
 } // namespace
@@ -157,11 +163,11 @@ TEST_SUITE("sanitizers") {
 #endif
 #endif
 
-#if defined(RMP_SANITIZE_THREAD)
+#if defined(RMP_SANITIZE_THREAD) && defined(RMP_RACE_CANARY)
     TEST_CASE("ThreadSanitizer reports two threads writing one int") {
         // [dev] sanitize = ["thread"] (Omar, 2026-12-12): the race is in a
         // function of ours, so a suppression that swallowed our code fails here.
-        const Run run = canary("race");
+        const Run run = started(RMP_RACE_CANARY, "1000");
         CHECK(run.status != 0);
         CHECK(run.out.find("WARNING: ThreadSanitizer: data race") != std::string::npos);
         CHECK(run.out.find("race_on_purpose") != std::string::npos);

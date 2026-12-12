@@ -1122,9 +1122,11 @@ here so that nobody "fixes" one back.
   finds is a finding of kind `tsan`. The image's clang 18 needs ASLR off for
   TSan on GitHub's kernels, so the run is under `setarch -R`, and its job in
   `deep.yml` alone runs its container with `--security-opt
-  seccomp=unconfined`, which lets that personality() call through. The
-  canary's `race` mode is the probe that it reports a race in our code
-  (`tests/sanitize_test.cpp`). `rmp doctor report` runs the game's debug
+  seccomp=unconfined`, which lets that personality() call through.
+  `tests/race_canary.cpp` is the probe that it reports a race in our code
+  (`tests/sanitize_test.cpp`) -- a program of its own: a thread in
+  `sanitizer_canary` made its LeakSanitizer probe miss its leak at half the
+  sizes of the environment. `rmp doctor report` runs the game's debug
   build 600 frames with every allocation's whole stack and writes
   `build/report/report.txt` -- the machine, its display and GL variables (a
   fixed list, `REPORT_ENV`: the environment can hold a token), glxinfo, the GL

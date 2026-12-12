@@ -6,7 +6,6 @@
 //     sanitizer_canary leak       memory nobody frees      LeakSanitizer
 //     sanitizer_canary overflow   a read past a heap block AddressSanitizer
 //     sanitizer_canary ub         a signed int overflow    UndefinedBehaviorSanitizer
-//     sanitizer_canary race       two threads, one int     ThreadSanitizer
 //
 // Built by CMakeLists.txt with the flags of every other Debug target, and the
 // sanitizer hooks linked in -- the LeakSanitizer suppressions among them. The
@@ -17,7 +16,6 @@
 // that the compiler cannot see the mistake coming and refuse to build it.
 
 #include <climits>
-#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -52,19 +50,6 @@ namespace {
     return big;
 }
 
-// Two threads add to one int with nothing between them: a data race, in a
-// function of ours by name, so a suppression that swallowed our code would
-// turn it silent.
-[[gnu::noinline]] int race_on_purpose(int times) {
-    int shared = 0;
-    std::thread other([&shared, times] {
-        for (int i = 0; i < times; ++i) ++shared;
-    });
-    for (int i = 0; i < times; ++i) ++shared;
-    other.join();
-    return shared;
-}
-
 } // namespace
 
 int main(int argc, char **argv) {
@@ -87,10 +72,6 @@ int main(int argc, char **argv) {
         std::printf("overflowed to %d\n", overflow_an_int(from_args));
         return 0;
     }
-    if (mode == "race") {
-        std::printf("raced to %d\n", race_on_purpose(from_args * 1000));
-        return 0;
-    }
-    std::fprintf(stderr, "usage: sanitizer_canary clean|leak|overflow|ub|race\n");
+    std::fprintf(stderr, "usage: sanitizer_canary clean|leak|overflow|ub\n");
     return 2;
 }
