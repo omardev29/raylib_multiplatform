@@ -90,6 +90,10 @@ void set_test_screen(float width, float height);
 
 void update(const Scene &scene, float delta);
 
+#if defined(RMP_TEST_SCENE_WALKS)
+std::size_t scene_walks_for_tests();
+#endif
+
 // One scene's objects, by layer and then by creation order. Calls the sprite or
 // shape first and the object's own _draw() after, so an override adds to what
 // is already there instead of replacing it.

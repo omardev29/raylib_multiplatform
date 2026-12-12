@@ -117,6 +117,9 @@ struct {
     // or moved. See world_version() in object_internal.h for what reads it.
     unsigned world_version = 1;
     MagnetRun magnets;
+#if defined(RMP_TEST_SCENE_WALKS)
+    std::size_t scene_walks = 0;
+#endif
 } pool;
 
 std::vector<unsigned> *indices_for(const Scene *scene) {
@@ -1025,6 +1028,9 @@ std::span<const unsigned> scene_indices(const Scene &scene) {
 
 // Only for internal readers that cannot spawn or destroy objects during the walk.
 template <class Visit> void visit_live(std::span<const unsigned> indices, Visit visit) {
+#if defined(RMP_TEST_SCENE_WALKS)
+    ++pool.scene_walks;
+#endif
     for (const unsigned index : indices) {
         Cell *slot = slot_at(index);
         if (slot == nullptr || !slot->occupied || slot->object == nullptr) continue;
@@ -1033,6 +1039,10 @@ template <class Visit> void visit_live(std::span<const unsigned> indices, Visit 
 }
 
 } // namespace
+
+#if defined(RMP_TEST_SCENE_WALKS)
+std::size_t scene_walks_for_tests() { return pool.scene_walks; }
+#endif
 
 std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
                                       unsigned layers, float reach) {

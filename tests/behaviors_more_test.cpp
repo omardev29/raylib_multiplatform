@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -36,6 +37,28 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__) && defined(RMP_SANITIZE_ADDRESS)
+namespace {
+
+// A difference on this thread excludes fixture setup, doctest and audio threads.
+thread_local std::size_t allocation_calls = 0;
+
+template <class Work> std::size_t count_allocations(Work work) {
+    const std::size_t before = allocation_calls;
+    work();
+    return allocation_calls - before;
+}
+
+} // namespace
+
+// ASan calls this even during startup. The name and pointer are its C ABI.
+// NOLINTNEXTLINE(bugprone-reserved-identifier,readability-identifier-naming,custom-rmp-raw-pointer): ASan's allocation hook.
+extern "C" void __sanitizer_malloc_hook(const volatile void * /*ptr*/,
+                                        std::size_t /*size*/) {
+    ++allocation_calls;
+}
+#endif
 
 namespace {
 
@@ -568,6 +591,65 @@ TEST_CASE_FIXTURE(Fixture, "Collectible: ties and changes between magnet updates
     rmp::objects::detail::update_behaviors(coin, STEP);
     CHECK(coin.velocity.x == 0);
 }
+
+#if defined(RMP_TEST_SCENE_WALKS) && defined(__cpp_rtti)
+TEST_CASE_FIXTURE(Fixture, "Collectible: full scene walks stay bounded as pickups grow") {
+    namespace objects = rmp::objects::detail;
+    World world;
+    world.spawn({ .position = { 30, 0 } }).collision_layer = 2;
+    const auto start = objects::scene_walks_for_tests();
+    CHECK(objects::live_objects(world).size() == 1);
+    REQUIRE(objects::scene_walks_for_tests() - start == 1);
+
+    for (int batch = 0; batch < 2; ++batch) {
+        for (int i = 0; i < 100; ++i) {
+            world.spawn().add<Collectible>({ .collected_by = 2, .magnet = 50 });
+        }
+        // Synchronize diagnostic state left by a previous test before measuring.
+        objects::update(world, 0);
+        const auto before = objects::scene_walks_for_tests();
+        objects::update(world, STEP);
+        // One initial query and one group build, independent of pickup count.
+        CHECK(objects::scene_walks_for_tests() - before <= 2);
+        CHECK(objects::live_objects(world).back()->velocity.x > 0);
+    }
+}
+#endif
+
+#if defined(__linux__) && defined(RMP_SANITIZE_ADDRESS)
+TEST_CASE_FIXTURE(Fixture, "Collectible: no allocation per magnet after warm-up") {
+    World world;
+    world.spawn({ .position = { 30, 0 } }).collision_layer = 2;
+    for (int i = 0; i < 100; ++i) {
+        world.spawn().add<Collectible>({ .collected_by = 2, .magnet = 50 });
+    }
+    const auto tick = [&]() { rmp::objects::detail::update(world, STEP); };
+    tick();
+    // A snapshot really allocates. A disconnected hook must fail this test.
+    const auto control =
+        count_allocations([&]() { (void)rmp::objects::detail::live_objects(world); });
+    REQUIRE(control > 0);
+    const auto calls = count_allocations(tick);
+    CHECK(calls == 0);
+    CHECK(rmp::objects::detail::live_objects(world).back()->velocity.x > 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "Animator: keeping a long tag does not allocate") {
+    World world;
+    rmp::Object &hero = world.spawn();
+    const std::string idle(128, 'a');
+    hero.sprite.sheet = sheet_with({ idle });
+    hero.add<Animator>({ .idle = idle });
+    const auto tick = [&]() { rmp::objects::detail::late_update_behaviors(hero, STEP); };
+    tick();
+    const auto control =
+        count_allocations([&]() { (void)rmp::objects::detail::live_objects(world); });
+    REQUIRE(control > 0);
+    const auto calls = count_allocations(tick);
+    CHECK(calls == 0);
+    CHECK(hero.get<Animator>()->playing() == idle);
+}
+#endif
 
 TEST_CASE_FIXTURE(Fixture, "Collectible: plain pickups see changes made by game code") {
     World world;
