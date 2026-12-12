@@ -894,6 +894,17 @@ Rectangle Object::world_collider() const {
 
 namespace objects::detail {
 
+namespace {
+
+// The one hook of on_pass_ended(), or nothing.
+struct {
+    PassEnded hook = nullptr;
+} pass_end;
+
+} // namespace
+
+void on_pass_ended(PassEnded hook) { pass_end.hook = hook; }
+
 void collide(Scene &scene) {
     // Every object of this scene has just been integrated, one at a time, so
     // whatever the index was built from -- including a ground-check raycast
@@ -1061,6 +1072,11 @@ void collide(Scene &scene) {
                                  o.velocity.y - p.out.y * into };
             if (finite(after)) o.velocity = after;
         }
+    }
+
+    // The pass is over: what counts by it is published, for the next frame.
+    if (pass_end.hook != nullptr) {
+        for (Object *o : live_objects(scene)) pass_end.hook(*o);
     }
 }
 

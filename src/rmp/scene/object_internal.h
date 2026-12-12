@@ -160,6 +160,15 @@ void late_update_behaviors(Object &object, float delta);
 void draw_behaviors(Object &object);
 void collide_behaviors(Object &object, Object &other);
 
+// What a behavior counts by the collision pass -- an Area's contacts -- is
+// published the moment a scene's pass ends, so that the next frame starts
+// with it: Scene::_update() runs before every object, and read the pass
+// before last (issue #89). collide() hands the hook every live object of the
+// scene once its pass is over. Empty until a behavior that counts by the pass
+// sets it, so a game with none pays nothing for it.
+using PassEnded = void (*)(Object &);
+void on_pass_ended(PassEnded hook);
+
 // Each _end, then the memory. Called when the object is destroyed.
 void release_behaviors(Object &object);
 

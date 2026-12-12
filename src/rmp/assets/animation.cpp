@@ -255,9 +255,10 @@ void advance(Sprite &sprite, float delta) {
         // speed: a whole lap brings the run back to the frame it is on, so
         // only what is left after the whole laps shows. Without this the
         // guard stopped the loop with the time still owed, and the same
-        // frames spun past on every step after.
-        if (guard == lap_steps && (bounces || sprite.ours.loop) &&
-            sprite.ours.frame >= first && sprite.ours.frame <= last) {
+        // frames spun past on every step after. Only a run that repeats has
+        // laps to skip: a one-shot, ping-pong's included, ends within one.
+        if (guard == lap_steps && sprite.ours.loop && sprite.ours.frame >= first &&
+            sprite.ours.frame <= last) {
             const float lap = lap_of(sheet, first, last, bounces);
             if (lap > 0 && std::isfinite(lap)) {
                 sprite.ours.elapsed = std::fmod(sprite.ours.elapsed, lap);
@@ -272,7 +273,11 @@ void advance(Sprite &sprite, float delta) {
         std::int64_t next = frame + (backwards ? -1 : 1);
 
         if (next > last || next < first) {
-            if (bounces) {
+            // A ping-pong turns round at the far end, and at the near one too
+            // when it loops; a one-shot that is on its way back has come home
+            // and ends there (issue #88: every end turned it, and a one-shot
+            // ping-pong never finished).
+            if (bounces && (sprite.ours.loop || !sprite.ours.back)) {
                 sprite.ours.back = !sprite.ours.back;
                 // Back the other way -- and from a frame set outside the tag,
                 // into it at the nearer end: staying put kept it out for good.

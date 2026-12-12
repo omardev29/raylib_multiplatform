@@ -561,9 +561,16 @@ void Follow::_update(Object &self, float delta) {
         return;
     }
     const Vector2 dir = normalised(to);
+    // Instant, it asks for no more than takes it to the stopping radius this
+    // frame: at full speed the last step went past the target, and the next
+    // one back past it again, for good (issue #90). The scene still moves it,
+    // so the collisions still have their say.
+    float pace = speed;
+    if (acceleration <= 0 && seconds > 0)
+        pace = std::min(speed, (distance - stop_distance) / seconds);
     put(self.velocity,
-        Vector2{ approach(self.velocity.x, dir.x * speed, acceleration, seconds),
-                 approach(self.velocity.y, dir.y * speed, acceleration, seconds) },
+        Vector2{ approach(self.velocity.x, dir.x * pace, acceleration, seconds),
+                 approach(self.velocity.y, dir.y * pace, acceleration, seconds) },
         "Follow");
 }
 
