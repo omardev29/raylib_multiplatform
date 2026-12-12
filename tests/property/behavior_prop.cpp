@@ -441,7 +441,8 @@ void follow() {
                 break;
         }
         const Vector2 was = o.velocity;
-        b._update(o, any_delta());
+        const float delta = any_delta();
+        b._update(o, delta);
         finite_object(o);
         if (gone) {
             // The target died: it coasts.
@@ -453,7 +454,13 @@ void follow() {
             if (distance <= b.stop_distance) {
                 RC_ASSERT(length(o.velocity) == 0.0f);
             } else if (distance > 1e-3f) {
-                RC_ASSERT(same_pace(length(o.velocity), b.speed));
+                // Full speed, but for the frame that reaches the stopping
+                // radius: no further than it (issue #90).
+                const float seconds = std::isfinite(delta) && delta > 0 ? delta : 0.0f;
+                const float pace = seconds > 0
+                    ? std::min(b.speed, (distance - b.stop_distance) / seconds)
+                    : b.speed;
+                RC_ASSERT(same_pace(length(o.velocity), pace));
             }
         }
     }

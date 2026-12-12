@@ -901,6 +901,45 @@ TEST_CASE_FIXTURE(Fixture, "it stops at stop_distance rather than sitting inside
     CHECK(hunter.velocity.x == doctest::Approx(0));
 }
 
+TEST_CASE_FIXTURE(Fixture, "follow reaches a target that stands still, and settles") {
+    // Issue #90: one unit from its target, the defaults (speed 150, no stop
+    // distance, instant acceleration) stepped 2.5 units a frame either side of
+    // it, 102.5 then 100, for good. The last step is the distance that is left.
+    World world;
+    SUBCASE("one unit away") {
+        auto &target = world.spawn({ .position = { 101, 100 } });
+        auto &follower = world.spawn({ .position = { 100, 100 } });
+        follower.add<rmp::behavior::Follow>({ .target = target.handle() });
+        for (int i = 0; i < 60; ++i) {
+            frame(world, 1.0f / 60);
+            CHECK(follower.position.x == doctest::Approx(101));
+        }
+        CHECK(follower.position.y == doctest::Approx(100));
+    }
+    SUBCASE("a distance no whole number of steps covers") {
+        auto &target = world.spawn({ .position = { 7, 0 } });
+        auto &follower = world.spawn({ .position = { 0, 0 } });
+        follower.add<rmp::behavior::Follow>({ .target = target.handle() });
+        frame(world, 1.0f / 60);
+        CHECK(follower.position.x == doctest::Approx(2.5));
+        frame(world, 1.0f / 60);
+        CHECK(follower.position.x == doctest::Approx(5));
+        for (int i = 0; i < 60; ++i) {
+            frame(world, 1.0f / 60);
+            CHECK(follower.position.x == doctest::Approx(7));
+        }
+    }
+    SUBCASE("and a stop distance is a radius it stops on, not across") {
+        auto &target = world.spawn({ .position = { 10, 0 } });
+        auto &follower = world.spawn({ .position = { 0, 0 } });
+        follower.add<rmp::behavior::Follow>(
+            { .target = target.handle(), .stop_distance = 3 });
+        for (int i = 0; i < 60; ++i) frame(world, 1.0f / 60);
+        CHECK(follower.position.x == doctest::Approx(7));
+        CHECK(follower.velocity.x == doctest::Approx(0));
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture,
                   "a follow whose target dies coasts rather than stopping dead") {
     World world;

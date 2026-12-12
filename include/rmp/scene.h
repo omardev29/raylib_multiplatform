@@ -299,6 +299,10 @@ public:
     //     bullet.velocity = aim * 900;
     //
     // Kept across frames it can dangle. That is what rmp::Handle is for.
+    //
+    // Inside an rmp::behavior::Spawner's on_spawn, a spawn past its max_alive
+    // comes back INERT: an object to write to that is never added, drawn or
+    // updated, whose _ready() never runs, and whose alive() is false.
     // -----------------------------------------------------------------------
     template <class T = Object> T &spawn(const ObjectOptions &options = {}) {
         static_assert(std::is_base_of_v<Object, T>,

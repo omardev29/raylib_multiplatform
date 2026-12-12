@@ -275,6 +275,16 @@ TEST_CASE_FIXTURE(Fixture, "ping-pong turns round at the ends instead of wrappin
     CHECK(sprite.frame_index() == 1);
 }
 
+TEST_CASE_FIXTURE(Fixture, "a ping-pong that does not loop finishes after one lap") {
+    // Issue #88: a game that waits for a one-shot before it destroys an enemy
+    // kept the enemy for good once the artist made the tag Ping-pong -- every
+    // end turned the run round, and finished() never came.
+    sprite.play("swing", false); // frames 0..3 and back: 100, 200, 100, 50 ms
+    for (int i = 0; i < 120; ++i) step(sprite, 1.0f / 60);
+    CHECK(sprite.finished());
+    CHECK(sprite.frame_index() == 0); // back where it set out from
+}
+
 TEST_CASE_FIXTURE(Fixture, "speed scales the clock, and zero freezes it") {
     SUBCASE("twice as fast covers twice as much") {
         sprite.play("walk");
@@ -366,7 +376,7 @@ namespace {
 struct ThreeFrames {
     rmp::Sprite sprite;
 
-    explicit ThreeFrames(bool ping_pong = false) {
+    explicit ThreeFrames(bool ping_pong = false, bool reverse = false) {
         rmp::SheetData data{};
         data.width = 4;
         data.height = 4;
@@ -381,6 +391,7 @@ struct ThreeFrames {
         data.tags[0].from = 0;
         data.tags[0].to = 2;
         data.tags[0].ping_pong = ping_pong;
+        data.tags[0].reverse = reverse;
         // The slot owns the sheet, tables and all, from here.
         auto *slot =
             rmp::detail::adopt(rmp::detail::ResourceKind::SHEET, std::move(data));
@@ -450,6 +461,58 @@ TEST_CASE("backwards and not looping finishes ON the first frame") {
         for (int i = 0; i < 100; ++i) step(sprite, 0.100f);
         CHECK(sprite.frame_index() == 0);
         CHECK(sprite.finished());
+    }
+}
+
+TEST_CASE("a ping-pong that does not loop goes out and back once, then holds") {
+    SUBCASE("Ping-pong: out to the last frame, back to the first") {
+        ThreeFrames sheet(true);
+        rmp::Sprite &sprite = sheet.sprite;
+        sprite.play("run", false);
+        for (const int expected : { 1, 2, 1, 0 }) {
+            step(sprite, 0.100f);
+            CHECK(sprite.frame_index() == expected);
+            CHECK_FALSE(sprite.finished());
+        }
+        step(sprite, 0.100f);
+        CHECK(sprite.frame_index() == 0); // held where it set out from
+        CHECK(sprite.finished());
+        for (int i = 0; i < 100; ++i) step(sprite, 0.100f);
+        CHECK(sprite.frame_index() == 0);
+        CHECK(sprite.finished());
+    }
+    SUBCASE("Ping-pong Reverse: out to the first frame, back to the last") {
+        ThreeFrames sheet(true, true);
+        rmp::Sprite &sprite = sheet.sprite;
+        sprite.play("run", false);
+        REQUIRE(sprite.frame_index() == 2);
+        for (const int expected : { 1, 0, 1, 2 }) {
+            step(sprite, 0.100f);
+            CHECK(sprite.frame_index() == expected);
+            CHECK_FALSE(sprite.finished());
+        }
+        step(sprite, 0.100f);
+        CHECK(sprite.frame_index() == 2);
+        CHECK(sprite.finished());
+    }
+    SUBCASE("one step longer than the whole lap finishes it, and holds the end") {
+        ThreeFrames sheet(true);
+        rmp::Sprite &sprite = sheet.sprite;
+        sprite.play("run", false);
+        step(sprite, 10.0f);
+        CHECK(sprite.finished());
+        CHECK(sprite.frame_index() == 0);
+    }
+    SUBCASE("looping, it never finishes, however long the step") {
+        ThreeFrames sheet(true);
+        rmp::Sprite &sprite = sheet.sprite;
+        sprite.play("run", true);
+        step(sprite, 0.450f); // 1 2 1 0, and half of frame 0 owed
+        CHECK(sprite.frame_index() == 0);
+        step(sprite, 1000.05f);
+        CHECK_FALSE(sprite.finished());
+        for (int i = 0; i < 100; ++i) step(sprite, 0.100f);
+        CHECK_FALSE(sprite.finished());
     }
 }
 

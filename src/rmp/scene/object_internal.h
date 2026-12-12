@@ -53,6 +53,7 @@ struct Storage {
     // obstacle in a runner -- lives to enter the view instead of dying at birth.
     static bool entered_bounds(const Object &object);
     static void set_entered_bounds(Object &object, bool entered);
+    static void make_inert(Object &object);
 };
 
 // THE one scale a circle has, in the one place all three readers can see it.
@@ -159,6 +160,24 @@ void update_behaviors(Object &object, float delta);
 void late_update_behaviors(Object &object, float delta);
 void draw_behaviors(Object &object);
 void collide_behaviors(Object &object, Object &other);
+
+// What a behavior counts by the collision pass -- an Area's contacts -- is
+// published the moment a scene's pass ends, so that the next frame starts
+// with it: Scene::_update() runs before every object, and read the pass
+// before last (issue #89). collide() hands the hook every live object of the
+// scene once its pass is over. Empty until a behavior that counts by the pass
+// sets it, so a game with none pays nothing for it.
+using PassEnded = void (*)(Object &);
+void on_pass_ended(PassEnded hook);
+
+// A Spawner's budget while its on_spawn runs (Omar, 2026-12-12, issue #92):
+// `left` more objects `scene` may spawn. Past it, Scene::spawn() hands back
+// an inert object -- never added, drawn or updated, its _ready() never run,
+// alive() false, freed with the frame -- that the callback can still write
+// to. A negative `left` is no limit. end_spawn_budget() puts back the one
+// before, so a budget opened inside another's call closes on it.
+void begin_spawn_budget(Scene &scene, int left);
+void end_spawn_budget();
 
 // Each _end, then the memory. Called when the object is destroyed.
 void release_behaviors(Object &object);

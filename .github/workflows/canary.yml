@@ -345,6 +345,35 @@ jobs:
           TOML: ${{ matrix.toml }}
         run: ./rmp ci future web
 
+  # The Python suites on every CPython from rmp's floor to the next one in
+  # pre-release (Omar, 2026-12-12): the image is 3.12 and nothing else ran a
+  # test on any other. In the pinned image, whose tools the suites call; uv
+  # fetches the CPython, as the other future jobs fetch their toolchains.
+  future-python:
+    needs: config
+    name: future / python / ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13", "3.14", "3.15", "next"]
+    container:
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: rmp ci future python
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: ./rmp ci future python "$PYTHON"
+
   # Advisory only, never fails. Answers "what is out there?" so a human can
   # decide whether to bump a pin, without the canary deciding for them.
   upstream:

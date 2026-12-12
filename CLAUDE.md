@@ -583,7 +583,11 @@ here so that nobody "fixes" one back.
   Orbit, Animator, Draggable, Patrol, Pathfind (and `rmp::find_path()`), Chase
   and StateMachine, with these rules: `object.enable<B>(false)` pauses a
   behavior's hooks but `_end`; an Area tells enter, stay, exit, inside and
-  outside; a Hitbox does the damage, and a Health's `hurt_by` does not count an
+  outside, and what it saw is published the moment the collision pass ends,
+  so a scene's `_update()` reads the last pass (Omar, 2026-12-12, #89);
+  a Spawner's positive `max_alive` is a strict bound, a wave too, and a
+  spawn past it inside `on_spawn` comes back inert -- never added, drawn or
+  readied, `alive()` false, freed with the frame (Omar, 2026-12-12, #92); a Hitbox does the damage, and a Health's `hurt_by` does not count an
   object that has one; the behaviors a level designer places have
   `B::from(const MapObject &)` reading fixed field names, written above each in
   `rmp/behavior.h`.
@@ -930,7 +934,13 @@ here so that nobody "fixes" one back.
   `[dev] compiler` of its platform, every `[windows]`, `[linux]` and `[web]`
   backend, Wayland alone, mold, lld, tcc (`.github/scripts/future_config.py`
   sets them and reads them back). A toolchain that will break the build is
-  seen years before a player's machine has it. What they test is what those
+  seen years before a player's machine has it. And `future-python` runs the
+  Python suites -- every stage of `rmp test` that is Python through and
+  through, `config`, the campaign's gates and the Hypothesis properties -- on
+  every CPython from `rmp`'s floor (3.11) to the next one in pre-release
+  (Omar, 2026-12-12): in the pinned image, whose tools the suites call, with
+  the CPython, PyYAML and Hypothesis uv fetches that week, and every
+  DeprecationWarning an error (`rmp ci future python`). What they test is what those
   projects publish, so they install it at job time and pull the
   distributions' images (their `ALLOWED` entries); nothing depends on them,
   and triage does not wait for them (`FutureCanaryTest`).

@@ -3430,7 +3430,7 @@ GITLAB_NOT_YET = {
 # What a family GitLab builds does not do there yet, and why.
 GITLAB_PART = {
     "windows": "windows-x64 built with MinGW-w64 on Linux and started under Wine; what a "
-               "release ships -- built on Windows with [windows] compiler, and "
+               "release ships -- built on Windows with the compiler CMake finds there, and "
                "windows-arm64 -- is GitHub's (_windows.yml)",
     "web": "built and checked; not booted: the boot in headless Chromium needs Node 20 or "
            "later for Playwright, and no pinned image carries it -- the build image has "

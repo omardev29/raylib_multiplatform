@@ -395,8 +395,9 @@ struct Spawner {
     Handle<Object> track;
 
     // Makes what is spawned, given the scene and where `track` (or this object)
-    // is now. Every object it adds counts towards `max_alive`. Empty = the
-    // Spawner does nothing.
+    // is now. Every object it adds counts towards `max_alive`, and a spawn past
+    // it comes back inert (Scene::spawn): a wave of three with one slot left
+    // makes one. Empty = the Spawner does nothing.
     Callback<Scene &, Vector2> on_spawn;
 
     // How many of the objects it made are still alive RIGHT NOW. It goes down

@@ -120,31 +120,50 @@ Vector2 facing_of(const Object &self) {
 // Area
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// The moment a scene's collision pass ends (objects::detail::on_pass_ended):
+// the pass just counted in `now` becomes `touching`, what overlapping() and
+// contains() answer from then on -- Scene::_update() included, which runs
+// before every object of the next frame (issue #89) -- and the pass before it
+// is kept in `now`, for _update() to tell who left. A paused Area keeps what
+// it knew, as every paused behavior does.
+void publish_pass(Object &object) {
+    const Ref<Area> area = object.get<Area>();
+    if (!area || !object.enabled<Area>()) return;
+    area->ours.touching.swap(area->ours.now);
+    area->ours.inside.swap(area->ours.now_inside);
+}
+
+} // namespace
+
 bool Area::contains(const Object &other) const {
     return index_of(ours.touching, other.handle()) >= 0;
 }
 
 void Area::_update(Object &self, float delta) {
     (void)seconds_of(delta);
-    // The pass that ended last frame is settled here: whoever touched before
-    // it and not in it has left. One the game destroyed meanwhile is gone,
-    // and is told nothing -- there is no object left to hand over.
-    for (std::size_t i = 0; i < ours.touching.size(); ++i) {
-        if (index_of(ours.now, ours.touching[i]) >= 0) continue;
-        const Ref<Object> gone = ours.touching[i].get();
+    rmp::objects::detail::on_pass_ended(&publish_pass);
+    // The pass that ended last frame was published when it ended; the one
+    // before it is in `now`. Whoever touched in that one and not in the last
+    // has left: on_exit is the frame after the first one it no longer touches.
+    // One the game destroyed meanwhile is gone, and is told nothing -- there is
+    // no object left to hand over.
+    for (std::size_t i = 0; i < ours.now.size(); ++i) {
+        if (index_of(ours.touching, ours.now[i]) >= 0) continue;
+        const Ref<Object> gone = ours.now[i].get();
         if (!gone || !gone->alive()) continue;
-        if (ours.inside[i]) on_outside(self, *gone);
+        if (ours.now_inside[i]) on_outside(self, *gone);
         if (!self.alive()) break;
         on_exit(self, *gone);
         if (!self.alive()) break;
     }
-    ours.touching.swap(ours.now);
-    ours.inside.swap(ours.now_inside);
     ours.now.clear();
     ours.now_inside.clear();
 }
 
 void Area::_collision(Object &self, Object &other) {
+    rmp::objects::detail::on_pass_ended(&publish_pass);
     const Handle<Object> who = other.handle();
     if (index_of(ours.now, who) >= 0) return; // once per pair per frame already
     const bool inside = wholly_within(other.world_collider(), self.world_collider());
