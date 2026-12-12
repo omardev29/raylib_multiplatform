@@ -20,7 +20,7 @@ custom-rmp-raw-pointer  src/rmp/app/app.cpp                                   2
 custom-rmp-raw-pointer  src/rmp/app/global.cpp                                2
 custom-rmp-raw-pointer  src/rmp/app/report.cpp                                11
 custom-rmp-raw-pointer  src/rmp/assets/animation.cpp                          3
-custom-rmp-raw-pointer  src/rmp/assets/animation_internal.h                   3
+custom-rmp-raw-pointer  src/rmp/assets/animation_internal.h                   2
 custom-rmp-raw-pointer  src/rmp/assets/assets.cpp                             32
 custom-rmp-raw-pointer  src/rmp/assets/loader_hook.cpp                        11
 custom-rmp-raw-pointer  src/rmp/assets/pack.cpp                               5
