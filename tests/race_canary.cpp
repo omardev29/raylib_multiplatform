@@ -12,7 +12,6 @@
 // silent, and the test red.
 
 #include <cstdio>
-#include <string_view>
 #include <thread>
 
 namespace {
@@ -29,9 +28,9 @@ namespace {
 
 } // namespace
 
-int main(int argc, char **argv) {
-    // From the command line, so that the compiler cannot see the count coming.
-    const std::string_view times = argc > 1 ? argv[1] : "1000";
-    std::printf("raced to %d\n", race_on_purpose(static_cast<int>(times.size()) * 1000));
+int main() {
+    // volatile, so that the compiler cannot see the count coming.
+    const volatile int times = 4000;
+    std::printf("raced to %d\n", race_on_purpose(times));
     return 0;
 }

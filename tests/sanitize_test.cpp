@@ -167,7 +167,7 @@ TEST_SUITE("sanitizers") {
     TEST_CASE("ThreadSanitizer reports two threads writing one int") {
         // [dev] sanitize = ["thread"] (Omar, 2026-12-12): the race is in a
         // function of ours, so a suppression that swallowed our code fails here.
-        const Run run = started(RMP_RACE_CANARY, "1000");
+        const Run run = started(RMP_RACE_CANARY, "");
         CHECK(run.status != 0);
         CHECK(run.out.find("WARNING: ThreadSanitizer: data race") != std::string::npos);
         CHECK(run.out.find("race_on_purpose") != std::string::npos);
