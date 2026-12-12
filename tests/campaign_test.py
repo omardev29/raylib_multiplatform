@@ -1422,6 +1422,15 @@ def deep_workflow_problems(workflow: dict, script_text: str) -> list[str]:
         condition = " ".join(str(job.get("if", "")).split())
         if "always()" in condition and "needs.plan.result == 'success'" not in condition:
             out.append(f"job {name} runs always(), past a skipped plan")
+    # A finding reaches an issue only through the report, which downloads the
+    # finding-* artifacts of the jobs it needs, and of no other.
+    reported = jobs.get("report", {}).get("needs") or []
+    for name, job in jobs.items():
+        keeps = [str((s.get("with") or {}).get("name", "")) for s in job.get("steps") or []
+                 if "upload-artifact" in str(s.get("uses", ""))]
+        if any(n.startswith("finding-") for n in keeps) and name not in reported:
+            out.append(f"job {name} keeps a finding the report job does not need, so it "
+                       f"never becomes an issue")
     concurrency = workflow.get("concurrency") or {}
     if concurrency.get("group") != "deep" or concurrency.get("cancel-in-progress") is not False:
         out.append("the runs do not share one concurrency group that cancels nothing: two "
@@ -1476,6 +1485,8 @@ class DeepWorkflowTest(unittest.TestCase):
              "do not share one concurrency group"),
             ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n",
              "do not share one concurrency group"),
+            ("hypothesis, valgrind, mutation]", "hypothesis, mutation]",
+             "job valgrind keeps a finding the report job does not need"),
         ]
         for before, after, says in cases:
             with self.subTest(says=says):
