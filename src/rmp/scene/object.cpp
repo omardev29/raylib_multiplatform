@@ -467,7 +467,7 @@ Object &Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &
             take_options(*made, options);
             Storage::make_inert(*made);
             spawning.inert.push_back(std::move(owned));
-            return;
+            return *spawning.inert.back();
         }
         if (left > 0) --left;
     }
