@@ -5,7 +5,8 @@
 #   every night  every fuzz target fuzzed for ten minutes, from the committed
 #                corpus; the properties at a random seed (printed) and 5000
 #                cases; Hypothesis at its `nightly` profile; the unit tests
-#                and every example's boot under valgrind's memcheck.
+#                and every example's boot under valgrind's memcheck, and
+#                again under ThreadSanitizer.
 #   every Sunday every mutation module, one job each: Mull over the C++,
 #                mutmut over the Python, against tests/mutation/floors/.
 #
@@ -29,12 +30,12 @@ name: Deep
 
 on:
   schedule:
-    - cron: '0 3 * * *'     # nightly: fuzz, properties and valgrind
+    - cron: '0 3 * * *'     # nightly: fuzz, properties, valgrind and tsan
     - cron: '30 4 * * 0'    # weekly, Sundays: mutation
   workflow_dispatch:
     inputs:
       mode:
-        description: 'nightly (fuzz, properties, valgrind) or weekly (mutation)'
+        description: 'nightly (fuzz, properties, valgrind, tsan) or weekly (mutation)'
         type: choice
         options: [nightly, weekly]
         default: nightly
@@ -242,6 +243,39 @@ jobs:
           path: build/findings/
           if-no-files-found: ignore
 
+  # The races between the game's thread and the audio thread, under
+  # ThreadSanitizer (Omar, 2026-12-12). The image's clang 18 needs ASLR off on
+  # this kernel, which `setarch -R` gives the run alone -- and a container's
+  # default seccomp refuses the personality() call it makes, so this one job
+  # asks for it unconfined.
+  tsan:
+    needs: plan
+    if: needs.plan.outputs.mode == 'nightly'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
+      options: --init --security-opt seccomp=unconfined
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: rmp ci nightly tsan
+        run: ./rmp ci nightly tsan
+
+      - name: Keep the finding
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: finding-tsan
+          path: build/findings/
+          if-no-files-found: ignore
+
   mutation:
     needs: plan
     if: needs.plan.outputs.mode == 'weekly' && needs.plan.outputs.modules != '[]'
@@ -296,7 +330,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    needs: [plan, fuzz, properties, hypothesis, valgrind, mutation]
+    needs: [plan, fuzz, properties, hypothesis, valgrind, tsan, mutation]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

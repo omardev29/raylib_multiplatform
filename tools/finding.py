@@ -42,11 +42,13 @@ import sys
 from pathlib import Path
 
 LABEL = "nightly-finding"
-KINDS = ("fuzz", "property", "hypothesis", "mutation", "valgrind")
+KINDS = ("fuzz", "property", "hypothesis", "mutation", "valgrind", "tsan")
 
 FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+in\s+(.+?)\s+(?:/|\(|[A-Za-z]:\\)")
 # valgrind's memcheck: `==9==    at 0x4846828: malloc (vg_replace_malloc.c:446)`,
 # then `by 0x...: name (file:line)` or `(in /lib/...)`, and a blank `==9== `.
+# ThreadSanitizer's: `    #0 name file:line:col (binary+0x1234)`, no address in front.
+TSAN_FRAME = re.compile(r"^\s*#\d+\s+(.+)\s+\S+\s+\([^()]*\+0x[0-9a-fA-F]+\)\s*$")
 VG_FRAME = re.compile(r"^==\d+==\s+(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+?)\s+\((?:in\s+)?[^()]*\)\s*$")
 # What memcheck says it found, as the kind of the failure.
 VG_WHAT = re.compile(r"^==\d+==\s+(?:[\d,]+ (?:\(.*?\) )?bytes in [\d,]+ blocks are "
@@ -88,7 +90,7 @@ def our_frames(log: str, count: int = 3) -> list[str]:
     tool's, as bare function names -- a sanitizer's or valgrind's."""
     out = []
     for line in log.splitlines():
-        m = FRAME.match(line) or VG_FRAME.match(line)
+        m = FRAME.match(line) or VG_FRAME.match(line) or TSAN_FRAME.match(line)
         if not m:
             if out and not re.sub(r"^==\d+==", "", line).strip():
                 break  # the first report's stack is over
@@ -113,6 +115,13 @@ def basis(kind: str, log: str) -> str:
     if m:
         what = m.group(1) or m.group(2)
         return f"{what} in {' < '.join(our_frames(log)) or 'no frame of ours'}"
+    # ThreadSanitizer: "WARNING: ThreadSanitizer: data race (pid=...)", then
+    # the two accesses' stacks -- signed by the kind and the first report's
+    # frames of ours, which are where the race is, not the pid.
+    m = re.search(r"WARNING: ThreadSanitizer: ([\w -]+?)(?: \(pid=\d+\))?$", log, re.M)
+    if m:
+        return (f"{m.group(1).strip()} in "
+                f"{' < '.join(our_frames(log[m.start():])) or 'no frame of ours'}")
     m = re.search(r"runtime error: (.+?)(?: in |$)", log, re.M)
     if m:
         return "runtime error in " + (" < ".join(our_frames(log)) or m.group(1)[:80])
@@ -161,7 +170,7 @@ def excerpt(log: str, lines: int = 80) -> str:
     for i, line in enumerate(keep):
         if re.search(r"ERROR:|runtime error|FUZZ ORACLE|Falsifiable|^FAIL|Traceback|"
                      r"are (?:definitely|indirectly) lost|Invalid (?:read|write|free)|"
-                     r"uninitialised value", line):
+                     r"uninitialised value|WARNING: ThreadSanitizer", line):
             return "\n".join(keep[max(0, i - 5):i + lines])
     return "\n".join(keep[-lines:])
 

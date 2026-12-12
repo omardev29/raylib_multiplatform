@@ -6286,7 +6286,6 @@ class ConfigureSanitizeTest(unittest.TestCase):
 
     # name -> the words of its reason, which is what makes it more than a no.
     REFUSED = {
-        "thread": "cannot be combined with address",
         "memory": "down to the C++ standard library",
         "leak": "already part of address",
         "hwaddress": "AArch64 Linux and Android only",
@@ -6332,6 +6331,30 @@ class ConfigureSanitizeTest(unittest.TestCase):
                 self.assertIn('["valgrind", "undefined"]', message)
         self.assertIn("Did you mean 'valgrind'?", self.outcome(["valgrnd"]))
         self.assertIn("address, undefined, valgrind", self.outcome(["xyzzy"]))
+
+    def test_thread_where_its_runtime_is_and_never_beside_address_or_valgrind(self):
+        """thread (Omar, 2026-12-12): ThreadSanitizer, the nightly's and a
+        game's when it asks. It keeps the whole heap its own way, as ASan and
+        memcheck do, so it shares a process with neither; UBSan lives beside
+        it; and Windows has no runtime for it."""
+        for sanitize in (["thread"], ["thread", "undefined"], ["undefined", "thread"]):
+            for system in ("Linux", "Darwin", "FreeBSD"):
+                with self.subTest(sanitize=sanitize, system=system):
+                    self.assertIsNone(self.outcome(sanitize, system=system))
+        for sanitize, other in ((["thread", "address"], "address"),
+                                (["address", "undefined", "thread"], "address"),
+                                (["valgrind", "thread"], "valgrind")):
+            with self.subTest(sanitize=sanitize):
+                message = self.outcome(sanitize)
+                self.assertIsNotNone(message, f"{sanitize} accepted")
+                self.assertIn(f'lists "thread" and "{other}"', message)
+                self.assertIn('["thread", "undefined"]', message)
+        for compiler in ("clang", "clang-cl", "msvc"):
+            with self.subTest(compiler=compiler):
+                message = self.outcome(["thread"], compiler=compiler, system="Windows")
+                self.assertIsNotNone(message, f"thread accepted on Windows with {compiler}")
+                self.assertIn("ThreadSanitizer has no Windows runtime", message)
+        self.assertIn("address, undefined, valgrind, thread", self.outcome(["xyzzy"]))
 
     def test_valgrind_where_it_does_not_run_is_a_warning_and_no_refusal(self):
         """A .toml is shared by everybody on the game: a teammate on macOS or
@@ -6429,13 +6452,13 @@ class ConfigureSanitizeTest(unittest.TestCase):
             cfgmod.write = original
         self.assertIn("dev_sanitize.cmake", captured)
 
-    def test_the_schema_offers_the_three(self):
+    def test_the_schema_offers_the_four(self):
         self.assertEqual(cfgmod.ALLOWED_ITEMS["dev.sanitize"](),
-                         ["address", "undefined", "valgrind"])
+                         ["address", "thread", "undefined", "valgrind"])
 
     def test_the_toml_comment_names_what_validate_takes_and_refuses(self):
         section = toml_section("dev")
-        self.assertIn("address | undefined | valgrind, or []\n# for none", section)
+        self.assertIn("address | undefined | valgrind |\n# thread, or [] for none", section)
         for name in cfgmod.SANITIZE_REFUSED:
             with self.subTest(refused=name):
                 self.assertRegex(section, rf"#[^\n]*\b{re.escape(name)}\b")
@@ -13673,6 +13696,68 @@ class NightlyJobTest(unittest.TestCase):
             "tools/fuzz.sh": 'case "$1" in run) echo "Done 10 runs" ;; esac'})
         self.assertEqual(code, 0, out)
         self.assertFalse([c for c in calls if "finding.py" in c], calls)
+
+
+class NightlyTsanTest(unittest.TestCase):
+    """`rmp ci nightly tsan` (Omar, 2026-12-12): the unit tests and every
+    example's boot under ThreadSanitizer, with [dev] sanitize = ["thread",
+    "undefined"] for the run alone and rmp.toml put back however it ends --
+    under setarch -R, ASLR off, which clang 18's TSan needs on GitHub's
+    kernels, and refused with the way out where the container forbids it."""
+
+    TOML = '[project]\nname = "demo"\n[dev]\nsanitize = ["address", "undefined"]\nstrict = false\n'
+    PYTHON = ('case "$1" in\n'
+              '  tools/configure.py) [ "$2" = --print-sanitize ] && sed -n '
+              '\'s/^sanitize = \\[\\(.*\\)\\]/\\1/p\' rmp.toml | tr -d \'" \' | tr , "\\n"; '
+              'exit 0 ;;\n'
+              '  tools/finding.py) exit 0 ;;\n'
+              'esac\n'
+              'exec ' + sys.executable + ' "$@"')
+
+    def job(self, unit="", boot="", setarch="ok"):
+        refuse = 'echo "setarch: failed to set personality: Function not implemented" >&2; exit 1'
+        stubs = {"python3": self.PYTHON, "xvfb-run": 'cp rmp.toml seen.toml\n' + unit,
+                 "tools/examples_build.sh": boot,
+                 "setarch": refuse if setarch != "ok" else
+                            'shift 2\n[ "$1" = true ] && exit 0\nexec "$@"'}
+        box = CiSandbox(stubs, isolate=True)
+        try:
+            (box.root / "rmp.toml").write_text(self.TOML)
+            code, out = box.run("tools/ci/nightly.sh", "tsan")
+            seen = box.root / "seen.toml"
+            return (code, out, box.calls(), (box.root / "rmp.toml").read_text(),
+                    seen.read_text() if seen.exists() else "")
+        finally:
+            box.close()
+
+    def test_the_run_is_thread_under_setarch_and_the_toml_comes_back(self):
+        code, out, calls, toml, seen = self.job()
+        self.assertEqual(code, 0, out)
+        self.assertIn('sanitize = ["thread", "undefined"]', seen)
+        self.assertNotIn("address", seen)
+        self.assertEqual(toml, self.TOML)
+        self.assertTrue([c for c in calls if c.startswith("setarch") and
+                         c.endswith(" -R xvfb-run -a ./rmp test unit")], calls)
+        self.assertTrue([c for c in calls if c.startswith("setarch") and
+                         c.endswith(" -R bash tools/examples_build.sh boot")], calls)
+        self.assertFalse([c for c in calls if "finding.py record" in c], calls)
+
+    def test_a_race_is_recorded_red_and_the_toml_still_comes_back(self):
+        race = 'echo "WARNING: ThreadSanitizer: data race (pid=9)"; exit 66'
+        code, out, calls, toml, _ = self.job(unit=race)
+        self.assertEqual(code, 1, out)
+        self.assertIn("WARNING: ThreadSanitizer: data race", out)
+        self.assertIn('FAIL in "Record what ThreadSanitizer found"', out)
+        record = [c for c in calls if c.startswith("python3 tools/finding.py record tsan thread")]
+        self.assertEqual(len(record), 1, calls)
+        self.assertEqual(toml, self.TOML)
+
+    def test_where_setarch_is_refused_it_says_why_before_touching_the_toml(self):
+        code, out, calls, toml, seen = self.job(setarch="refused")
+        self.assertEqual(code, 1, out)
+        self.assertIn("--security-opt seccomp=unconfined", out)
+        self.assertEqual(toml, self.TOML)
+        self.assertEqual(seen, "")
 
 
 class NightlyValgrindTest(unittest.TestCase):

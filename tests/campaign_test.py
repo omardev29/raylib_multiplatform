@@ -1200,6 +1200,27 @@ class FindingTest(unittest.TestCase):
                          "Invalid read of size 4 in rmp::Value::at < something")
         self.assertIn("definitely lost", self.finding.excerpt("noise\n" * 200 + log))
 
+    def test_a_tsan_report_is_its_kind_and_our_top_frames(self):
+        """[dev] sanitize = ["thread"], each night (Omar, 2026-12-12): a race is
+        one issue whatever the pid, the addresses and the thread numbers."""
+        log = ("==================\n"
+               "WARNING: ThreadSanitizer: data race (pid=4242)\n"
+               "  Write of size 4 at 0x7b0400000010 by thread T1:\n"
+               "    #0 rmp::audio::detail::mix(float*, int) src/rmp/audio/audio.cpp:88:9 (unit_test+0x1)\n"
+               "    #1 ma_device_thread external/miniaudio.h:1:1 (unit_test+0x2)\n"
+               "\n"
+               "  Previous read of size 4 at 0x7b0400000010 by main thread:\n"
+               "    #0 rmp::audio::play(std::basic_string_view<char>) src/rmp/audio/audio.cpp:40:5 (unit_test+0x3)\n"
+               "\n"
+               "SUMMARY: ThreadSanitizer: data race src/rmp/audio/audio.cpp:88:9 in rmp::audio::detail::mix(float*, int)\n")
+        sig, what = self.finding.signature("tsan", "thread", log)
+        self.assertTrue(what.startswith("data race in rmp::audio::detail::mix"), what)
+        moved = re.sub(r"0x[0-9a-f]+", "0xbeef", log).replace("pid=4242", "pid=7").replace(
+            "thread T1", "thread T5")
+        self.assertEqual(self.finding.signature("tsan", "thread", moved)[0], sig)
+        self.assertIn("WARNING: ThreadSanitizer", self.finding.excerpt("noise\n" * 200 + log))
+        self.assertIn("tsan", self.finding.KINDS)
+
     def test_an_oracle_a_property_a_test_and_a_floor(self):
         cases = [
             ("fuzz", "x", "Executed a\nFUZZ ORACLE FAILED: a refusal says why\n==1== deadly signal",
@@ -1485,8 +1506,8 @@ class DeepWorkflowTest(unittest.TestCase):
              "do not share one concurrency group"),
             ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n",
              "do not share one concurrency group"),
-            ("hypothesis, valgrind, mutation]", "hypothesis, mutation]",
-             "job valgrind keeps a finding the report job does not need"),
+            ("hypothesis, valgrind, tsan, mutation]", "hypothesis, valgrind, mutation]",
+             "job tsan keeps a finding the report job does not need"),
         ]
         for before, after, says in cases:
             with self.subTest(says=says):

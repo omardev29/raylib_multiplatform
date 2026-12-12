@@ -20,6 +20,10 @@
 #                                       boot under valgrind's memcheck:
 #                                       [dev] sanitize = ["valgrind"] for the
 #                                       run, rmp.toml put back however it ends
+#   rmp ci nightly tsan                 the unit tests and every example's
+#                                       boot under ThreadSanitizer: [dev]
+#                                       sanitize = ["thread", "undefined"] for
+#                                       the run, under setarch -R
 #   rmp ci nightly report [DIR]         one issue per signature found
 #
 # A run that finds something writes it down for the report
@@ -36,7 +40,7 @@ ci_trap
 WEEKLY_CRON='30 4 * * 0'
 
 usage() {
-  echo "usage: rmp ci nightly plan | fuzz TARGET SECONDS | properties SHARD SHARDS | hypothesis | mutation MODULE | valgrind | report [DIR]"
+  echo "usage: rmp ci nightly plan | fuzz TARGET SECONDS | properties SHARD SHARDS | hypothesis | mutation MODULE | valgrind | tsan | report [DIR]"
   exit 2
 }
 
@@ -179,25 +183,36 @@ put_back_toml() {
   fi
 }
 
-valgrind_run() {
-  local status=0
-  command -v valgrind > /dev/null || ci_fail "no valgrind here: the build image carries it"
+# [dev] sanitize = $1 for the run, read back through configure.py, and the
+# file put back however the run ends.
+sanitize_for_the_run() {
+  local wanted=$1
   mkdir -p build/ci build/findings
   cp rmp.toml "$TOML_KEPT"
   trap 'code=$?; put_back_toml; ci_finish "$code"' EXIT
-  python3 - <<'PY'
+  WANTED=$wanted python3 - <<'PY'
 from pathlib import Path
+import os
 import re
 p = Path("rmp.toml")
-text, n = re.subn(r'(?m)^sanitize = \[[^\]]*\]', 'sanitize = ["valgrind"]', p.read_text(), count=1)
+text, n = re.subn(r'(?m)^sanitize = \[[^\]]*\]', f'sanitize = {os.environ["WANTED"]}',
+                  p.read_text(), count=1)
 if n != 1:
     raise SystemExit("rmp.toml has no [dev] sanitize line to change")
 p.write_text(text)
 PY
   python3 tools/configure.py > /dev/null
-  [ "$(python3 tools/configure.py --print-sanitize)" = "valgrind" ] \
-    || ci_fail "rmp.toml does not say sanitize = [\"valgrind\"]"
+  local said
+  said=$(python3 tools/configure.py --print-sanitize | tr '\n' ' ')
+  [ "$said" = "$(python3 -c 'import json, sys; print(" ".join(json.loads(sys.argv[1])) + " ")' "$wanted")" ] \
+    || ci_fail "rmp.toml does not say sanitize = $wanted (configure.py read: $said)"
   export RMP_REQUIRE_SANITIZERS=1
+}
+
+valgrind_run() {
+  local status=0
+  command -v valgrind > /dev/null || ci_fail "no valgrind here: the build image carries it"
+  sanitize_for_the_run '["valgrind"]'
 
   ci_stage "The unit tests under memcheck"
   xvfb-run -a ./rmp test unit > build/findings/valgrind.log 2>&1 || status=$?
@@ -216,6 +231,38 @@ PY
   fi
 }
 
+# ThreadSanitizer (Omar, 2026-12-12): the races between the game's thread and
+# the audio thread miniaudio runs our callbacks on, every night. The image's
+# clang 18 maps TSan's shadow where a kernel with more than 28 bits of mmap
+# randomness -- GitHub's runners -- puts libraries, and dies with "unexpected
+# memory mapping"; so the run is under setarch -R, ASLR off for it alone, and a
+# container must let personality() through (deep.yml's job asks seccomp for
+# it). Its first run over the unit tests reported no race.
+tsan_run() {
+  local status=0 arch
+  arch=$(uname -m)
+  setarch "$arch" -R true 2> /dev/null \
+    || ci_fail "setarch -R is refused here: a container needs --security-opt seccomp=unconfined to turn ASLR off, which ThreadSanitizer needs on this kernel"
+  sanitize_for_the_run '["thread", "undefined"]'
+  export TSAN_OPTIONS="second_deadlock_stack=1${TSAN_OPTIONS:+:$TSAN_OPTIONS}"
+
+  ci_stage "The unit tests under ThreadSanitizer"
+  setarch "$arch" -R xvfb-run -a ./rmp test unit > build/findings/tsan.log 2>&1 || status=$?
+  tail -n 40 build/findings/tsan.log
+  if [ "$status" -eq 0 ]; then
+    ci_stage "Every example's boot under ThreadSanitizer"
+    setarch "$arch" -R bash tools/examples_build.sh boot >> build/findings/tsan.log 2>&1 || status=$?
+    tail -n 60 build/findings/tsan.log
+  fi
+
+  if [ "$status" -ne 0 ]; then
+    ci_stage "Record what ThreadSanitizer found"
+    python3 tools/finding.py record tsan thread build/findings/tsan.log \
+      --repro "set [dev] sanitize = [\"thread\", \"undefined\"] in rmp.toml, then: setarch \$(uname -m) -R ./rmp test unit; setarch \$(uname -m) -R bash tools/examples_build.sh boot"
+    ci_fail "ThreadSanitizer found a race (status $status): build/findings/tsan.log"
+  fi
+}
+
 report() {
   local dir=${1:-build/findings}
   ci_stage "One issue per signature"
@@ -230,6 +277,7 @@ case "${1:-}" in
   hypothesis) hypothesis ;;
   mutation) shift; mutation "$@" ;;
   valgrind) valgrind_run ;;
+  tsan) tsan_run ;;
   report) shift; report "$@" ;;
   *) usage ;;
 esac

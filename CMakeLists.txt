@@ -1585,6 +1585,18 @@ if(BUILD_TESTS AND UNIT_TEST_SOURCES)
     target_compile_definitions(unit_test PRIVATE
       RMP_SANITIZER_CANARY="$<TARGET_FILE:sanitizer_canary>")
   endif()
+  # ThreadSanitizer's own probe (Omar, 2026-12-12), a program of its own: a
+  # thread in sanitizer_canary made its LeakSanitizer probe miss.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/race_canary.cpp")
+    add_executable(race_canary "${CMAKE_CURRENT_SOURCE_DIR}/tests/race_canary.cpp")
+    set_property(TARGET race_canary PROPERTY CXX_STANDARD 20)
+    find_package(Threads REQUIRED)
+    target_link_libraries(race_canary PRIVATE Threads::Threads)
+    rmp_apply_compile_flags(race_canary)
+    rmp_apply_warnings(race_canary)
+    add_dependencies(unit_test race_canary)
+    target_compile_definitions(unit_test PRIVATE RMP_RACE_CANARY="$<TARGET_FILE:race_canary>")
+  endif()
 
   # A DRM/KMS game's ways of ending -- a crash, abort(), a kill, a sanitizer's
   # report -- on a pseudo-terminal tests/console_test.cpp makes, to see that

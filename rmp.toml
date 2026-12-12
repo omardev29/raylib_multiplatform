@@ -438,8 +438,8 @@ compiler = "clang"
 c_compiler = "same"
 linker   = "auto"    # auto | mold | lld | default
 strict   = false     # true: a framework warning aborts a DEBUG build
-# What a Debug build is instrumented with: address | undefined | valgrind, or []
-# for none.
+# What a Debug build is instrumented with: address | undefined | valgrind |
+# thread, or [] for none.
 # The framework lists both and `rmp new` writes [] for a game: turn them on
 # when you want the game's mistakes found where they happen instead of where
 # they crash. A compiler without the runtime builds without, and says so.
@@ -487,14 +487,22 @@ sanitize = ["address", "undefined"]
 #              instrumenting anything. Far slower than address, and never
 #              with it (both replace malloc); beside undefined it is fine. Linux and FreeBSD; elsewhere the build starts without
 #              it and says so, and so does a machine without valgrind.
+#   thread     ThreadSanitizer: two threads touching one value with nothing
+#              between them -- the game's and the audio thread its sound
+#              callbacks run on. Several times as slow, and never with
+#              address or valgrind (each keeps the heap its own way); beside
+#              undefined it is fine. Linux, macOS and FreeBSD; refused on
+#              Windows, which has no runtime for it. On a kernel that
+#              randomises memory more than clang 18's TSan expects (GitHub's
+#              runners), run under `setarch $(uname -m) -R`.
 #
 # Debug only, on the desktop: release, web, Android and iOS never read it. MSVC
 # has address and not undefined, MinGW's GCC has neither, OpenBSD has no
 # address; configure.py refuses those. A missing runtime is the machine's, not
 # the .toml's: Linux clang needs compiler-rt (libclang-rt-<N>-dev on Debian and
 # Ubuntu), and without it the build goes on uninstrumented and warns.
-# thread, memory, leak, hwaddress, integer, implicit-conversion and fuzzer are
-# refused, each with its reason.
+# memory, leak, hwaddress, integer, implicit-conversion and fuzzer are refused,
+# each with its reason.
 
 [web]
 # How much memory the WebAssembly module is allowed.

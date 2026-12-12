@@ -1348,8 +1348,13 @@ class RepoFilesTest(Scratch):
                          else {"push": {"tags": ["v*"]}})
 
 
-COMMENT = st.text(alphabet=st.characters(exclude_characters="\r\n\x0b\x0c\x1c\x1d\x1e\x85"
-                                         "\u2028\u2029", exclude_categories=["Cs"]), max_size=12)
+# What a TOML comment may hold: no control character (TOML 1.0 refuses them
+# in a comment) and no line separator, which would end it.
+COMMENT = st.text(alphabet=st.characters(exclude_characters="\u2028\u2029",
+                                         exclude_categories=["Cs", "Cc"]), max_size=12)
+# A table's name as TOML writes one: parts of a bare key, joined by dots.
+TABLE = st.lists(st.text(alphabet="abcdefgh_", min_size=1, max_size=3), min_size=1,
+                 max_size=2).map(".".join)
 
 
 @st.composite
@@ -1358,8 +1363,8 @@ def documents(draw) -> tuple[str, dict]:
     section, above a key, above a run of keys, at the end of a line -- and
     the comment toml_comments() owes each name."""
     lines, owed = [], {}
-    for section in draw(st.lists(st.text(alphabet="abcdefgh_.", min_size=1, max_size=6),
-                                 unique=True, max_size=3)):
+    sections = draw(st.lists(TABLE, unique=True, max_size=3))
+    for section in sections:
         above = draw(st.lists(COMMENT, max_size=2))
         lines += [f"# {c}" for c in above] + [f"[{section}]"]
         owed[section] = "\n".join(c.rstrip() for c in above).strip()
@@ -1373,6 +1378,9 @@ def documents(draw) -> tuple[str, dict]:
                 owed[section] = "\n".join(c.rstrip() for c in under).strip()
         keys = draw(st.lists(st.text(alphabet="abcxyz_-019", min_size=1, max_size=5), unique=True,
                              max_size=5))
+        # A key named like a table of the document is that name twice, which
+        # TOML refuses: `_ = 1` under [_] and a [_._] (issue #103).
+        keys = [key for key in keys if f"{section}.{key}" not in sections]
         run = ""
         for key in keys:
             if draw(st.booleans()):
@@ -1396,6 +1404,11 @@ class CommentsTest(Scratch):
     @given(documents())
     def test_each_name_has_the_comment_written_for_it(self, document):
         text, owed = document
+        # Every document the generator draws is TOML: one no reader takes owes
+        # nothing, and the nightly found the generator drawing such a one --
+        # a key and a table of one name -- as a comment that was not there
+        # (#103); asserting it found control characters and a table named ".".
+        tomllib.loads(text)
         path = self.fresh() / "rmp.toml"
         path.write_text(text, encoding="utf-8")
         self.assertEqual(configure.toml_comments(path), owed, text)
