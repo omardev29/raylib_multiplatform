@@ -107,6 +107,34 @@ struct {
     float height = 0;
 } test_screen;
 
+// A Spawner's budget while its on_spawn runs (objects::detail::set_spawn_budget),
+// and the inert objects a spawn past it handed back: the caller keeps a
+// reference for the frame, as to any spawn, so they live until collect().
+struct {
+    objects::detail::SpawnBudget budget;
+    std::vector<std::unique_ptr<Object>> inert;
+} spawning;
+
+// What ObjectOptions says, on the object.
+void take_options(Object &made, const ObjectOptions &options) {
+    made.position = options.position;
+    made.velocity = options.velocity;
+    made.scale = options.scale;
+    made.rotation = options.rotation;
+    made.layer = options.layer;
+    made.visible = options.visible;
+    made.edges = options.edges;
+    made.bounds = options.bounds;
+    // `size` is shorthand and `shape` is the full form, so the full form wins.
+    // Writing both is not an error: `{ .size = {12,12}, .shape = circle(6) }`
+    // is a circle, because that is the one that says what it means.
+    if (options.shape.kind != ShapeKind::NONE) {
+        made.shape = options.shape;
+    } else if (options.size.x > 0 || options.size.y > 0) {
+        made.shape = rmp::rect(options.size);
+    }
+}
+
 // The view, for an object whose `bounds` are empty. GetScreenWidth() is 0
 // before a window exists, which is exactly the case tests/object_test.cpp runs
 // in, so the design size from the .toml stands in. A test that cares about a
@@ -242,6 +270,8 @@ void Storage::set_entered_bounds(Object &object, bool entered) {
     object.set_entered_bounds(entered);
 }
 
+void Storage::make_inert(Object &object) { object.make_inert(); }
+
 int Storage::behavior_slot(const Object &object) { return object.behavior_slot(); }
 
 void Storage::set_behavior_slot(Object &object, int slot) {
@@ -293,6 +323,8 @@ void Object::set_behavior_slot(int slot) { _behavior_slot = slot; }
 bool Object::entered_bounds() const { return _entered_bounds; }
 
 void Object::set_entered_bounds(bool entered) { _entered_bounds = entered; }
+
+void Object::make_inert() { _alive = false; }
 
 // ---------------------------------------------------------------------------
 // Object
@@ -423,6 +455,15 @@ void Object::destroy() {
 
 void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options) {
     Object *made = owned.get(); // non-owning; the slot below takes `owned`
+    // Past a Spawner's max_alive, inside its on_spawn: inert (issue #92). The
+    // caller gets an object to write to; nothing is added, drawn or readied.
+    if (spawning.budget.scene == this && spawning.budget.left == 0) {
+        take_options(*made, options);
+        Storage::make_inert(*made);
+        spawning.inert.push_back(std::move(owned));
+        return;
+    }
+    if (spawning.budget.scene == this && spawning.budget.left > 0) --spawning.budget.left;
     unsigned index = 0;
     if (!pool.free_slots.empty()) {
         index = pool.free_slots.back();
@@ -444,22 +485,7 @@ void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &opt
     slot.object = std::move(owned);
 
     made->attach(*this, index, slot.generation, options.position);
-    made->position = options.position;
-    made->velocity = options.velocity;
-    made->scale = options.scale;
-    made->rotation = options.rotation;
-    made->layer = options.layer;
-    made->visible = options.visible;
-    made->edges = options.edges;
-    made->bounds = options.bounds;
-    // `size` is shorthand and `shape` is the full form, so the full form wins.
-    // Writing both is not an error: `{ .size = {12,12}, .shape = circle(6) }`
-    // is a circle, because that is the one that says what it means.
-    if (options.shape.kind != ShapeKind::NONE) {
-        made->shape = options.shape;
-    } else if (options.size.x > 0 || options.size.y > 0) {
-        made->shape = rmp::rect(options.size);
-    }
+    take_options(*made, options);
 
     indices_for_or_add(this).push_back(index);
     objects::detail::bump_world_version();
@@ -1061,7 +1087,15 @@ void draw_one(const Object &object) {
     }
 }
 
+SpawnBudget set_spawn_budget(SpawnBudget budget) {
+    const SpawnBudget was = spawning.budget;
+    spawning.budget = budget;
+    return was;
+}
+
 void collect() {
+    // The inert ones go with the frame they were handed out in.
+    spawning.inert.clear();
     if (pool.pending_free.empty()) return;
     for (const unsigned index : pool.pending_free) {
         Cell *slot = slot_at(index);
@@ -1116,6 +1150,8 @@ void release_scene(Scene &scene) {
 
 void reset_for_tests() {
     set_test_screen(0, 0);
+    spawning.inert.clear();
+    spawning.budget = {};
     pool.by_scene.clear();
     pool.pending_free.clear();
     pool.draw_order.clear();

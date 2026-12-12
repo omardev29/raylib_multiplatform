@@ -53,6 +53,7 @@ struct Storage {
     // obstacle in a runner -- lives to enter the view instead of dying at birth.
     static bool entered_bounds(const Object &object);
     static void set_entered_bounds(Object &object, bool entered);
+    static void make_inert(Object &object);
 };
 
 // THE one scale a circle has, in the one place all three readers can see it.
@@ -168,6 +169,18 @@ void collide_behaviors(Object &object, Object &other);
 // sets it, so a game with none pays nothing for it.
 using PassEnded = void (*)(Object &);
 void on_pass_ended(PassEnded hook);
+
+// A Spawner's budget while its on_spawn runs (Omar, 2026-12-12, issue #92):
+// how many more objects `scene` may spawn. Past it, Scene::spawn() hands back
+// an inert object -- never added, drawn or updated, its _ready() never run,
+// alive() false, freed with the frame -- that the callback can still write
+// to. A negative count is no limit, and no scene no budget. Returns the
+// budget it replaced, for the caller to put back.
+struct SpawnBudget {
+    const Scene *scene = nullptr;
+    int left = -1;
+};
+SpawnBudget set_spawn_budget(SpawnBudget budget);
 
 // Each _end, then the memory. Called when the object is destroyed.
 void release_behaviors(Object &object);

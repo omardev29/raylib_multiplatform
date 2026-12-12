@@ -1076,7 +1076,7 @@ void collide(Scene &scene) {
 
     // The pass is over: what counts by it is published, for the next frame.
     if (pass_end.hook != nullptr) {
-        for (Object *o : live_objects(scene)) pass_end.hook(*o);
+        for (const auto &each : live_objects(scene)) pass_end.hook(*each);
     }
 }
 

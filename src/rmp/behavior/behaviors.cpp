@@ -894,7 +894,14 @@ void Spawner::_update(Object &self, float delta) {
     // what says which they are.
     std::vector<Object *> before = rmp::objects::detail::live_objects(*scene);
     std::ranges::sort(before);
+    // And the cap holds inside the call too (Omar, 2026-12-12, issue #92): a
+    // wave of three with one slot left makes one, and what the callback spawns
+    // past it is inert -- Scene::spawn() says how.
+    const int room = max_alive > 0 ? spawner_cap(max_alive) - ours.made_count : -1;
+    const rmp::objects::detail::SpawnBudget was =
+        rmp::objects::detail::set_spawn_budget({ &*scene, room });
     on_spawn(*scene, ruler.position);
+    rmp::objects::detail::set_spawn_budget(was);
 
     for (const Object *made : rmp::objects::detail::live_objects(*scene)) {
         if (std::ranges::binary_search(before, made)) continue;

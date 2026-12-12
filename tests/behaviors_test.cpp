@@ -819,22 +819,98 @@ TEST_CASE_FIXTURE(Fixture, "Spawner: objects that live briefly never stop it") {
     CHECK(spawner.alive() <= 3);
 }
 
-TEST_CASE_FIXTURE(Fixture, "Spawner: a call that makes five counts five") {
+// An object that counts the _ready() calls of its kind.
+struct Readied {
+    int count = 0;
+} readied;
+class Counted : public rmp::Object {
+public:
+    void _ready() override { ++readied.count; }
+};
+
+TEST_CASE_FIXTURE(Fixture, "Spawner: max_alive holds when one call makes several") {
+    // Issue #92 (Omar, 2026-12-12): a positive max_alive is a strict bound,
+    // a wave too. A spawn past it, inside on_spawn, comes back inert: an object
+    // to write to that is never added, drawn or readied, and is not alive. Read
+    // as it is handed over: like any spawn, it is good for its frame.
+    World world;
+    readied.count = 0;
+    rmp::Object &source = world.spawn();
+    struct Handed {
+        bool alive;
+        bool handle;
+    };
+    std::vector<Handed> handed;
+    auto &spawner = source.add<rmp::behavior::Spawner>({
+        .every_seconds = 0.01f,
+        .max_alive = 2,
+        .on_spawn =
+            [&](rmp::Scene &scene, Vector2 where) {
+                for (int i = 0; i < 3; ++i) {
+                    Counted &one = scene.spawn<Counted>({ .position = where });
+                    one.velocity = { 5, 0 }; // written to, inert or not
+                    CHECK(one.position.x == doctest::Approx(where.x));
+                    handed.push_back({ one.alive(), static_cast<bool>(one.handle()) });
+                }
+            },
+    });
+
+    frame(world, 1.0f / 60);
+    CHECK(spawner.alive() == 2);
+    CHECK(world.object_count() == 3); // the source and two
+    CHECK(readied.count == 2); // the third's _ready() never ran
+    REQUIRE(handed.size() == 3);
+    CHECK(handed[0].alive);
+    CHECK(handed[0].handle);
+    CHECK(handed[1].alive);
+    CHECK_FALSE(handed[2].alive);
+    CHECK_FALSE(handed[2].handle);
+
+    SUBCASE("a slot left takes one more, and no more") {
+        for (const auto &each : rmp::objects::detail::live_objects(world)) {
+            if (each != &source) {
+                each->destroy();
+                break;
+            }
+        }
+        rmp::objects::detail::collect();
+        handed.clear();
+        frame(world, 1.0f / 60);
+        CHECK(spawner.alive() == 2);
+        CHECK(world.object_count() == 3);
+        CHECK(readied.count == 3);
+        REQUIRE(handed.size() == 3);
+        CHECK(handed[0].alive);
+        CHECK_FALSE(handed[1].alive);
+        CHECK_FALSE(handed[2].alive);
+    }
+    SUBCASE("full, a wave makes nothing at all") {
+        handed.clear();
+        frame(world, 1.0f / 60);
+        CHECK(handed.empty()); // on_spawn is not even called
+        CHECK(world.object_count() == 3);
+    }
+}
+
+TEST_CASE_FIXTURE(Fixture, "Spawner: max_alive = 0 is no limit, a wave of any size") {
     World world;
     rmp::Object &source = world.spawn();
     auto &spawner = source.add<rmp::behavior::Spawner>({
-        .every_seconds = 0.1f,
-        .max_alive = 4,
+        .every_seconds = 0.01f,
         .on_spawn =
             [](rmp::Scene &scene, Vector2 where) {
                 for (int i = 0; i < 5; ++i) scene.spawn({ .position = where });
             },
     });
-
-    for (int i = 0; i < 120; ++i) frame(world, 1.0f / 60);
-    // A wave spawner makes five, and the cap has to count them all or it is not
-    // a cap: one wave and then nothing, because five is already over four.
+    frame(world, 1.0f / 60);
     CHECK(spawner.alive() == 5);
+    CHECK(world.object_count() == 6);
+}
+
+TEST_CASE_FIXTURE(Fixture, "a spawn outside a Spawner is never inert") {
+    World world;
+    for (int i = 0; i < 40; ++i) CHECK(world.spawn().alive());
+    CHECK(world.object_count() == 40);
 }
 
 TEST_CASE_FIXTURE(Fixture,
