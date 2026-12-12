@@ -218,7 +218,9 @@ bool only_magnet(const Object &object) {
     const auto &list = owners()[static_cast<std::size_t>(slot)].list;
     if (list.size() != 1) return false;
     const Attached &a = list.front();
-    if (a.dead || a.paused || a.ops != &rmp::detail::ops_for<behavior::Collectible>())
+    // Referencing ops_for here would link the collision hook and audio into
+    // every game, even one that never attaches a Collectible.
+    if (a.dead || a.paused || a.type != rmp::detail::type_id<behavior::Collectible>())
         return false;
     const auto &coin = *static_cast<const behavior::Collectible *>(a.data.get());
     return !coin.collected() && coin.magnet > 0;
