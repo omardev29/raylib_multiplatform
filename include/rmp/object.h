@@ -914,6 +914,8 @@ private:
     void set_behavior_slot(int slot);
     [[nodiscard]] bool entered_bounds() const;
     void set_entered_bounds(bool entered);
+    // Dead before it lived: a spawn past a Spawner's max_alive (Scene::spawn).
+    void make_inert();
 
     Callback<Object &> _click_handler;
     Callback<Object &, Vector2> _drag_handler;

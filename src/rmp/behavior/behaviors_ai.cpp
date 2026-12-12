@@ -380,10 +380,15 @@ void Pathfind::_update(Object &self, float delta) {
         where = t ? std::optional<Vector2>(t->position) : std::nullopt;
     }
     if (!where || !finite(*where)) {
-        // Nowhere to go: it leaves the velocity to whoever else moves it.
+        // Nowhere to go: it leaves the velocity to whoever else moves it. And
+        // it aimed for nowhere, which no goal is the same place as: `aimed`
+        // started at (0, 0), so a first goal at the origin given after this
+        // read as reached, and the agent never set out (issue #91).
         ours.path.clear();
         ours.next = 0;
         ours.arrived = true;
+        ours.aimed = Vector2{ std::numeric_limits<float>::quiet_NaN(),
+                              std::numeric_limits<float>::quiet_NaN() };
         return;
     }
     ours.since += seconds;

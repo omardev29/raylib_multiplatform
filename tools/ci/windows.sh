@@ -49,7 +49,7 @@ mingw() {
 
   ci_stage "Not its size budget"
   echo "windows-x64's line in tools/size_budget.txt is the .exe GitHub's Windows job builds"
-  echo "with [windows] compiler; this one is MinGW's, and is not held to it."
+  echo "on Windows; this one is MinGW-w64's, from Linux, and is not held to it."
 
   # Unzipped somewhere else and started from there, as a player would: a
   # resource read from the build tree instead of beside the .exe fails here.

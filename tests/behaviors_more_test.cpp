@@ -346,6 +346,52 @@ TEST_CASE_FIXTURE(Fixture,
     CHECK(said == std::vector<std::string>{ "inside", "outside", "exit" });
 }
 
+TEST_CASE_FIXTURE(Fixture, "Area: the last pass is what a frame starts with") {
+    // Issue #89: Scene::_update() runs before every object, and it read the
+    // pass before last -- a door lit by on_enter still refused the player who
+    // had just come in. What a frame starts with is the last pass that ended;
+    // the callbacks keep their frames.
+    World world;
+    rmp::Object &zone = box(world, { 0, 0 }, { 40, 40 });
+    int enters = 0;
+    int exits = 0;
+    zone.add<Area>({ .on_enter = [&](rmp::Object &, rmp::Object &) { ++enters; },
+                     .on_exit = [&](rmp::Object &, rmp::Object &) { ++exits; } });
+    rmp::Object &visitor = box(world, { 0, 0 }, { 10, 10 });
+    const auto area = [&zone]() { return zone.get<Area>(); };
+
+    frame(world); // the first pass sees it
+    REQUIRE(enters == 1);
+    // Where Scene::_update() runs: before the objects of the next frame.
+    CHECK(area()->contains(visitor));
+    CHECK(area()->overlapping().size() == 1);
+
+    visitor.position = { 300, 0 };
+    frame(world); // the pass that no longer sees it
+    CHECK_FALSE(area()->contains(visitor));
+    CHECK(area()->overlapping().empty());
+    CHECK(exits == 0); // on_exit is the frame after, as it always was
+    frame(world);
+    CHECK(exits == 1);
+    CHECK(enters == 1);
+
+    SUBCASE("and a paused area keeps what it knew, frame after frame") {
+        visitor.position = { 0, 0 };
+        frame(world);
+        REQUIRE(area()->contains(visitor));
+        zone.enable<Area>(false);
+        visitor.position = { 300, 0 };
+        for (int i = 0; i < 3; ++i) {
+            frame(world);
+            CHECK(area()->contains(visitor));
+        }
+        zone.enable<Area>(true);
+        frames(world, 2);
+        CHECK_FALSE(area()->contains(visitor));
+        CHECK(exits == 2);
+    }
+}
+
 TEST_CASE_FIXTURE(Fixture, "Area: an object destroyed inside leaves with nothing said") {
     World world;
     rmp::Object &zone = box(world, { 0, 0 }, { 100, 100 });
@@ -1033,6 +1079,40 @@ TEST_CASE_FIXTURE(Fixture, "Chase: a wall hides the target, and so does its back
     player.position = cell(0, 0);
     frame(world);
     CHECK(watcher.get<Chase>()->sees());
+}
+
+TEST_CASE_FIXTURE(
+    Fixture,
+    "Pathfind: a first goal given after an idle frame is a goal, the origin too") {
+    // Issue #91: an agent spawned idle and sent to (0, 0) a frame later stood
+    // still and said it had arrived -- the place it had last aimed for was
+    // (0, 0) too, by default, and the idle frame had marked it arrived.
+    World world;
+    rmp::Object &idle = world.spawn({ .position = { 30, 0 } });
+    idle.add<Pathfind>();
+    rmp::Object &told = world.spawn({ .position = { 30, 0 } });
+    told.add<Pathfind>({ .goal = Vector2{ 0, 0 } });
+    frame(world); // the idle one has nowhere to go
+    CHECK(idle.position.x == doctest::Approx(30));
+    CHECK(idle.get<Pathfind>()->arrived());
+
+    idle.get<Pathfind>()->goal = Vector2{ 0, 0 };
+    frame(world);
+    CHECK(idle.position.x < 30); // it set out
+    CHECK_FALSE(idle.get<Pathfind>()->arrived());
+    frames(world, 60);
+    CHECK(idle.position.x == doctest::Approx(told.position.x));
+    CHECK(idle.get<Pathfind>()->arrived());
+
+    SUBCASE("and a goal taken away and given back is a goal again") {
+        idle.get<Pathfind>()->goal = std::nullopt;
+        frame(world);
+        idle.position = { 30, 0 };
+        idle.get<Pathfind>()->goal = Vector2{ 0, 0 };
+        frame(world);
+        CHECK(idle.position.x < 30);
+        CHECK_FALSE(idle.get<Pathfind>()->arrived());
+    }
 }
 
 TEST_CASE_FIXTURE(Fixture, "Chase: steers a Pathfind round the wall when it has one") {

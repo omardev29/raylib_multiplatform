@@ -12,6 +12,12 @@
 #   rmp ci future macos [brew]             the newest Xcode, CMake and Ninja,
 #                                          and Homebrew's newest LLVM with brew
 #   rmp ci future web                      the newest emsdk, CMake and Ninja
+#   rmp ci future python VERSION           the Python suites on that CPython:
+#                                          3.11 (rmp's floor) and every one
+#                                          after it, `next` the newest uv has
+#                                          (a pre-release when there is one),
+#                                          in the pinned image, whose tools
+#                                          the suites call
 #
 # TOML is the configuration of rmp.toml to build, as `section.key=value`
 # words (.github/scripts/future_config.py sets them and reads them back): the
@@ -30,7 +36,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ci_trap
 
 usage() {
-  echo "usage: bash tools/ci/future.sh setup DISTRO | rmp ci future linux | macos [brew] | web"
+  echo "usage: bash tools/ci/future.sh setup DISTRO | rmp ci future linux | macos [brew] | web | python VERSION"
   exit 2
 }
 
@@ -184,8 +190,56 @@ web() {
   ls -l build/web
 }
 
+# The stages of `rmp test` that are Python and nothing else, and the
+# properties' Python half: what a Python other than the image's can be asked.
+PYTHON_STAGES="config pointers gates text text-tool configure rmp api binaries size"
+
+# The Python suites on another CPython (Omar, 2026-12-12): the image is
+# Ubuntu 24.04's 3.12, `rmp` refuses anything before 3.11, and no other job ran
+# a test on any Python but 3.12. uv fetches the CPython (python-build-standalone,
+# the pre-releases included) and the newest PyYAML and Hypothesis, as every
+# future job takes what is published this week; every DeprecationWarning is an
+# error.
+python_suites() {
+  local want=${1:-} tools=build/ci/uv venv stage
+  [ -n "$want" ] || ci_fail "which Python: 3.11, 3.13, ... or next"
+  ci_stage "uv, and CPython $want"
+  rm -rf "$tools"
+  python3 -m pip install --quiet --disable-pip-version-check --target "$tools" uv
+  local uv="$tools/bin/uv"
+  if [ "$want" = next ]; then
+    want=$("$uv" python list --all-versions --only-downloads \
+             | awk '{print $1}' \
+             | sed -nE 's/^cpython-(3\.[0-9]+\.[0-9]+[a-z0-9]*)-linux-[a-z0-9_]+-gnu$/\1/p' \
+             | sed -n 1p)
+    [ -n "$want" ] || ci_fail "uv lists no CPython to download"
+    echo "  next  is CPython $want"
+  fi
+  "$uv" python install "$want"
+  venv="build/ci/python-$want"
+  rm -rf "$venv"
+  "$uv" venv --quiet --python "$want" "$venv"
+  "$uv" pip install --quiet --python "$venv/bin/python" pyyaml hypothesis
+  "$venv/bin/python" --version
+  "$venv/bin/python" -c 'import yaml, hypothesis; print("  with  PyYAML", yaml.__version__, "and Hypothesis", hypothesis.__version__)'
+
+  # Every deprecation an error, as in every future job: one in PyYAML or
+  # Hypothesis is news too, about the test tools the image will carry next.
+  # With warnoptions set, unittest leaves the filter alone.
+  export PYTHONWARNINGS=error::DeprecationWarning
+  export RMP_REQUIRE_HYPOTHESIS=1
+  for stage in $PYTHON_STAGES; do
+    ci_stage "rmp test $stage, on CPython $want"
+    "$venv/bin/python" tools/rmp.py test "$stage"
+  done
+  ci_stage "The campaign's gates and the Hypothesis properties, on CPython $want"
+  "$venv/bin/python" -m unittest discover -s tests -p campaign_test.py
+  "$venv/bin/python" -m unittest discover -s tests -p '*_property_test.py'
+}
+
 case "${1:-}" in
   setup) shift; setup "$@" ;;
+  python) shift; python_suites "$@" ;;
   linux) linux ;;
   macos) shift; macos "$@" ;;
   web) web ;;

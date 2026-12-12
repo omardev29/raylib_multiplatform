@@ -3192,8 +3192,36 @@ class FutureCanaryTest(unittest.TestCase):
     def test_triage_does_not_wait_for_them(self):
         """Advisory: a distribution's bad week must not hold the canary's
         triage of the pinned jobs."""
-        for job in self.JOBS:
+        for job in (*self.JOBS, "future-python"):
             self.assertNotIn(job, self.canary["jobs"]["triage"]["needs"])
+
+    def test_python_from_rmps_floor_to_the_next_one(self):
+        """future-python (Omar, 2026-12-12): the Python suites on every CPython
+        from the one `rmp` refuses below to the next one in pre-release, in the
+        pinned image -- and every stage of `rmp test` that is Python through
+        and through, so a new one is not left on 3.12 alone."""
+        job = self.canary["jobs"]["future-python"]
+        self.assertEqual(job["needs"], "config")
+        versions = [str(v) for v in job["strategy"]["matrix"]["python"]]
+        floor = re.search(r"^if sys\.version_info < \((\d+), (\d+)\):$",
+                          (REPO / "tools" / "rmp.py").read_text(), re.M)
+        self.assertIsNotNone(floor)
+        self.assertIn(f"{floor.group(1)}.{floor.group(2)}", versions)
+        self.assertEqual(versions[-1], "next")
+        image = str(job["container"]["image"])
+        self.assertTrue(image.startswith("ghcr.io/omardev29/rmp-image-build@sha256:"), image)
+        script = (REPO / "tools" / "ci" / "future.sh").read_text()
+        listed = re.search(r'^PYTHON_STAGES="([^"]+)"$', script, re.M)
+        self.assertIsNotNone(listed)
+        pythonic = {s.name for s in rmp.STAGES
+                    if s.steps and all(step[0] == "run" and step[1][0] == "{python}"
+                                       for step in s.steps)}
+        self.assertEqual(set(listed.group(1).split()), pythonic | {"config"})
+        for words in ('"$venv/bin/python" tools/rmp.py test "$stage"',
+                      "-p campaign_test.py", "-p '*_property_test.py'",
+                      "export RMP_REQUIRE_HYPOTHESIS=1", "error::DeprecationWarning"):
+            with self.subTest(words=words):
+                self.assertIn(words, self.function("python_suites"))
 
 
 class FutureConfigTest(unittest.TestCase):
