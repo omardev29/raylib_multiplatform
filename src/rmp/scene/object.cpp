@@ -107,11 +107,15 @@ struct {
     float height = 0;
 } test_screen;
 
-// A Spawner's budget while its on_spawn runs (objects::detail::set_spawn_budget),
+// A Spawner's budgets while its on_spawn runs (objects::detail::begin_spawn_budget),
 // and the inert objects a spawn past it handed back: the caller keeps a
 // reference for the frame, as to any spawn, so they live until collect().
+struct Budget {
+    Ref<Scene> scene;
+    int left = -1;
+};
 struct {
-    objects::detail::SpawnBudget budget;
+    std::vector<Budget> budgets; // the innermost last
     std::vector<std::unique_ptr<Object>> inert;
 } spawning;
 
@@ -457,13 +461,16 @@ void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &opt
     Object *made = owned.get(); // non-owning; the slot below takes `owned`
     // Past a Spawner's max_alive, inside its on_spawn: inert (issue #92). The
     // caller gets an object to write to; nothing is added, drawn or readied.
-    if (spawning.budget.scene == this && spawning.budget.left == 0) {
-        take_options(*made, options);
-        Storage::make_inert(*made);
-        spawning.inert.push_back(std::move(owned));
-        return;
+    if (!spawning.budgets.empty() && spawning.budgets.back().scene == Ref<Scene>(*this)) {
+        int &left = spawning.budgets.back().left;
+        if (left == 0) {
+            take_options(*made, options);
+            Storage::make_inert(*made);
+            spawning.inert.push_back(std::move(owned));
+            return;
+        }
+        if (left > 0) --left;
     }
-    if (spawning.budget.scene == this && spawning.budget.left > 0) --spawning.budget.left;
     unsigned index = 0;
     if (!pool.free_slots.empty()) {
         index = pool.free_slots.back();
@@ -1087,10 +1094,12 @@ void draw_one(const Object &object) {
     }
 }
 
-SpawnBudget set_spawn_budget(SpawnBudget budget) {
-    const SpawnBudget was = spawning.budget;
-    spawning.budget = budget;
-    return was;
+void begin_spawn_budget(Scene &scene, int left) {
+    spawning.budgets.push_back({ Ref<Scene>(scene), left });
+}
+
+void end_spawn_budget() {
+    if (!spawning.budgets.empty()) spawning.budgets.pop_back();
 }
 
 void collect() {
@@ -1151,7 +1160,7 @@ void release_scene(Scene &scene) {
 void reset_for_tests() {
     set_test_screen(0, 0);
     spawning.inert.clear();
-    spawning.budget = {};
+    spawning.budgets.clear();
     pool.by_scene.clear();
     pool.pending_free.clear();
     pool.draw_order.clear();

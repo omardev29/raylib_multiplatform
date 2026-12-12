@@ -898,10 +898,9 @@ void Spawner::_update(Object &self, float delta) {
     // wave of three with one slot left makes one, and what the callback spawns
     // past it is inert -- Scene::spawn() says how.
     const int room = max_alive > 0 ? spawner_cap(max_alive) - ours.made_count : -1;
-    const rmp::objects::detail::SpawnBudget was =
-        rmp::objects::detail::set_spawn_budget({ &*scene, room });
+    rmp::objects::detail::begin_spawn_budget(*scene, room);
     on_spawn(*scene, ruler.position);
-    rmp::objects::detail::set_spawn_budget(was);
+    rmp::objects::detail::end_spawn_budget();
 
     for (const Object *made : rmp::objects::detail::live_objects(*scene)) {
         if (std::ranges::binary_search(before, made)) continue;

@@ -171,16 +171,13 @@ using PassEnded = void (*)(Object &);
 void on_pass_ended(PassEnded hook);
 
 // A Spawner's budget while its on_spawn runs (Omar, 2026-12-12, issue #92):
-// how many more objects `scene` may spawn. Past it, Scene::spawn() hands back
+// `left` more objects `scene` may spawn. Past it, Scene::spawn() hands back
 // an inert object -- never added, drawn or updated, its _ready() never run,
 // alive() false, freed with the frame -- that the callback can still write
-// to. A negative count is no limit, and no scene no budget. Returns the
-// budget it replaced, for the caller to put back.
-struct SpawnBudget {
-    const Scene *scene = nullptr;
-    int left = -1;
-};
-SpawnBudget set_spawn_budget(SpawnBudget budget);
+// to. A negative `left` is no limit. end_spawn_budget() puts back the one
+// before, so a budget opened inside another's call closes on it.
+void begin_spawn_budget(Scene &scene, int left);
+void end_spawn_budget();
 
 // Each _end, then the memory. Called when the object is destroyed.
 void release_behaviors(Object &object);

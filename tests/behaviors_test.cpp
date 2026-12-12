@@ -847,7 +847,7 @@ TEST_CASE_FIXTURE(Fixture, "Spawner: max_alive holds when one call makes several
         .on_spawn =
             [&](rmp::Scene &scene, Vector2 where) {
                 for (int i = 0; i < 3; ++i) {
-                    Counted &one = scene.spawn<Counted>({ .position = where });
+                    auto &one = scene.spawn<Counted>({ .position = where });
                     one.velocity = { 5, 0 }; // written to, inert or not
                     CHECK(one.position.x == doctest::Approx(where.x));
                     handed.push_back({ one.alive(), static_cast<bool>(one.handle()) });
