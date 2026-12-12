@@ -167,8 +167,8 @@ void reset_pace_for_tests();
 // VSYNC_SAMPLES drawn in a row; under half a refresh, nothing is waiting, and
 // the game is capped at the screen's rate, said once in the log. A screen
 // whose rate nobody reports is left alone.
-constexpr int VSYNC_WARMUP = 30;
-constexpr int VSYNC_SAMPLES = 31; // odd: the median is one of them
+inline constexpr int VSYNC_WARMUP = 30;
+inline constexpr int VSYNC_SAMPLES = 31; // odd: the median is one of them
 // The cap, or 0: the screen's rate when the median of `seconds` is under half
 // a refresh of it, and 0 when it is not, when the rate is unknown (0 or less)
 // or when there is nothing to judge.

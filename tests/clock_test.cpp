@@ -518,14 +518,15 @@ struct OnScreen {
     }
     OnScreen(const OnScreen &) = delete;
     OnScreen &operator=(const OnScreen &) = delete;
-
-    void draw(int frames, bool asked = true) {
-        for (int i = 0; i < frames; ++i) {
-            rmp::app::detail::frame_drawn();
-            rmp::app::detail::watch_vsync(asked);
-        }
-    }
 };
+
+// Frames drawn, each one handed to the watch, as draw_frame() does.
+void draw_frames(int frames, bool asked = true) {
+    for (int i = 0; i < frames; ++i) {
+        rmp::app::detail::frame_drawn();
+        rmp::app::detail::watch_vsync(asked);
+    }
+}
 
 constexpr int WATCHED_FRAMES =
     rmp::app::detail::VSYNC_WARMUP + rmp::app::detail::VSYNC_SAMPLES;
@@ -573,25 +574,25 @@ TEST_SUITE("app: the vsync watch") {
     TEST_CASE("a game nothing paces is capped at the screen's rate, once") {
         OnScreen w;
         w.frame = 0.0015F;
-        w.draw(WATCHED_FRAMES - 1);
+        draw_frames(WATCHED_FRAMES - 1);
         CHECK(w.caps.empty()); // one sample short
         CHECK(rmp::app::detail::vsync_capped() == 0);
-        w.draw(1);
+        draw_frames(1);
         REQUIRE(w.caps.size() == 1);
         CHECK(w.caps[0] == 60);
         CHECK(rmp::app::detail::vsync_capped() == 60);
-        w.draw(WATCHED_FRAMES * 3); // decided: it never asks again
+        draw_frames(WATCHED_FRAMES * 3); // decided: it never asks again
         CHECK(w.caps.size() == 1);
     }
 
     TEST_CASE("a game the screen paces is left alone, and stays left alone") {
         OnScreen w;
         w.frame = 1.0F / 60;
-        w.draw(WATCHED_FRAMES);
+        draw_frames(WATCHED_FRAMES);
         CHECK(w.caps.empty());
         CHECK(rmp::app::detail::vsync_capped() == 0);
         w.frame = 0.001F; // decided already: later frames change nothing
-        w.draw(WATCHED_FRAMES);
+        draw_frames(WATCHED_FRAMES);
         CHECK(w.caps.empty());
     }
 
@@ -599,14 +600,14 @@ TEST_SUITE("app: the vsync watch") {
         {
             OnScreen w;
             w.frame = 0.001F;
-            w.draw(WATCHED_FRAMES * 2, false); // [window] fps set, or the web
+            draw_frames(WATCHED_FRAMES * 2, false); // [window] fps set, or the web
             CHECK(w.caps.empty());
         }
         {
             OnScreen w;
             w.frame = 0.001F;
             rmp::app::detail::set_fixed_delta(1.0F / 60); // the e2e driver, the smoke run
-            w.draw(WATCHED_FRAMES * 2);
+            draw_frames(WATCHED_FRAMES * 2);
             CHECK(w.caps.empty());
             rmp::app::detail::set_fixed_delta(0);
         }
@@ -614,7 +615,7 @@ TEST_SUITE("app: the vsync watch") {
             OnScreen w;
             w.frame = 0.001F;
             w.refresh = 0; // PLATFORM=Memory, a screen that says nothing
-            w.draw(WATCHED_FRAMES);
+            draw_frames(WATCHED_FRAMES);
             CHECK(w.caps.empty());
             CHECK(rmp::app::detail::vsync_capped() == 0);
         }
@@ -623,13 +624,13 @@ TEST_SUITE("app: the vsync watch") {
     TEST_CASE("a frame timed across a skipped one starts the count again") {
         OnScreen w;
         w.frame = 0.001F;
-        w.draw(WATCHED_FRAMES - 1);
+        draw_frames(WATCHED_FRAMES - 1);
         rmp::app::detail::frame_skipped(0); // minimized: no wait under the test
-        w.draw(1); // the first frame after it: raylib timed it across the skip
+        draw_frames(1); // the first frame after it: raylib timed it across the skip
         CHECK(w.caps.empty());
-        w.draw(WATCHED_FRAMES - 1);
+        draw_frames(WATCHED_FRAMES - 1);
         CHECK(w.caps.empty());
-        w.draw(2);
+        draw_frames(2);
         CHECK(w.caps.size() == 1);
     }
 }

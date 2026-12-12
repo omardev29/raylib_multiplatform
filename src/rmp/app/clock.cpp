@@ -284,10 +284,10 @@ float median_of(std::span<const float> seconds) {
     std::array<float, VSYNC_SAMPLES> sorted{};
     const std::size_t n = std::min(seconds.size(), sorted.size());
     std::copy_n(seconds.begin(), n, sorted.begin());
-    const auto middle = sorted.begin() + static_cast<std::ptrdiff_t>(n / 2);
-    std::nth_element(sorted.begin(), middle,
-                     sorted.begin() + static_cast<std::ptrdiff_t>(n));
-    return *middle;
+    std::nth_element(sorted.begin(),
+                     std::next(sorted.begin(), static_cast<std::ptrdiff_t>(n / 2)),
+                     std::next(sorted.begin(), static_cast<std::ptrdiff_t>(n)));
+    return sorted.at(n / 2);
 }
 
 } // namespace
