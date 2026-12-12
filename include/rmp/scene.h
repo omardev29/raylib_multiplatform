@@ -312,14 +312,9 @@ public:
             "spawn<T>() default-constructs T; give it a default constructor and "
             "put the rest in fields or in _ready()");
         // Owned from the first line: the scene's storage takes the unique_ptr,
-        // and what the caller gets back is a reference into it.
-        std::unique_ptr<T> made = std::make_unique<T>();
-        T &ref = *made;
-        detail_spawn(std::move(made), options);
-        // `ref` names the object, which the scene now keeps: not the local
-        // unique_ptr that carried it there, which is what cppcheck sees.
-        // cppcheck-suppress returnReference ; the scene owns what `ref` names
-        return ref;
+        // and what the caller gets back is the reference into it that
+        // detail_spawn() hands back -- never one taken from a local.
+        return static_cast<T &>(detail_spawn(std::make_unique<T>(), options));
     }
 
     // Same as object.destroy(). Deferred: it stops updating and drawing at
@@ -423,7 +418,7 @@ private:
     static void detail_replace(std::unique_ptr<Scene> next, int type);
 
     // The non-template half of spawn(). TAKES OWNERSHIP of `owned`.
-    void detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options);
+    Object &detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options);
 };
 
 } // namespace rmp

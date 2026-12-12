@@ -1107,7 +1107,12 @@ here so that nobody "fixes" one back.
   start at all, and what memcheck finds is a finding of kind `valgrind`
   (`tools/finding.py`). rr is listed by `rmp doctor` and is not in the image
   (Omar, 2026-12-11): it needs the processor's counters, which GitHub's
-  runners and WSL2 do not give. `rmp doctor report` runs the game's debug
+  runners and WSL2 do not give. `rmp run rr` records the run with it into
+  `build/rr/` (Omar, 2026-12-12), debug unless `release` is said too, for
+  `rr replay build/rr/latest-trace` -- rmp has no replay command of its own; it is the
+  developer's tool, never CI's, so `RunRrTest` stands in for it, and under
+  rr the leak check is off: LeakSanitizer stops the process with ptrace,
+  which rr holds. `rmp run release` plays the release. `rmp doctor report` runs the game's debug
   build 600 frames with every allocation's whole stack and writes
   `build/report/report.txt` -- the machine, its display and GL variables (a
   fixed list, `REPORT_ENV`: the environment can hold a token), glxinfo, the GL
@@ -1141,14 +1146,29 @@ here so that nobody "fixes" one back.
   still finds is `tools/lint_debt.txt` (`check file count`): `rmp lint` fails a
   warning nobody owes, a count that grew and a count above what is left; `bash
   tools/lint.sh debt` lowers it, and nothing is ever added. A new warning is
-  fixed, or carries `NOLINT(check)` with its reason. cppcheck has zero findings
+  fixed, or carries `NOLINT(check)` with its reason. Clang's lifetime safety
+  analysis is part of it (Omar, 2026-12-12): `tools/lint_debt.py` hands the
+  image's clang-tidy 22 `-Xclang -fexperimental-lifetime-safety
+  -Wexperimental-lifetime-safety`, `.clang-tidy` reports it with
+  `-Wdangling*` and `-Wreturn-stack-address`, and what it finds is fixed --
+  its first run found `Scene::spawn` returning a reference it read through a
+  local, now the one `detail_spawn()` hands back. Every build of our code
+  asks the compiler for each lifetime warning it takes (Clang's `-Wdangling`
+  family, gcc's `-Wdangling-pointer=2` and `-Wdangling-reference`), and from
+  Clang 22 for the analysis too, once a probe shows it catching a dangling
+  pointer; under RMP_WERROR, errors like every warning
+  (`LifetimeWarningsTest`). cppcheck has zero findings
   in `src/rmp`; a suppression is inline, `// cppcheck-suppress id ; why`, and
   one that matches nothing fails -- but for the few checks
   `tools/cppcheck_check.sh` turns off whole, each with its reason there. Two rules have no check, and are review
   questions: `const` on a by-value parameter in a definition (clang-tidy 22
   does not look at parameters), and `constexpr`/`consteval`/`constinit`
-  wherever possible. The game's own code is not held to any of it: a game gets
-  `.clang-format` and not this `.clang-tidy`.
+  wherever possible. The game's own code is not held to any of it but
+  cppcheck: a game gets `.clang-format`, not this `.clang-tidy`, and
+  `rmp test cppcheck` over its own code alone (Omar, 2026-12-12) -- `src/`
+  but `src/rmp/`, `tests/game/` and the headers they reach, never
+  `include/rmp/` or `thirdparty/` -- failing on a finding as the framework's
+  does, required in its CI.
 - **We are built on raylib, and the copy we ship is modified.** The zlib
   licence does not ask us to say "based on" instead of "uses"; what its
   clause 2 does require is that an altered copy be plainly marked, so

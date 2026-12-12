@@ -1145,6 +1145,92 @@ class SmokeStepTest(unittest.TestCase):
         self.assertEqual(len(report.splitlines()), 40)
         self.assertEqual(rmp.sanitizer_report(self.BOOTED), "")
 
+class RunRrTest(unittest.TestCase):
+    """`rmp run [rr] [release]` (Omar, 2026-12-12): debug by default, the
+    release a player gets with `release`, and with `rr` the run recorded by
+    rr into build/rr/ -- an optional tool of the developer's, never in the
+    image or CI, so these stand in for it."""
+
+    def run_it(self, args, which="/usr/bin/rr", system="Linux", sanitize=None,
+               trace=True, code=0):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g")
+            if sanitize is not None:
+                with open(game / rmp.TOML, "a") as f:
+                    f.write(f"[dev]\nsanitize = {json.dumps(sanitize)}\n")
+
+            def played(env):
+                if trace and env.get("_RR_TRACE_DIR"):
+                    folder = Path(env["_RR_TRACE_DIR"])
+                    (folder / "demo-0").mkdir(parents=True)
+                    (folder / "latest-trace").symlink_to("demo-0")
+                return code, ""
+
+            answers = {"tools/configure.py --print-name": (0, "demo\n"), "/demo": played}
+            real_which = shutil.which
+            with windows(False), console(drm="0"), recording(answers) as rec, \
+                    quiet() as printed, contextlib.redirect_stderr(printed), \
+                    unittest.mock.patch.object(rmp, "system_name", lambda: system), \
+                    unittest.mock.patch.object(rmp.shutil, "which",
+                                               lambda n, *a, **k: which if n == "rr"
+                                               else real_which(n, *a, **k)):
+                try:
+                    status = rmp.main(args, cwd=game)
+                except SystemExit as stop:
+                    status = stop.code
+            self.calls = rec.calls
+            self.game = game
+            return status, printed.getvalue()
+
+    def started(self):
+        return [(argv, env) for argv, env in self.calls if argv[-1].endswith("/demo")]
+
+    def test_run_is_debug_and_release_is_the_release(self):
+        status, out = self.run_it(["run"])
+        self.assertEqual(status, 0, out)
+        self.assertIn(["cmake", "--preset", "debug"], [argv for argv, _ in self.calls])
+        self.assertTrue(self.started()[0][0][-1].endswith(str(Path("build/debug/demo"))))
+        status, out = self.run_it(["run", "release"])
+        self.assertEqual(status, 0, out)
+        self.assertIn(["cmake", "--preset", "release"], [argv for argv, _ in self.calls])
+        self.assertTrue(self.started()[0][0][-1].endswith(str(Path("build/release/demo"))))
+
+    def test_rr_records_into_build_rr_and_says_how_to_replay(self):
+        for args, preset in ((["run", "rr"], "debug"), (["run", "rr", "release"], "release"),
+                             (["run", "release", "rr"], "release")):
+            with self.subTest(args=args):
+                status, out = self.run_it(args, code=3)
+                self.assertEqual(status, 3, out)  # the game's own exit code
+                argv, env = self.started()[0]
+                self.assertEqual(argv[:2], ["rr", "record"])
+                self.assertTrue(argv[-1].endswith(str(Path(f"build/{preset}/demo"))), argv)
+                self.assertEqual(env["_RR_TRACE_DIR"], str(self.game / "build" / "rr"))
+                self.assertIn("detect_leaks=0", env["ASAN_OPTIONS"])
+                self.assertIn("replay    rr replay build/rr/latest-trace", out)
+
+    def test_a_recording_rr_could_not_make_is_said(self):
+        status, out = self.run_it(["run", "rr"], trace=False, code=1)
+        self.assertEqual(status, 1, out)
+        self.assertIn("nothing recorded: rr needs the processor's performance counters", out)
+
+    def test_what_rr_cannot_do_is_refused_before_a_build(self):
+        for args, kw, says in (
+                (["run", "rr"], {"which": None}, "rr is not installed: `rmp doctor` says how"),
+                (["run", "rr"], {"system": "Darwin"}, "rr records on Linux only, and this is Darwin"),
+                (["run", "rr", "sudo"], {}, "sudo or rr, not both"),
+                (["run", "rr", "rr"], {}, "each word once"),
+                (["run", "fast"], {}, "rmp run takes rr, release, sudo or windows, not 'fast'"),
+                (["run", "rr"], {"sanitize": ["valgrind"]}, "valgrind and rr cannot both run")):
+            with self.subTest(args=args, kw=kw):
+                status, out = self.run_it(args, **kw)
+                self.assertNotEqual(status, 0, out)
+                self.assertIn(says, out)
+                self.assertEqual(self.started(), [])
+                if "valgrind" not in says:
+                    self.assertNotIn(["cmake", "--preset", "debug"],
+                                     [argv for argv, _ in self.calls])
+
+
 class ValgrindRunTest(unittest.TestCase):
     """[dev] sanitize = ["valgrind"] (Omar, 2026-12-11): every Debug program
     rmp starts -- the game, the smoke run, the unit tests -- goes under

@@ -457,7 +457,7 @@ void Object::destroy() {
 // Scene's half
 // ---------------------------------------------------------------------------
 
-void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options) {
+Object &Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options) {
     Object *made = owned.get(); // non-owning; the slot below takes `owned`
     // Past a Spawner's max_alive, inside its on_spawn: inert (issue #92). The
     // caller gets an object to write to; nothing is added, drawn or readied.
@@ -467,7 +467,7 @@ void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &opt
             take_options(*made, options);
             Storage::make_inert(*made);
             spawning.inert.push_back(std::move(owned));
-            return;
+            return *spawning.inert.back();
         }
         if (left > 0) --left;
     }
@@ -497,6 +497,9 @@ void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &opt
     indices_for_or_add(this).push_back(index);
     objects::detail::bump_world_version();
     made->_ready();
+    // The object as the scene keeps it, read again: _ready() may have spawned
+    // and moved the slots, never this object.
+    return *pool.slots[index].object;
 }
 
 void Scene::destroy(Object &object) {

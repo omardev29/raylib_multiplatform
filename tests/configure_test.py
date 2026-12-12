@@ -14703,6 +14703,55 @@ class CppcheckCheckTest(unittest.TestCase):
 
     OUT_OF_BOUNDS = ("int last() {", "    const int a[2] = { 1, 2 };", "    return a[2];", "}")
 
+    def read_by(self, framework: bool):
+        """What the script hands cppcheck in a tree of its own, with cmake and
+        cppcheck stood in for: the compile commands it kept, and its words."""
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            shutil.copy(self.SCRIPT, root / "tools" / "cppcheck_check.sh")
+            if framework:
+                (root / "tests").mkdir()
+                (root / "tests" / "configure_test.py").write_text("")
+            files = ["src/main.cpp", "src/scenes/menu.cpp", "src/rmp/app/app.cpp",
+                     "tests/game/game_test.cpp", "tests/unit/x.cpp", "thirdparty/raylib/src/rcore.c"]
+            (root / "build" / "lint").mkdir(parents=True)
+            (root / "build" / "lint" / "compile_commands.json").write_text(json.dumps(
+                [{"directory": str(root), "file": f, "command": f"c++ -isystem x -c {f}"}
+                 for f in files]))
+            stubs = root / "stubs"
+            stubs.mkdir()
+            (stubs / "cmake").write_text("#!/bin/sh\nexit 0\n")
+            (stubs / "cppcheck").write_text(
+                '#!/bin/sh\n[ "$1" = --version ] && { echo "Cppcheck 2.13.0"; exit 0; }\n'
+                'printf "%s\\n" "$@" > "$CPPCHECK_ARGS"\n'
+                'for a in "$@"; do case "$a" in --project=*) cp "${a#--project=}" "$CPPCHECK_DB" ;; esac; done\n')
+            for stub in stubs.iterdir():
+                stub.chmod(0o755)
+            env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}",
+                   "CPPCHECK_ARGS": str(root / "args"), "CPPCHECK_DB": str(root / "db")}
+            got = subprocess.run([shutil.which("bash"), "tools/cppcheck_check.sh"], cwd=root,
+                                 capture_output=True, text=True, env=env)
+            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+            kept = sorted(e["file"] for e in json.loads((root / "db").read_text()))
+            return kept, (root / "args").read_text().splitlines(), got.stdout
+
+    def test_a_game_reads_its_own_code_and_nothing_of_the_framework(self):
+        """(Omar, 2026-12-12) A game's copy reads src/ but src/rmp/, and
+        tests/game/; what include/rmp says through them is not the game's."""
+        kept, words, out = self.read_by(framework=False)
+        self.assertEqual(kept, ["src/main.cpp", "src/scenes/menu.cpp", "tests/game/game_test.cpp"])
+        self.assertIn("--suppress=*:*include/rmp/*", words)
+        self.assertNotIn("--suppress=cstyleCast:*tests/smoke_test.h", words)
+        self.assertIn("read  3 file(s): the game's own src/ and tests/game/", out)
+        kept, words, out = self.read_by(framework=True)
+        self.assertEqual(kept, ["src/main.cpp", "src/rmp/app/app.cpp", "src/scenes/menu.cpp",
+                                "tests/game/game_test.cpp"])
+        self.assertNotIn("--suppress=*:*include/rmp/*", words)
+        self.assertIn("--suppress=cstyleCast:*tests/smoke_test.h", words)
+
     def test_a_suppression_without_its_reason_fails(self):
         """Text, so it holds with no cppcheck at all."""
         got = self.run_on("// cppcheck-suppress arrayIndexOutOfBounds", "int x;")
@@ -15227,6 +15276,33 @@ class ClangTidyGuidelineTest(unittest.TestCase):
         self.assertNotIn("custom-rmp-raw-pointer", got.stdout + got.stderr)
 
 
+class LifetimeWarningsTest(unittest.TestCase):
+    """CMakeLists.txt's lifetime warnings (Omar, 2026-12-12): each flag asked
+    for once the compiler takes it, so no compiler is left out, and Clang's
+    lifetime safety analysis only from Clang 22, and only once a probe shows it
+    catching a dangling pointer -- a probe proves only what it exercises."""
+
+    def test_every_flag_is_probed_and_the_analysis_is_gated(self):
+        text = (REPO / "CMakeLists.txt").read_text()
+        block = text[text.index("set(RMP_LIFETIME_FLAGS"):text.index("function(rmp_apply_warnings")]
+        for flag in ("-Wdangling", "-Wdangling-gsl", "-Wreturn-stack-address",
+                     "-Wdangling-pointer=2", "-Wdangling-reference", "-Wreturn-local-addr"):
+            with self.subTest(flag=flag):
+                self.assertRegex(block, rf"(?m)\s{re.escape(flag)}(\s|\))")
+        self.assertIn("check_cxx_compiler_flag(", block)
+        self.assertIn('CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND '
+                      "CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22", block)
+        self.assertIn("-Xclang -fexperimental-lifetime-safety -Wexperimental-lifetime-safety", block)
+        # Taken on clean code, and caught on a pointer to a local gone out of scope.
+        self.assertIn("RMP_LIFETIME_SAFETY_TAKEN AND NOT RMP_LIFETIME_SAFETY_MISSES", block)
+        self.assertIn("{ int local = 3; p = &local; } return *p;", block)
+        apply = text[text.index("function(rmp_apply_warnings"):]
+        apply = apply[:apply.index("endfunction()")]
+        self.assertIn("$<$<COMPILE_LANGUAGE:CXX>:${RMP_LIFETIME_FLAGS}>", apply)
+        # Before -Werror, which makes them errors under RMP_WERROR like the rest.
+        self.assertLess(apply.index("RMP_LIFETIME_FLAGS"), apply.index("-Werror"))
+
+
 class LintDebtTest(unittest.TestCase):
     """tools/lint_debt.py, the ratchet behind `rmp lint`: what the tree still
     owes the style guide is written down, and nothing else gets in. Each way
@@ -15247,6 +15323,22 @@ class LintDebtTest(unittest.TestCase):
         debt, problems = self.mod.read_debt(debt_text)
         failures, lowered = self.mod.compare(found, debt)
         return problems + failures, lowered
+
+    def test_clang_tidy_22_and_later_runs_the_lifetime_analysis(self):
+        """(Omar, 2026-12-12) Clang's experimental lifetime safety analysis, in
+        the image's clang-tidy 22; an older one is not handed flags it refuses,
+        and its compiler warnings are reported: .clang-tidy keeps them."""
+        self.assertEqual(self.mod.lifetime_args(21), [])
+        self.assertEqual(self.mod.lifetime_args(0), [])
+        self.assertEqual(self.mod.lifetime_args(22),
+                         ["--extra-arg=-Xclang", "--extra-arg=-fexperimental-lifetime-safety",
+                          "--extra-arg=-Wexperimental-lifetime-safety"])
+        self.assertEqual(self.mod.lifetime_args(23), self.mod.lifetime_args(22))
+        checks = (REPO / ".clang-tidy").read_text()
+        for kept in ("clang-diagnostic-dangling*", "clang-diagnostic-return-stack-address",
+                     "clang-diagnostic-experimental-lifetime-safety*"):
+            with self.subTest(kept=kept):
+                self.assertIn(f"  {kept},\n", checks)
 
     def test_a_warning_nobody_owes_fails(self):
         got, _ = self.verdict(self.out("src/rmp/a.cpp:3:5: warning: m [misc-const-correctness]"), "")
@@ -15322,7 +15414,7 @@ class LintDebtTest(unittest.TestCase):
         """Whatever order the processes ran in, what is printed and judged is
         read back in the order lint.sh gave."""
         text = (REPO / "tools" / "lint_debt.py").read_text()
-        self.assertIn("pool.map(tidy, order)", text)
+        self.assertIn("pool.map(lambda f: tidy(f, extra), order)", text)
         self.assertIn("output = [results[file][1] for file in files]", text)
 
     def test_clang_tidy_talking_about_its_configuration_is_a_failure(self):
