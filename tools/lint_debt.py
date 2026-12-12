@@ -177,9 +177,28 @@ def schedule(files: list[str], database: Path) -> list[str]:
     return sorted(files, key=cost)
 
 
-def tidy(file: str) -> tuple[str, int, str]:
+# Clang's lifetime safety analysis (Omar, 2026-12-12): experimental, and in
+# clang-tidy from 22, the clang-tidy the image pins -- the one place the
+# framework meets a Clang that has it, since the image compiles with 18. An
+# older clang-tidy is not handed the flags, which it would refuse; it says so.
+LIFETIME_SAFETY_FROM = 22
+LIFETIME_SAFETY = ["-Xclang", "-fexperimental-lifetime-safety", "-Wexperimental-lifetime-safety"]
+
+
+def tidy_major() -> int:
+    """The major version of the clang-tidy on PATH, or 0."""
+    got = subprocess.run(["clang-tidy", "--version"], capture_output=True, text=True)
+    found = re.search(r"LLVM version (\d+)\.", got.stdout)
+    return int(found.group(1)) if found else 0
+
+
+def lifetime_args(major: int) -> list[str]:
+    return [f"--extra-arg={a}" for a in LIFETIME_SAFETY] if major >= LIFETIME_SAFETY_FROM else []
+
+
+def tidy(file: str, extra: tuple[str, ...] = ()) -> tuple[str, int, str]:
     got = subprocess.run(["clang-tidy", "-p", "build/lint", "--quiet",
-                          "--experimental-custom-checks", file],
+                          "--experimental-custom-checks", *extra, file],
                          cwd=REPO, capture_output=True, text=True)
     return file, got.returncode, got.stdout + got.stderr
 
@@ -197,8 +216,15 @@ def main(argv: list[str]) -> int:
     jobs = int(level) if level.isdigit() and int(level) > 0 else (os.cpu_count() or 2)
     results: dict[str, tuple[int, str]] = {}
     order = schedule(files, REPO / "build/lint/compile_commands.json")
+    major = tidy_major()
+    extra = tuple(lifetime_args(major))
+    if extra:
+        print(f"  with  Clang's lifetime safety analysis (clang-tidy {major})")
+    else:
+        print(f"  skip  Clang's lifetime safety analysis: clang-tidy {major or '?'} is older than "
+              f"{LIFETIME_SAFETY_FROM}, the first that has it (the image's has it)")
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for file, code, text in pool.map(tidy, order):
+        for file, code, text in pool.map(lambda f: tidy(f, extra), order):
             results[file] = (code, text)
     # Read back in the order asked for, whatever order they ran in.
     output = [results[file][1] for file in files]

@@ -58,7 +58,7 @@ STAGES=(
   "all game_tests"
   "all render"
   "framework format"
-  "framework cppcheck"
+  "all cppcheck"
 )
 
 unit() {

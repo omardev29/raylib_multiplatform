@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# cppcheck over src/rmp: the second static analyser, beside clang-tidy's.
+# cppcheck over src/rmp and the game's own code: the second static analyser,
+# beside clang-tidy's. In a game's copy (Omar, 2026-12-12) the game's own code
+# alone -- src/ and tests/game/, and the headers of include/ they reach -- and
+# never the framework's src/rmp, include/rmp or thirdparty/, which are not the
+# game's to fix.
 #
 # It reads the code differently -- its own value-flow analysis, not clang's --
 # and on its first run here it found what clang-tidy had let through: a struct
@@ -31,7 +35,9 @@
 # reasons are checked either way.
 #
 # Usage:
-#   tools/cppcheck_check.sh            src/rmp, through the compile database
+#   tools/cppcheck_check.sh            src/rmp and the game's own code (a
+#                                      game's copy: its own code alone),
+#                                      through the compile database
 #   tools/cppcheck_check.sh FILE...    exactly those files, with the same flags
 #                                      and include paths -- the tests' probes
 
@@ -63,12 +69,15 @@ SUPPRESS=(
   # The vendored headers are read for their declarations; their own code is
   # frozen, and not ours to fix.
   "*:*thirdparty/*"
-  # tests/smoke_test.h is C99 -- examples/plain_c compiles it -- and a C cast
-  # is the language there.
-  "cstyleCast:*tests/smoke_test.h"
   # Nothing in include/rmp/: a finding in a public header is fixed, or
   # suppressed inline where the header's reader sees it (configure_test.py's
   # CppcheckCheckTest says so).
+)
+# The framework's alone: files a game's copy has and does not read.
+FRAMEWORK_SUPPRESS=(
+  # tests/smoke_test.h is C99 -- examples/plain_c compiles it -- and a C cast
+  # is the language there.
+  "cstyleCast:*tests/smoke_test.h"
 )
 
 # Every suppression in our code says why. Text, so it runs with no cppcheck.
@@ -80,7 +89,7 @@ while IFS= read -r hit; do
 done < <(
   if [ $# -gt 0 ]; then grep -nH 'cppcheck-suppress' "$@" 2> /dev/null; else
     grep -rnH --include='*.h' --include='*.cpp' --include='*.c' 'cppcheck-suppress' \
-      include/rmp src/rmp tests 2> /dev/null; fi |
+      include src tests 2> /dev/null; fi |
     grep -vE 'cppcheck-suppress[A-Za-z]*[[:space:]]+[A-Za-z0-9_,]+[[:space:]]*;[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]' ||
     true)
 if [ "$reasons_fail" -ne 0 ]; then
@@ -105,6 +114,14 @@ jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
 flags=(--std=c++20 -D__cplusplus=202002L --inline-suppr -q "-j$jobs"
        "--enable=warning,style,performance,portability,information"
        --template='{file}:{line}:{column}: {severity}: {message} [{id}]')
+# A game's copy reads none of src/rmp, and what the framework's headers say
+# through the game's own files is not the game's to fix; the framework's own
+# suppressions name files a game's copy does not read.
+if [ -f tests/configure_test.py ]; then
+  SUPPRESS+=("${FRAMEWORK_SUPPRESS[@]}")
+else
+  SUPPRESS+=("*:*include/rmp/*")
+fi
 for s in "${SUPPRESS[@]}"; do flags+=("--suppress=$s"); done
 
 out=$(mktemp)
@@ -124,15 +141,40 @@ else
   python3 - <<'PY' || exit 1
 import json
 import pathlib
+root = pathlib.Path.cwd()
+framework = (root / "tests" / "configure_test.py").is_file()
+
+
+def ours(entry: dict) -> bool:
+    """The game's own code -- src/ but src/rmp/, and tests/game/ -- and, in the
+    framework, src/rmp/ too."""
+    path = pathlib.Path(entry.get("directory", root)) / entry["file"]
+    try:
+        name = path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return False
+    if name.startswith("src/rmp/"):
+        return framework
+    return name.startswith("src/") or name.startswith("tests/game/")
+
+
 db = json.loads(pathlib.Path("build/lint/compile_commands.json").read_text())
+kept = []
 for entry in db:
+    if not ours(entry):
+        continue
     if "command" in entry:
         entry["command"] = entry["command"].replace(" -isystem ", " -I")
     else:
         entry["arguments"] = ["-I" if a == "-isystem" else a for a in entry["arguments"]]
-pathlib.Path("build/lint/cppcheck_commands.json").write_text(json.dumps(db))
+    kept.append(entry)
+if not kept:
+    raise SystemExit("FAIL: build/lint/compile_commands.json has none of the game's own code")
+pathlib.Path("build/lint/cppcheck_commands.json").write_text(json.dumps(kept))
+print(f"  read  {len(kept)} file(s): " + ("src/rmp and " if framework else "")
+      + "the game's own src/ and tests/game/")
 PY
-  cppcheck "${flags[@]}" --project=build/lint/cppcheck_commands.json --file-filter='src/rmp/*' \
+  cppcheck "${flags[@]}" --project=build/lint/cppcheck_commands.json \
     2> "$out" > /dev/null
   status=$?
 fi
@@ -161,6 +203,7 @@ for line in text.splitlines():
     # nothing IS stale, and fails like a finding.
     if m["id"] == "unmatchedSuppression" and (
             m["file"] == "nofile" or "thirdparty" in m["file"]
+            or m["file"].startswith("*include/rmp/")
             or (files_given and m["file"].startswith("*"))):
         continue
     findings.append(line)

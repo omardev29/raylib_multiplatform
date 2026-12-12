@@ -825,11 +825,64 @@ endif()
 # author's machine must not stop a build that was fine yesterday. MSVC keeps
 # its default level: /W4 has not been measured on this code.
 option(RMP_WERROR "Make a compiler warning in our own code an error" OFF)
+
+# Lifetimes (Omar, 2026-12-12): every warning this compiler has about a
+# pointer, a reference or a view that outlives what it points at, each asked
+# for only once the compiler is seen to take it, so no other compiler is left
+# out. Clang's -Wdangling family and -Wreturn-stack-address, gcc's
+# -Wdangling-pointer, -Wdangling-reference and -Wreturn-local-addr.
+#
+# And Clang's flow-sensitive lifetime analysis, experimental and the best of
+# them: it follows a pointer through assignments and scopes, which -Wdangling
+# does not. Clang 22 is the first to have it; an older Clang is not asked at
+# all, and a newer one is asked only after a probe shows the analysis catching
+# a pointer to a local that has gone out of scope -- a probe proves only what
+# it exercises. Like every warning here, an error under RMP_WERROR.
+set(RMP_LIFETIME_FLAGS "")
+if(NOT MSVC)
+  include(CheckCXXCompilerFlag)
+  foreach(_flag -Wdangling -Wdangling-gsl -Wdangling-field -Wdangling-initializer-list
+                -Wdangling-assignment -Wdangling-assignment-gsl -Wdangling-capture
+                -Wreturn-stack-address -Wdangling-pointer=2 -Wdangling-reference
+                -Wreturn-local-addr)
+    string(MAKE_C_IDENTIFIER "RMP_HAS${_flag}" _known)
+    check_cxx_compiler_flag("${_flag}" ${_known})
+    if(${_known})
+      list(APPEND RMP_LIFETIME_FLAGS "${_flag}")
+    endif()
+  endforeach()
+  set(_rmp_safety -Xclang -fexperimental-lifetime-safety -Wexperimental-lifetime-safety)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22)
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_QUIET ON)
+    set(CMAKE_REQUIRED_FLAGS "${_rmp_safety};-Werror")
+    list(JOIN CMAKE_REQUIRED_FLAGS " " CMAKE_REQUIRED_FLAGS)
+    check_cxx_source_compiles("int main() { return 0; }" RMP_LIFETIME_SAFETY_TAKEN)
+    check_cxx_source_compiles(
+      "int main() { int *p = nullptr; { int local = 3; p = &local; } return *p; }"
+      RMP_LIFETIME_SAFETY_MISSES)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_QUIET)
+    if(RMP_LIFETIME_SAFETY_TAKEN AND NOT RMP_LIFETIME_SAFETY_MISSES)
+      list(APPEND RMP_LIFETIME_FLAGS ${_rmp_safety})
+      message(STATUS "=== LIFETIMES: Clang's lifetime safety analysis is on ===")
+    else()
+      message(STATUS "=== LIFETIMES: Clang ${CMAKE_CXX_COMPILER_VERSION} has no lifetime "
+        "safety analysis that catches the probe's dangling pointer; -Wdangling and the rest only ===")
+    endif()
+  endif()
+  list(JOIN RMP_LIFETIME_FLAGS " " _said)
+  message(STATUS "=== LIFETIMES: ${_said} ===")
+endif()
+
 function(rmp_apply_warnings target)
   if(MSVC)
     return()
   endif()
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+  if(RMP_LIFETIME_FLAGS)
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${RMP_LIFETIME_FLAGS}>")
+  endif()
   if(RMP_WERROR)
     target_compile_options(${target} PRIVATE -Werror)
   endif()

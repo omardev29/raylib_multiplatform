@@ -421,7 +421,7 @@ void Object::destroy() {
 // Scene's half
 // ---------------------------------------------------------------------------
 
-void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options) {
+Object &Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &options) {
     Object *made = owned.get(); // non-owning; the slot below takes `owned`
     unsigned index = 0;
     if (!pool.free_slots.empty()) {
@@ -464,6 +464,9 @@ void Scene::detail_spawn(std::unique_ptr<Object> owned, const ObjectOptions &opt
     indices_for_or_add(this).push_back(index);
     objects::detail::bump_world_version();
     made->_ready();
+    // The object as the scene keeps it, read again: _ready() may have spawned
+    // and moved the slots, never this object.
+    return *pool.slots[index].object;
 }
 
 void Scene::destroy(Object &object) {

@@ -97,6 +97,7 @@ BUILD_DIRS = {
     "package": "rmp package: what a release ships, zipped, made on this machine",
     "deploy": "rmp deploy VERSION --local or --ssh: a release made here, its SHA256SUMS beside it",
     "report": "rmp doctor report: one run of the game and what this machine said about it",
+    "rr": "rmp run rr: the recordings rr made of the game, the newest one latest-trace",
     "memory-release": "tools/shipped_check.sh: a release, started from another folder",
     "test-locales": "tools/test_locales.sh: the locales the unit tests read",
     "ksh": "the OpenBSD job: what `ksh ./rmp help` printed in the VM",
@@ -816,17 +817,52 @@ def under_valgrind(ctx: Ctx) -> list[str]:
     return []
 
 
-def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool = False):
-    """Start a game the debug build made, and hand back how it ended. On a
-    Linux console, ask first whether it can reach the screen and the keyboard
-    -- refused, with what to do, when it cannot -- and put the terminal back
-    afterwards, whatever the game did to it. Under valgrind when [dev]
-    sanitize says so."""
+# rmp run rr (Omar, 2026-12-12): the game recorded by rr, the developer's own
+# tool -- not in the image, never in CI -- so a bug that happened once can be
+# replayed, backwards too, with `rr replay`. rr needs the CPU's performance
+# counters: native Linux, not WSL2, not most virtual machines.
+RR_DIR = "build/rr"
+RR_CANNOT = ("rr needs the processor's performance counters, which native Linux has and WSL2, "
+             "most virtual machines and some newer processors do not give it; `rr record` "
+             "said why above")
+
+
+def rr_record(ctx: Ctx) -> tuple[list[str], dict[str, str]]:
+    """The words that put the game under `rr record`, and what its environment
+    gains: the recordings in build/rr/, and no leak check at exit -- LeakSanitizer
+    stops the process with ptrace, which rr holds."""
+    if system_name() != "Linux":
+        raise Refused(f"rr records on Linux only, and this is {system_name()}")
+    if shutil.which("rr") is None:
+        raise Refused("rr is not installed: `rmp doctor` says how to install it here")
+    asan = os.environ.get("ASAN_OPTIONS", "")
+    return (["rr", "record"],
+            {"_RR_TRACE_DIR": str(ctx.root / RR_DIR),
+             "ASAN_OPTIONS": f"{asan}:detect_leaks=0" if asan else "detect_leaks=0"})
+
+
+def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool = False,
+               record: bool = False, debug: bool = True):
+    """Start a game a build made, and hand back how it ended. On a Linux
+    console, ask first whether it can reach the screen and the keyboard --
+    refused, with what to do, when it cannot -- and put the terminal back
+    afterwards, whatever the game did to it. A debug build under valgrind when
+    [dev] sanitize says so; under `rr record` when `record` does."""
     if sudo:
         refuse_sudo_for_a_window(ctx)
-    under = under_valgrind(ctx)
+    under = under_valgrind(ctx) if debug else []
+    if record:
+        if under:
+            raise Refused('valgrind and rr cannot both run the game: [dev] sanitize = '
+                          '["valgrind"] is set, so record a release (`rmp run rr release`) or '
+                          'take valgrind out of [dev] sanitize')
+        under, more = rr_record(ctx)
+        env = {**(env or {}), **more}
     if not ctx.session().drm:
-        return ctx.run([*under, exe], env=env, check=False, capture=capture)
+        done = ctx.run([*under, exe], env=env, check=False, capture=capture)
+        if record:
+            said_how_to_replay(ctx, done.returncode)
+        return done
     found = device_access(DEV)
     if sudo:
         # Root opens every node, which is what sudo is for; it does not make a
@@ -845,12 +881,26 @@ def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool 
     argv = [*argv[:-1], *under, argv[-1]]
     terminal = TerminalState.save(GAME_STDIN)
     try:
-        return ctx.run(argv, env=env, check=False, capture=capture)
+        done = ctx.run(argv, env=env, check=False, capture=capture)
+        if record:
+            said_how_to_replay(ctx, done.returncode)
+        return done
     finally:
         changed = terminal.restore() if terminal is not None else []
         if changed:
             print(f"  console  the game left the terminal changed -- {', '.join(changed)} -- "
                   "and rmp put it back")
+
+
+def said_how_to_replay(ctx: Ctx, code: int) -> None:
+    """After `rr record`: where the recording is and the one command that
+    replays it, or why there is none."""
+    latest = ctx.root / RR_DIR / "latest-trace"
+    if latest.exists():
+        print(f"  recorded  {RR_DIR}/latest-trace (the game ended with {code})")
+        print(f"  replay    rr replay {RR_DIR}/latest-trace")
+    else:
+        print(f"  nothing recorded: {RR_CANNOT}")
 
 
 # ---------------------------------------------------------------------------
@@ -1014,8 +1064,8 @@ STAGES = [
           [("run", ["{python}", "tools/pointer_check.py"]),
            ("run", ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p",
                     "pointer_check_test.py"])]),
-    Stage("cppcheck", "cppcheck over src/rmp: no finding, each suppression says why",
-          [("run", ["bash", "tools/cppcheck_check.sh"])]),
+    Stage("cppcheck", "cppcheck: no finding in our code, every suppression says why",
+          [("run", ["bash", "tools/cppcheck_check.sh"])], scope="both"),
     Stage("headers", "every public header stands alone",
           [("run", ["bash", "tools/header_check.sh"])]),
     Stage("cost", "what each public header costs to include",
@@ -1155,16 +1205,31 @@ def one_of(args, allowed, default):
     return args[0]
 
 
+RUN_WORDS = ("rr", "release", "sudo")
+
+
 def cmd_run(ctx, args):
     if args and args[0] == "windows":
         return run_windows(ctx, windows_toolchain(args[1:]))
-    sudo = one_of(args, ("sudo",), "") == "sudo"
+    # Debug by default; `release` the build a player gets; `rr` recorded; in any
+    # order, each once.
+    for word in args:
+        if word not in RUN_WORDS:
+            raise Usage(f"rmp run takes {', '.join(RUN_WORDS)} or windows, not {word!r}")
+    if len(set(args)) != len(args):
+        raise Usage(f"rmp run was given {' '.join(args)}: each word once")
+    sudo, record, release = "sudo" in args, "rr" in args, "release" in args
+    if sudo and record:
+        raise Usage("rmp run takes sudo or rr, not both: rr does not record through sudo")
     if sudo:
         # Before the build, not after it: nothing is built for a refusal.
         refuse_sudo_for_a_window(ctx)
-    name = build(ctx)
+    if record:
+        rr_record(ctx)  # refused before anything is built
+    name = build(ctx, release)
     # The game's own exit code is rmp's: a crash is not a success.
-    return start_game(ctx, ctx.exe(f"{ctx.build_dir()}/{name}"), sudo=sudo).returncode
+    return start_game(ctx, ctx.exe(f"{ctx.build_dir(release)}/{name}"), sudo=sudo,
+                      record=record, debug=not release).returncode
 
 
 def cmd_build(ctx, args):
@@ -2388,7 +2453,7 @@ INCLUDE = (
     "tools/configure.py", "tools/license_db.py", "tools/rres_pack.c", "tools/md5.c",
     "tools/md5.h", "tools/linux_build.sh", "tools/glibc_check.sh", "tools/upx_pack.sh",
     "tools/render_check.sh", "tools/shipped_check.sh", "tools/ship_resources.sh",
-    "tools/versions_check.sh",
+    "tools/versions_check.sh", "tools/cppcheck_check.sh",
     "tools/dev_shell.sh",
     "tools/android_release_check.py", "tools/binary_check.py", "tools/build_noise.py",
     "tools/build_warnings.py",
@@ -3659,16 +3724,20 @@ class Command:
 
 COMMANDS = {
     "run": Command(
-        "run [sudo|windows]", "build the game (debug) and play it",
+        "run [rr|release|sudo|windows] [release]", "build the game (debug) and play it",
         "Build the game in debug, then play it; only what changed is compiled again. "
-        "On a Linux console with no desktop it builds for DRM/KMS (build/debug-drm/) "
-        "and first checks that the game can open the screen and read the keyboard, "
-        "saying what to do when it cannot; sudo builds as you and starts only the "
-        "game as root. RMP_DRM=1 or 0 overrides what rmp decides.",
+        "release plays the build a player gets. rr records the run with rr into "
+        "build/rr/, for `rr replay build/rr/latest-trace` to play back, backwards too "
+        "(Linux, with rr installed and the processor's counters: not WSL2 or most "
+        "virtual machines). On a Linux console with no desktop it builds for DRM/KMS "
+        "(build/debug-drm/) and first checks that the game can open the screen and "
+        "read the keyboard, saying what to do when it cannot; sudo builds as you and "
+        "starts only the game as root. windows, on Linux, builds the .exe with "
+        "MinGW-w64 and starts it under Wine. RMP_DRM=1 or 0 overrides what rmp decides.",
         [("rmp run", "build, then start the game"),
-         ("rmp run sudo", "on a console: the game as root, the build as you"),
-         ("rmp run windows", "on Linux: the Windows .exe, built and started under Wine"),
-         ("rmp clean", "if a build goes strange, start from nothing")],
+         ("rmp run release", "the release build, as a player gets it"),
+         ("rmp run rr", "recorded by rr: rr replay build/rr/latest-trace"),
+         ("rmp run sudo", "on a console: the game as root, the build as you")],
         cmd_run),
     "build": Command(
         "build [release|windows]", "compile the game: debug, release, Windows",
