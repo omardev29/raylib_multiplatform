@@ -1535,6 +1535,9 @@ endif()
 # unit_test BY NAME, so a framework that lost its tests fails there, loudly.
 if(BUILD_TESTS AND UNIT_TEST_SOURCES)
   add_executable(unit_test ${UNIT_TEST_SOURCES})
+  # Count full scene walks only in framework test builds.
+  target_compile_definitions(rmp PRIVATE RMP_TEST_SCENE_WALKS=1)
+  target_compile_definitions(unit_test PRIVATE RMP_TEST_SCENE_WALKS=1)
   set_property(TARGET unit_test PROPERTY CXX_STANDARD 20)
   # The e2e script's grammar and the pixel comparison, which tests/e2e_test.cpp
   # checks without playing anything.

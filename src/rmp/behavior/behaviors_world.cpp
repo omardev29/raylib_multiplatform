@@ -255,6 +255,11 @@ void Collectible::_collision(Object &self, Object &other) {
 }
 
 void Collectible::_update(Object &self, float delta) {
+    // plain_magnet() in scene/object.cpp shares layer matches across consecutive
+    // uncollected pickups. Game code can change collision_layer on ANY object.
+    // Before adding a callback or a layer write here, end that run before it
+    // happens or exclude the new path from plain_magnet(). Positions are read
+    // on every query. Reports can call game code too (see MagnetRun::can_reuse).
     const float seconds = seconds_of(delta);
     say_nan("Collectible",
             { { "magnet", magnet },
