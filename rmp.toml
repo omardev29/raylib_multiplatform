@@ -489,7 +489,7 @@ sanitize = ["address", "undefined"]
 #              it and says so, and so does a machine without valgrind.
 #   thread     ThreadSanitizer: two threads touching one value with nothing
 #              between them -- the game's and the audio thread its sound
-#              callbacks run on. Five to fifteen times as slow, never with
+#              callbacks run on. Several times as slow, and never with
 #              address or valgrind (each keeps the heap its own way); beside
 #              undefined it is fine. Linux, macOS and FreeBSD; refused on
 #              Windows, which has no runtime for it. On a kernel that

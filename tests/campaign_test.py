@@ -1506,8 +1506,8 @@ class DeepWorkflowTest(unittest.TestCase):
              "do not share one concurrency group"),
             ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n",
              "do not share one concurrency group"),
-            ("hypothesis, valgrind, mutation]", "hypothesis, mutation]",
-             "job valgrind keeps a finding the report job does not need"),
+            ("hypothesis, valgrind, tsan, mutation]", "hypothesis, valgrind, mutation]",
+             "job tsan keeps a finding the report job does not need"),
         ]
         for before, after, says in cases:
             with self.subTest(says=says):
