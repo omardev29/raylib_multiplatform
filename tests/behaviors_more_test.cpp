@@ -547,6 +547,28 @@ TEST_CASE_FIXTURE(Fixture,
     CHECK_FALSE(coin_left); // flew to it, and was picked up at once
 }
 
+TEST_CASE_FIXTURE(Fixture, "Collectible: ties and changes between magnet updates") {
+    World world;
+    rmp::Object &coin = world.spawn({});
+    coin.add<Collectible>({ .collected_by = 1, .magnet = 50, .magnet_speed = 100 });
+    rmp::Object &left = world.spawn({ .position = { -50, 0 } });
+    rmp::Object &right = world.spawn({ .position = { 50, 0 } });
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == doctest::Approx(100));
+
+    right.collision_layer = 2;
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == doctest::Approx(-100));
+    left.position.x = -51;
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == 0);
+
+    right.collision_layer = 1;
+    right.destroy();
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == 0);
+}
+
 // ---------------------------------------------------------------------------
 // Shooter
 // ---------------------------------------------------------------------------
@@ -715,6 +737,22 @@ TEST_CASE_FIXTURE(Fixture,
     frame(world);
     CHECK(hero.get<Animator>()->playing() == "die");
     CHECK_FALSE(hero.sprite.ours.loop);
+}
+
+TEST_CASE_FIXTURE(Fixture, "Animator: keep a long tag and restore interrupted playback") {
+    World world;
+    rmp::Object &hero = world.spawn({});
+    const std::string idle = "idle_animation_character_standing";
+    hero.sprite.sheet = sheet_with({ idle, "run" });
+    hero.add<Animator>({ .idle = idle });
+    frames(world, 3);
+    CHECK(hero.get<Animator>()->playing() == idle);
+    hero.sprite.play("run");
+    frame(world);
+    CHECK(hero.sprite.playing() == idle);
+    hero.velocity.x = 100;
+    frame(world);
+    CHECK(hero.get<Animator>()->playing() == "run");
 }
 
 TEST_CASE_FIXTURE(Fixture, "Animator: in the air, jump and fall; its rules come first") {

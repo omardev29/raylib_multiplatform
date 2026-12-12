@@ -41,6 +41,8 @@
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -940,19 +942,51 @@ void update(const Scene &scene, float delta) {
     }
 }
 
+namespace {
+
+std::span<const unsigned> scene_indices(const Scene &scene) {
+    const std::vector<unsigned> *indices = indices_for(&scene);
+    if (indices == nullptr) return {};
+    return *indices;
+}
+
+// Only for internal readers that cannot spawn or destroy objects during the walk.
+template <class Visit> void visit_live(std::span<const unsigned> indices, Visit visit) {
+    for (const unsigned index : indices) {
+        Cell *slot = slot_at(index);
+        if (slot == nullptr || !slot->occupied || slot->object == nullptr) continue;
+        if (slot->object->alive()) visit(*slot->object);
+    }
+}
+
+} // namespace
+
+std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
+                                      unsigned layers, float reach) {
+    // Layer and position can change between two pickups in the same update.
+    std::optional<Vector2> result;
+    float best = reach;
+    visit_live(scene_indices(scene), [&](const Object &other) {
+        if (&other == &self || (other.collision_layer & layers) == 0) return;
+        const Vector2 offset{ other.position.x - self.position.x,
+                              other.position.y - self.position.y };
+        const float distance = std::sqrt(offset.x * offset.x + offset.y * offset.y);
+        if (distance <= best) {
+            best = distance;
+            result = offset;
+        }
+    });
+    return result;
+}
+
 std::vector<Object *> live_objects(const Scene &scene) {
     // By value and not through the shared scratch, because a raycast can be
     // issued from inside a _collision that is itself walking one of these, and
     // the inner call would otherwise pull the list out from under the outer.
     std::vector<Object *> out;
-    const std::vector<unsigned> *indices = indices_for(&scene);
-    if (indices == nullptr) return out;
-    out.reserve(indices->size());
-    for (const unsigned index : *indices) {
-        Cell *slot = slot_at(index);
-        if (slot == nullptr || !slot->occupied || slot->object == nullptr) continue;
-        if (slot->object->alive()) out.push_back(slot->object.get());
-    }
+    const auto indices = scene_indices(scene);
+    out.reserve(indices.size());
+    visit_live(indices, [&](Object &object) { out.push_back(&object); });
     return out;
 }
 

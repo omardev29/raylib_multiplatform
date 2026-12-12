@@ -274,25 +274,10 @@ void Collectible::_update(Object &self, float delta) {
     if (!(magnet > 0)) return;
     const Ref<Scene> scene = Storage::spawned_in(self);
     if (!scene) return;
-    // The nearest collector inside the magnet's reach, centre to centre.
-    float best = magnet;
-    Vector2 towards{};
-    bool found = false;
-    const std::vector<Object *> everyone = objects::detail::live_objects(*scene);
-    for (const auto &entry : everyone) {
-        const Object &other = *entry;
-        if (&other == &self || !other.alive()) continue;
-        if ((other.collision_layer & collected_by) == 0) continue;
-        const Vector2 to = minus(other.position, self.position);
-        const float d = length_of(to);
-        if (d <= best) {
-            best = d;
-            towards = to;
-            found = true;
-        }
-    }
-    if (found) {
-        put(self.velocity, times(normalised(towards), magnet_speed), "Collectible");
+    const auto towards =
+        objects::detail::nearest_offset(*scene, self, collected_by, magnet);
+    if (towards) {
+        put(self.velocity, times(normalised(*towards), magnet_speed), "Collectible");
         ours.pulled = true;
     } else if (ours.pulled) {
         self.velocity = Vector2{};
@@ -496,7 +481,7 @@ void Animator::_late_update(Object &self, float delta) {
         return;
     }
     if (self.sprite.playing() != chosen) self.sprite.play(chosen, !once);
-    ours.chosen = std::string(chosen);
+    if (ours.chosen != chosen) ours.chosen.assign(chosen);
 }
 
 // ---------------------------------------------------------------------------

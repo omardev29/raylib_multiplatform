@@ -12,6 +12,7 @@
 // the GPU, and the test drives everything except it.
 // ---------------------------------------------------------------------------
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -109,6 +110,10 @@ void draw_one(const Object &object);
 // caller may destroy objects while walking it and a raycast can be issued from
 // inside a _collision that is itself walking one.
 std::vector<Object *> live_objects(const Scene &scene);
+
+// Centre to centre, including objects without colliders. Later objects win ties.
+std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
+                                      unsigned layers, float reach);
 
 // The collision pass: build the grid, find the pairs, separate the solid ones,
 // then tell both sides. Runs after the integration, because it has to see where
