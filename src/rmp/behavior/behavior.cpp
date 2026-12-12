@@ -26,6 +26,7 @@
 // notices, which is the same argument object.cpp makes about per-type pools.
 // ---------------------------------------------------------------------------
 
+#include <rmp/behavior.h>
 #include <rmp/object.h>
 #include <rmp/scene.h>
 
@@ -210,6 +211,20 @@ void detach(Object &self, int type) {
 } // namespace detail
 
 namespace objects::detail {
+
+bool only_magnet(const Object &object) {
+    const int slot = Storage::behavior_slot(object);
+    if (slot < 0) return false;
+    const auto &list = owners()[static_cast<std::size_t>(slot)].list;
+    if (list.size() != 1) return false;
+    const Attached &a = list.front();
+    // Referencing ops_for here would link the collision hook and audio into
+    // every game, even one that never attaches a Collectible.
+    if (a.dead || a.paused || a.type != rmp::detail::type_id<behavior::Collectible>())
+        return false;
+    const auto &coin = *static_cast<const behavior::Collectible *>(a.data.get());
+    return !coin.collected() && coin.magnet > 0;
+}
 
 void update_behaviors(Object &object, float delta) {
     Owner *owner = owner_of(&object);

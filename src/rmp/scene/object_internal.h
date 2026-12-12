@@ -12,6 +12,7 @@
 // the GPU, and the test drives everything except it.
 // ---------------------------------------------------------------------------
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -110,6 +111,10 @@ void draw_one(const Object &object);
 // inside a _collision that is itself walking one.
 std::vector<Object *> live_objects(const Scene &scene);
 
+// Centre to centre, including objects without colliders. Later objects win ties.
+std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
+                                      unsigned layers, float reach);
+
 // The collision pass: build the grid, find the pairs, separate the solid ones,
 // then tell both sides. Runs after the integration, because it has to see where
 // the objects actually ended up.
@@ -154,6 +159,9 @@ int raycast_for_tests(const Scene &scene, const RayQuery &query, bool use_grid,
 // the user's code always has the last word over the framework's. That is the
 // order people expect and the one that does not need explaining.
 void update_behaviors(Object &object, float delta);
+
+// True only for a single active, uncollected magnetic Collectible.
+bool only_magnet(const Object &object);
 
 // After the integration and the edge rules, for a behavior whose job is to
 // correct where the object ended up rather than to decide where it goes.

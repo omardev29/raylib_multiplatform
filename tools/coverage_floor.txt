@@ -41,8 +41,8 @@ src/rmp/save/save.cpp            96
 src/rmp/save/save_internal.h     100
 src/rmp/save/value.cpp           95
 src/rmp/scene/camera.cpp         100
-src/rmp/scene/collision.cpp      97
-src/rmp/scene/object.cpp         81
+src/rmp/scene/collision.cpp      99
+src/rmp/scene/object.cpp         84
 src/rmp/scene/object_internal.h  100
 src/rmp/scene/scene.cpp          100
 src/rmp/text/text.cpp            87

@@ -547,6 +547,117 @@ TEST_CASE_FIXTURE(Fixture,
     CHECK_FALSE(coin_left); // flew to it, and was picked up at once
 }
 
+TEST_CASE_FIXTURE(Fixture, "Collectible: ties and changes between magnet updates") {
+    World world;
+    rmp::Object &coin = world.spawn({});
+    coin.add<Collectible>({ .collected_by = 1, .magnet = 50, .magnet_speed = 100 });
+    rmp::Object &left = world.spawn({ .position = { -50, 0 } });
+    rmp::Object &right = world.spawn({ .position = { 50, 0 } });
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == doctest::Approx(100));
+
+    right.collision_layer = 2;
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == doctest::Approx(-100));
+    left.position.x = -51;
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == 0);
+
+    right.collision_layer = 1;
+    right.destroy();
+    rmp::objects::detail::update_behaviors(coin, STEP);
+    CHECK(coin.velocity.x == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture, "Collectible: plain pickups see changes made by game code") {
+    World world;
+    rmp::Object &player = world.spawn({ .position = { 30, 0 } });
+    player.collision_layer = 2;
+    const auto coin = [&]() -> rmp::Object & {
+        rmp::Object &o = world.spawn();
+        o.add<Collectible>({ .collected_by = 2, .magnet = 50, .magnet_speed = 60 });
+        return o;
+    };
+    struct SwitchLayer {
+        rmp::Object &target;
+        void _update(rmp::Object & /*self*/, float /*delta*/) {
+            target.collision_layer = 4;
+        }
+    };
+    class Join : public rmp::Object {
+    public:
+        void _update(float /*delta*/) override { collision_layer = 2; }
+    };
+    coin();
+    coin();
+    const rmp::Object &before = coin();
+    world.spawn().add<SwitchLayer>({ player });
+    coin();
+    const rmp::Object &missing = coin();
+    world.spawn<Join>({ .position = { -30, 0 } });
+    coin();
+    const rmp::Object &after = coin();
+    rmp::objects::detail::update(world, STEP);
+    CHECK(before.velocity.x == doctest::Approx(60));
+    CHECK(missing.velocity.x == 0);
+    CHECK(after.velocity.x == doctest::Approx(-60));
+}
+
+TEST_CASE_FIXTURE(Fixture, "Collectible: an intervening report can change layers") {
+    World world;
+    rmp::Object &player = world.spawn({ .position = { 30, 0 } });
+    player.collision_layer = 2;
+    for (int i = 0; i < 3; ++i) {
+        world.spawn().add<Collectible>({ .collected_by = 2, .magnet = 50 });
+    }
+    rmp::Object &coin = world.spawn();
+    coin.add<Collectible>({ .collected_by = 2,
+                            .magnet = 50,
+                            .vanish_seconds = std::numeric_limits<float>::quiet_NaN() });
+    rmp::detail::set_report_sink([&](std::string_view) {
+        rmp::objects::detail::update_behaviors(coin, STEP);
+        player.collision_layer = 0;
+    });
+    rmp::objects::detail::update(world, STEP);
+    rmp::detail::set_report_sink({});
+    CHECK(player.collision_layer == 0);
+    CHECK(coin.velocity.x == 0);
+}
+
+TEST_CASE_FIXTURE(Fixture,
+                  "Collectible: dense and extra masks still see the last target") {
+    World world;
+    for (int i = 0; i < 33; ++i) {
+        world.spawn({ .position = { 90, 0 } }).collision_layer = 2;
+    }
+    world.spawn({ .position = { -20, 0 } }).collision_layer = 126;
+    std::vector<rmp::Ref<rmp::Object>> coins;
+    for (const unsigned layer : { 2u, 2u, 2u, 2u, 4u, 8u, 16u, 32u, 64u }) {
+        rmp::Object &coin = world.spawn();
+        coin.add<Collectible>(
+            { .collected_by = layer, .magnet = 50, .magnet_speed = 60 });
+        coins.emplace_back(coin);
+    }
+    rmp::objects::detail::update(world, STEP);
+    for (const auto &coin : coins) CHECK(coin->velocity.x == doctest::Approx(-60));
+}
+
+TEST_CASE_FIXTURE(Fixture, "Collectible: cached members include self for later magnets") {
+    World world;
+    const auto coin = [&](float x) -> rmp::Object & {
+        rmp::Object &o = world.spawn({ .position = { x, 0 } });
+        o.add<Collectible>({ .collected_by = 1, .magnet = 50, .magnet_speed = 60 });
+        return o;
+    };
+    coin(100);
+    const rmp::Object &left = coin(-20.5f);
+    const rmp::Object &centre = coin(0);
+    coin(20);
+    rmp::objects::detail::update(world, STEP);
+    CHECK(left.position.x == doctest::Approx(-19.5f));
+    CHECK(centre.velocity.x == doctest::Approx(-60));
+}
+
 // ---------------------------------------------------------------------------
 // Shooter
 // ---------------------------------------------------------------------------
@@ -715,6 +826,22 @@ TEST_CASE_FIXTURE(Fixture,
     frame(world);
     CHECK(hero.get<Animator>()->playing() == "die");
     CHECK_FALSE(hero.sprite.ours.loop);
+}
+
+TEST_CASE_FIXTURE(Fixture, "Animator: keep a long tag and restore interrupted playback") {
+    World world;
+    rmp::Object &hero = world.spawn({});
+    const std::string idle = "idle_animation_character_standing";
+    hero.sprite.sheet = sheet_with({ idle, "run" });
+    hero.add<Animator>({ .idle = idle });
+    frames(world, 3);
+    CHECK(hero.get<Animator>()->playing() == idle);
+    hero.sprite.play("run");
+    frame(world);
+    CHECK(hero.sprite.playing() == idle);
+    hero.velocity.x = 100;
+    frame(world);
+    CHECK(hero.get<Animator>()->playing() == "run");
 }
 
 TEST_CASE_FIXTURE(Fixture, "Animator: in the air, jump and fall; its rules come first") {
