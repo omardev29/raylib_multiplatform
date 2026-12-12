@@ -45,6 +45,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <vector>
 
 namespace rmp {
@@ -71,6 +72,39 @@ struct SceneObjects {
     std::vector<unsigned> indices;
 };
 
+// A few distinct layer masks and a small set of players cover the common case.
+// Overflow always falls back to the full scan. Store references in scene order
+// (including the first pickup itself), never positions or distances.
+struct Collectors {
+    unsigned mask = 0;
+    std::array<Ref<const Object>, 32> members{};
+    std::size_t count = 0;
+};
+
+struct MagnetRun {
+    std::array<Collectors, 4> groups{};
+    std::size_t used = 0;
+    int reports = 0;
+    bool requested = false;
+    Ref<const Object> current;
+
+    void clear() {
+        used = 0;
+        current = {};
+    }
+
+    bool can_reuse(const Object &self) {
+        if (current != Ref<const Object>(self)) return false;
+        const int now = rmp::detail::report_count();
+        if (now == reports) return true;
+        // A report sink can re-enter this very pickup, then change a layer.
+        // Leave reuse disabled until the next object, even on the way back out.
+        clear();
+        reports = now;
+        return false;
+    }
+};
+
 // Every object, in one pool. The dot at every use says "file state".
 struct {
     std::vector<Cell> slots;
@@ -82,6 +116,7 @@ struct {
     // Every point at which the framework knows the world may have changed shape
     // or moved. See world_version() in object_internal.h for what reads it.
     unsigned world_version = 1;
+    MagnetRun magnets;
 } pool;
 
 std::vector<unsigned> *indices_for(const Scene *scene) {
@@ -558,7 +593,10 @@ void mark_for_release(unsigned index) {
 
 unsigned world_version() { return pool.world_version; }
 
-void bump_world_version() { ++pool.world_version; }
+void bump_world_version() {
+    ++pool.world_version;
+    pool.magnets.clear();
+}
 
 namespace {
 
@@ -831,6 +869,31 @@ void move_through_map(Object &object, const Tilemap &map, Vector2 step) {
     }
 }
 
+// collision_layer is directly writable. Reuse candidates only across consecutive
+// plain pickups with no game code between them. Any new callback on that path
+// must end the run BEFORE entering the callback. Reports can call a game sink,
+// so nearest_offset also verifies the report count before reading a group.
+bool plain_magnet([[maybe_unused]] const Object &object) {
+#ifdef __cpp_rtti
+    return typeid(object) == typeid(Object) && object.edges == Edge::NONE &&
+        !object.solid && only_magnet(object);
+#else
+    return false;
+#endif
+}
+
+struct MagnetScope {
+    MagnetScope() = default;
+    MagnetScope(const MagnetScope &) = delete;
+    MagnetScope &operator=(const MagnetScope &) = delete;
+    MagnetScope(MagnetScope &&) = delete;
+    MagnetScope &operator=(MagnetScope &&) = delete;
+    ~MagnetScope() {
+        pool.magnets.clear();
+        pool.magnets.requested = false;
+    }
+};
+
 } // namespace
 
 void update(const Scene &scene, float delta) {
@@ -841,6 +904,7 @@ void update(const Scene &scene, float delta) {
     // was built from is out of date before the first object runs.
     bump_world_version();
 
+    const MagnetScope scope;
     // A snapshot of the size, so an object spawned during this pass gets its
     // _ready() now and its first _update() next frame.
     const std::size_t count = start->size();
@@ -862,7 +926,16 @@ void update(const Scene &scene, float delta) {
         // Behaviors first, then the object's own _update: the framework's
         // code runs and then yours, so yours has the last word on what the
         // frame leaves behind.
+        MagnetRun &run = pool.magnets;
+        if (run.requested) {
+            if (plain_magnet(*object)) {
+                run.current = Ref<const Object>(*object);
+            } else {
+                run.clear();
+            }
+        }
         update_behaviors(*object, delta);
+        run.current = {};
         if (!object->alive()) continue;
 
         object->_update(delta);
@@ -963,11 +1036,11 @@ template <class Visit> void visit_live(std::span<const unsigned> indices, Visit 
 
 std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
                                       unsigned layers, float reach) {
-    // Layer and position can change between two pickups in the same update.
+    if (layers == 0) return {};
     std::optional<Vector2> result;
     float best = reach;
-    visit_live(scene_indices(scene), [&](const Object &other) {
-        if (&other == &self || (other.collision_layer & layers) == 0) return;
+    const auto consider = [&](const Object &other) {
+        if (&other == &self) return;
         const Vector2 offset{ other.position.x - self.position.x,
                               other.position.y - self.position.y };
         const float distance = std::sqrt(offset.x * offset.x + offset.y * offset.y);
@@ -975,6 +1048,51 @@ std::optional<Vector2> nearest_offset(const Scene &scene, const Object &self,
             best = distance;
             result = offset;
         }
+    };
+
+    MagnetRun &run = pool.magnets;
+    run.requested = true;
+    Ref<Collectors> fill;
+    if (run.can_reuse(self)) {
+        std::size_t i = 0;
+        while (i < run.used && run.groups[i].mask != layers) ++i;
+        if (i < run.used) {
+            const Collectors &group = run.groups[i];
+            if (group.count <= group.members.size()) {
+                for (std::size_t j = 0; j < group.count; ++j) {
+                    consider(*group.members[j]);
+                }
+                return result;
+            }
+        } else if (run.used < run.groups.size()) {
+            Collectors &group = run.groups[run.used];
+            ++run.used;
+            group.mask = layers;
+            group.count = 0;
+            fill = Ref<Collectors>(group);
+        }
+    }
+
+    // Keep the common fallback loop free of bookkeeping for dense groups.
+    if (!fill) {
+        visit_live(scene_indices(scene), [&](const Object &other) {
+            if ((other.collision_layer & layers) != 0) consider(other);
+        });
+        return result;
+    }
+
+    visit_live(scene_indices(scene), [&](const Object &other) {
+        if ((other.collision_layer & layers) == 0) return;
+        if (fill) {
+            if (fill->count < fill->members.size()) {
+                fill->members[fill->count] = Ref<const Object>(other);
+                ++fill->count;
+            } else {
+                ++fill->count; // Mark this mask as too dense for this run.
+                fill = {};
+            }
+        }
+        consider(other);
     });
     return result;
 }

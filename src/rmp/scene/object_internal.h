@@ -160,6 +160,9 @@ int raycast_for_tests(const Scene &scene, const RayQuery &query, bool use_grid,
 // order people expect and the one that does not need explaining.
 void update_behaviors(Object &object, float delta);
 
+// True only for a single active, uncollected magnetic Collectible.
+bool only_magnet(const Object &object);
+
 // After the integration and the edge rules, for a behavior whose job is to
 // correct where the object ended up rather than to decide where it goes.
 void late_update_behaviors(Object &object, float delta);
