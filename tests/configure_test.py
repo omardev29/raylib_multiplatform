@@ -6458,7 +6458,7 @@ class ConfigureSanitizeTest(unittest.TestCase):
 
     def test_the_toml_comment_names_what_validate_takes_and_refuses(self):
         section = toml_section("dev")
-        self.assertIn("address | undefined | valgrind, or []\n# for none", section)
+        self.assertIn("address | undefined | valgrind |\n# thread, or [] for none", section)
         for name in cfgmod.SANITIZE_REFUSED:
             with self.subTest(refused=name):
                 self.assertRegex(section, rf"#[^\n]*\b{re.escape(name)}\b")

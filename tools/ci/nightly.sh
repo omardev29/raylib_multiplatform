@@ -237,8 +237,7 @@ valgrind_run() {
 # randomness -- GitHub's runners -- puts libraries, and dies with "unexpected
 # memory mapping"; so the run is under setarch -R, ASLR off for it alone, and a
 # container must let personality() through (deep.yml's job asks seccomp for
-# it). A race in a system library TSan cannot see is suppressed by its name in
-# cmake/tsan_suppressions.txt, with the run that showed it; never one of ours.
+# it). Its first run over the unit tests reported no race.
 tsan_run() {
   local status=0 arch
   arch=$(uname -m)

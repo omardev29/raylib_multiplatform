@@ -846,9 +846,9 @@ VALGRIND_SYSTEMS = ("Linux", "FreeBSD")
 # `rmp ci nightly tsan`, and a game's when it asks. It keeps its own shadow of
 # the whole heap, as ASan does, so the two are never one process, and it runs
 # where its runtime does: Linux, macOS and FreeBSD, never Windows. A race it
-# reports inside a library of the system's, which it cannot see, is suppressed
-# by that library's name in cmake/tsan_suppressions.txt with the run that
-# showed it, as LSan's are; never one in our code.
+# reported inside a library of the system's, which it cannot see, would be
+# suppressed by that library's name with the run that showed it, as LSan's
+# are -- never one in our code -- and today there is none.
 THREAD_SYSTEMS = ("Linux", "Darwin", "FreeBSD")
 # Recognised, so the answer is the reason rather than "unknown sanitizer" to
 # somebody who read the compiler's manual and found a third one.
