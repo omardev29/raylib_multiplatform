@@ -38,6 +38,12 @@
 #if __has_feature(undefined_behavior_sanitizer)
 #define RMP_COMPILER_UNDEFINED 1
 #endif
+#if __has_feature(thread_sanitizer)
+#define RMP_COMPILER_THREAD 1
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__) && !defined(RMP_COMPILER_THREAD)
+#define RMP_COMPILER_THREAD 1
 #endif
 
 namespace {
@@ -96,6 +102,17 @@ TEST_SUITE("sanitizers") {
 #endif
         CHECK(cmake_undefined);
 #endif
+#if defined(RMP_SANITIZE_THREAD)
+        const bool cmake_thread = true;
+#else
+        const bool cmake_thread = false;
+#endif
+#if defined(RMP_COMPILER_THREAD)
+        const bool compiler_thread = true;
+#else
+        const bool compiler_thread = false;
+#endif
+        CHECK(cmake_thread == compiler_thread);
 #if !defined(RMP_SANITIZE) && !defined(RMP_SANITIZE_VALGRIND)
         if (required()) {
             FAIL_CHECK(
@@ -140,6 +157,16 @@ TEST_SUITE("sanitizers") {
 #endif
 #endif
 
+#if defined(RMP_SANITIZE_THREAD)
+    TEST_CASE("ThreadSanitizer reports two threads writing one int") {
+        // [dev] sanitize = ["thread"] (Omar, 2026-12-12): the race is in a
+        // function of ours, so a suppression that swallowed our code fails here.
+        const Run run = canary("race");
+        CHECK(run.status != 0);
+        CHECK(run.out.find("WARNING: ThreadSanitizer: data race") != std::string::npos);
+        CHECK(run.out.find("race_on_purpose") != std::string::npos);
+    }
+#endif
 #if defined(RMP_SANITIZE_UNDEFINED)
     TEST_CASE("UndefinedBehaviorSanitizer stops a signed overflow") {
         const Run run = canary("ub");

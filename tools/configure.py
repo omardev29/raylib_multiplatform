@@ -835,18 +835,24 @@ LINKERS = {"auto", "mold", "lld", "default"}
 # uninstrumented, raylib and the game instrumented -- and together they catch
 # what a test cannot see: a read past a buffer, a use after free, a leak, a
 # signed overflow, a float cast past the range of its int.
-SANITIZERS = {"address", "undefined", "valgrind"}
+SANITIZERS = {"address", "undefined", "valgrind", "thread"}
 # valgrind is not a flag of the compiler (Omar, 2026-12-11): the Debug build is
 # left as it is by it, and rmp starts what it built under memcheck, every leak
 # and every bad read said. It replaces malloc, as ASan does, so the two are
 # never one process; UBSan instruments code and lives beside it.
 VALGRIND_SYSTEMS = ("Linux", "FreeBSD")
+# thread (Omar, 2026-12-12): ThreadSanitizer, for the races between the game's
+# thread and the audio thread miniaudio runs its callbacks on -- every night in
+# `rmp ci nightly tsan`, and a game's when it asks. It keeps its own shadow of
+# the whole heap, as ASan does, so the two are never one process, and it runs
+# where its runtime does: Linux, macOS and FreeBSD, never Windows. A race it
+# reports inside a library of the system's, which it cannot see, is suppressed
+# by that library's name in cmake/tsan_suppressions.txt with the run that
+# showed it, as LSan's are; never one in our code.
+THREAD_SYSTEMS = ("Linux", "Darwin", "FreeBSD")
 # Recognised, so the answer is the reason rather than "unknown sanitizer" to
 # somebody who read the compiler's manual and found a third one.
 SANITIZE_REFUSED = {
-    "thread": "ThreadSanitizer has to see every library the game runs, the system's audio "
-              "and GL drivers included, or it reports races that are not there -- and it "
-              "cannot be combined with address",
     "memory": "MemorySanitizer needs every line instrumented down to the C++ standard "
               "library, or it reports reads of memory that code it did not see initialised",
     "leak": "LeakSanitizer is already part of address wherever the platform has it: list "
@@ -1439,7 +1445,7 @@ def validate_sanitize(cfg: dict) -> None:
                 hint = f" Did you mean {near[0]!r}?" if near else ""
             raise ConfigError(
                 f"[dev] sanitize: unknown sanitizer {name!r}.{hint}\n"
-                "The ones a Debug build can have: address, undefined, valgrind.")
+                "The ones a Debug build can have: address, undefined, valgrind, thread.")
     if len(set(sanitize)) != len(sanitize):
         raise ConfigError(f"[dev] sanitize = {sanitize!r} lists a sanitizer twice.")
     if "valgrind" in sanitize and "address" in sanitize:
@@ -1448,6 +1454,22 @@ def validate_sanitize(cfg: dict) -> None:
             "process: each one replaces malloc and keeps the heap its own way.\n"
             'Use sanitize = ["address", "undefined"] for every build, and ["valgrind"] -- or '
             '["valgrind", "undefined"] -- for the slower runs that read every leak.')
+    if "thread" in sanitize and ("address" in sanitize or "valgrind" in sanitize):
+        other = "address" if "address" in sanitize else "valgrind"
+        raise ConfigError(
+            f"[dev] sanitize lists \"thread\" and \"{other}\", and they cannot share a "
+            "process: each one keeps the whole heap its own way.\n"
+            'Use sanitize = ["address", "undefined"] for every build, and ["thread"] -- or '
+            '["thread", "undefined"] -- for the runs that look for races.')
+    if "thread" in sanitize and (on_windows() or cfg["dev"]["compiler"] in ("msvc", "clang-cl")):
+        raise ConfigError(
+            "[dev] sanitize lists \"thread\", and ThreadSanitizer has no Windows runtime: "
+            "neither MSVC nor clang for Microsoft's ABI has one.\n"
+            'Use sanitize = ["address", "undefined"] on Windows, and look for races on '
+            "Linux or macOS.")
+    if "thread" in sanitize and platform.system() not in THREAD_SYSTEMS:
+        warn(f"[dev] sanitize lists \"thread\", which runs on Linux, macOS and FreeBSD, not "
+             f"on {platform.system()}: cmake/sanitize.cmake's probe decides.")
     if "valgrind" in sanitize and platform.system() not in VALGRIND_SYSTEMS:
         warn(f"[dev] sanitize lists \"valgrind\", which runs on Linux and FreeBSD, not on "
              f"{platform.system()}: this machine's Debug builds start without it.")

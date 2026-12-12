@@ -988,6 +988,8 @@ def run_step(ctx: Ctx, step) -> None:
 
 
 SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:",
+                   # ThreadSanitizer, under [dev] sanitize = ["thread"]
+                   "WARNING: ThreadSanitizer:", "ERROR: ThreadSanitizer",
                    # valgrind's memcheck, under [dev] sanitize = ["valgrind"]
                    "are definitely lost in loss record", "are indirectly lost in loss record",
                    "Invalid read of size", "Invalid write of size", "Invalid free()",

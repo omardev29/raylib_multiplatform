@@ -1579,6 +1579,8 @@ if(BUILD_TESTS AND UNIT_TEST_SOURCES)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/sanitizer_canary.cpp")
     add_executable(sanitizer_canary "${CMAKE_CURRENT_SOURCE_DIR}/tests/sanitizer_canary.cpp")
     set_property(TARGET sanitizer_canary PROPERTY CXX_STANDARD 20)
+    find_package(Threads REQUIRED) # its race is two std::threads
+    target_link_libraries(sanitizer_canary PRIVATE Threads::Threads)
     rmp_apply_compile_flags(sanitizer_canary)
     rmp_apply_warnings(sanitizer_canary)
     add_dependencies(unit_test sanitizer_canary)
