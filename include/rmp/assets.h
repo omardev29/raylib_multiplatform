@@ -34,6 +34,7 @@
 #include <vector> // the sheet tables, and load_data()'s bytes
 
 namespace rmp {
+struct Sprite;
 class Tilemap;
 class Value;
 } // namespace rmp
@@ -160,7 +161,7 @@ public:
     // The name it was loaded under -- "ui.ttf", "player.aseprite" -- or "" for
     // an empty handle. Valid while this handle holds it.
     [[nodiscard]] std::string_view name() const {
-        return _slot != nullptr ? name_of(*_slot) : std::string_view{};
+        return payload(_slot) != nullptr ? name_of(*_slot) : std::string_view{};
     }
 
     // A texture loaded from a file in resources/ remembers it: changed() is
@@ -177,12 +178,12 @@ public:
     [[nodiscard]] bool changed() const
         requires(K == ResourceKind::TEXTURE)
     {
-        return _slot != nullptr && slot_changed(*_slot);
+        return payload(_slot) != nullptr && slot_changed(*_slot);
     }
     bool reload()
         requires(K == ResourceKind::TEXTURE)
     {
-        return _slot != nullptr && reload_texture(*_slot);
+        return payload(_slot) != nullptr && reload_texture(*_slot);
     }
 
     // An empty resource yields a zeroed raylib struct rather than a crash.
@@ -206,6 +207,8 @@ public:
     operator const T &() const && = delete;
 
 private:
+    friend struct rmp::Sprite; // reads the tag index owned by its sheet
+
     // Another resource's slot is reached through these and never by name: an
     // underscore does not touch a dot. trade() hands this resource's slot over
     // and keeps `given` in its place -- the swap and the move are both one.

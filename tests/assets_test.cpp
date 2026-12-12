@@ -997,6 +997,25 @@ TEST_SUITE("resources: table") {
         rmp::detail::release_all();
     }
 
+    TEST_CASE("releasing one of two same-name slots keeps the other indexed") {
+        using rmp::detail::ResourceKind;
+        const auto make = [](int width) {
+            ::Image image{};
+            image.width = width;
+            return rmp::Image{ rmp::detail::adopt_named(ResourceKind::IMAGE, "same.png",
+                                                        0, image) };
+        };
+        const auto find = [] {
+            return rmp::Image{ rmp::detail::acquire_named(ResourceKind::IMAGE, "same.png",
+                                                          0) };
+        };
+        rmp::Image older = make(1);
+        const rmp::Image newer = make(2);
+        CHECK(find().raw().width == older.raw().width);
+        older = {};
+        CHECK(find().raw().width == newer.raw().width);
+    }
+
     TEST_CASE("a handle that outlives release_all() is harmless, and reads as empty") {
         // rmp::assets::shutdown() runs before the window closes; a global holding
         // an rmp::Texture is destroyed after. Its slot must still exist -- emptied,

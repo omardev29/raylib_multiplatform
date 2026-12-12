@@ -527,7 +527,8 @@ rmp::SpriteSheet load_sheet(std::string_view name_view) {
     const int size = static_cast<int>(bytes.size());
 
     SheetData sheet{};
-    const bool parsed = rmp::animation::detail::parse_sheet(bytes.data(), size, &sheet);
+    const bool parsed =
+        rmp::animation::detail::parse_sheet(bytes.data(), size, &sheet, true);
     if (!parsed) {
         TraceLog(LOG_WARNING, "SHEET: [%s] is not an .aseprite file this can read", name);
         ++detail::loads.failed;
@@ -537,7 +538,6 @@ rmp::SpriteSheet load_sheet(std::string_view name_view) {
     // Every frame into ONE image, side by side, then one texture. A hundred
     // enemies from the same sheet is then one bind rather than a hundred.
     detail::note_gpu_load(name_view);
-    sheet.texture = rmp::animation::detail::upload_sheet(bytes.data(), size, sheet);
 
     auto *slot = rmp::detail::adopt_named(ResourceKind::SHEET, name, 0, sheet);
     if (slot == nullptr) {

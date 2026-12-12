@@ -359,6 +359,7 @@ namespace rmp::detail {
 // handles kept; false, and nothing changed, for an empty or released slot.
 void watch_slot(Slot &slot, int watch);
 bool slot_watched(const Slot &slot); // held, and with a file
+int sheet_tag_index(const Slot &slot, std::string_view name);
 bool replace_payload(Slot &slot, std::shared_ptr<void> payload);
 
 // --- report.cpp ------------------------------------------------------------

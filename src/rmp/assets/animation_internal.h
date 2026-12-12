@@ -49,19 +49,12 @@ std::string_view prepare_aseprite(std::span<const unsigned char> file,
                                   std::vector<SheetSlice> &slices);
 inline constexpr std::size_t MAX_SLICES = 256;
 
-// The bytes of a .aseprite or .ase into frames, durations and tags. Returns
-// false, and logs why, for a file prepare_aseprite() refuses. The texture is
-// NOT filled in: that is the half that needs a GL context.
-bool parse_sheet(const void *bytes, int size, SheetData *out);
+// Read the metadata and optionally pack the same decoded frames into a texture.
+bool parse_sheet(const void *bytes, int size, SheetData *out, bool with_texture = false);
 
 // The index of a tag by name, or -1. Case sensitive, because the tag names are
 // the user's and we do not get to decide that "Walk" and "walk" are the same.
 int tag_index(const SheetData &sheet, std::string_view name);
-
-// The frames into one texture, side by side. Needs a GL context; without one
-// raylib refuses politely and this comes back with id 0, which is a hole in the
-// picture rather than a dead process. So does a file that is not the sheet.
-::Texture2D upload_sheet(const void *bytes, int size, const SheetData &sheet);
 
 // One step of the animation clock. Advances by `delta` seconds scaled by
 // sprite.speed, crossing as many frames as it owes. A step that is not a

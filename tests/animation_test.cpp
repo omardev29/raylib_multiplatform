@@ -175,6 +175,17 @@ TEST_CASE_FIXTURE(Fixture, "play starts on the tag's first frame") {
     }
 }
 
+TEST_CASE_FIXTURE(Fixture, "play resolves duplicate tags on a replacement sheet") {
+    sprite.play("idle");
+    REQUIRE(sprite.frame_index() == 2);
+    rmp::SheetData replacement = sprite.sheet.raw();
+    replacement.tags[0].name = "idle";
+    sprite.sheet = rmp::SpriteSheet{ rmp::detail::adopt(rmp::detail::ResourceKind::SHEET,
+                                                        std::move(replacement)) };
+    sprite.play("idle");
+    CHECK(sprite.frame_index() == 0);
+}
+
 TEST_CASE_FIXTURE(Fixture, "play takes a view: the tag is its characters and no more") {
     // Not NUL-terminated on purpose: "walk" out of the middle of a longer
     // string. A strcmp() under the API would read on into "ing" and miss.
@@ -590,7 +601,7 @@ std::vector<unsigned char> prepared(const std::vector<unsigned char> &bytes) {
 }
 
 // Every frame's pixels, RGBA, as cute_aseprite composes them from what the
-// walk hands it -- the pictures upload_sheet() puts in the texture.
+// walk hands it -- the pictures the loader puts in the texture.
 std::vector<std::vector<unsigned char>>
 pictures(const std::vector<unsigned char> &bytes) {
     const std::vector<unsigned char> copy = prepared(bytes);
@@ -658,30 +669,17 @@ TEST_CASE("the sheets the framework ships are handed to cute_aseprite as they ar
     }
 }
 
-TEST_CASE("upload_sheet draws only the sheet its bytes were read into") {
-    // No GPU here, so every answer is the empty texture -- what matters is
-    // that none of them reads past what cute_aseprite made: a sheet of one
-    // frame more than the file read ase->frames[2] of two, under ASan.
+TEST_CASE("loading the texture and metadata together preserves headless sheet data") {
     const std::vector<unsigned char> bytes = two_frames().bytes();
     const int size = static_cast<int>(bytes.size());
     rmp::SheetData sheet;
-    REQUIRE(reads(bytes, sheet));
-    CHECK(rmp::animation::detail::upload_sheet(bytes.data(), size, sheet).id == 0);
-
-    rmp::SheetData more = sheet;
-    more.frames.push_back(more.frames.back());
-    CHECK(rmp::animation::detail::upload_sheet(bytes.data(), size, more).id == 0);
-    rmp::SheetData wider = sheet;
-    wider.width = 8;
-    CHECK(rmp::animation::detail::upload_sheet(bytes.data(), size, wider).id == 0);
+    REQUIRE(rmp::animation::detail::parse_sheet(bytes.data(), size, &sheet, true));
+    CHECK(sheet.frame_count() == 2);
+    CHECK(sheet.texture.id == 0);
 
     std::vector<unsigned char> broken = bytes;
     poke16(broken, 128 + 4, 0);
-    CHECK(rmp::animation::detail::upload_sheet(broken.data(), size, sheet).id == 0);
-    CHECK(rmp::animation::detail::upload_sheet(nullptr, size, sheet).id == 0);
-    CHECK(rmp::animation::detail::upload_sheet(bytes.data(), 0, sheet).id == 0);
-    CHECK(rmp::animation::detail::upload_sheet(bytes.data(), size, rmp::SheetData{}).id ==
-          0);
+    CHECK_FALSE(rmp::animation::detail::parse_sheet(broken.data(), size, &sheet, true));
 }
 
 TEST_CASE("the header is checked as it always was") {
