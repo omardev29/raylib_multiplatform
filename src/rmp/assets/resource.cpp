@@ -5,11 +5,8 @@
 // which is what makes two handles to the same name share one GPU object rather
 // than load it twice.
 //
-// The table is a vector of slots searched linearly, and that is not laziness:
-// a game has tens of distinct resources, not thousands, and a linear scan over
-// a few dozen small structs beats a hash map at that size on every machine. If
-// a game ever arrives with a thousand, this is the file to change and nothing
-// else moves -- the table is not visible from any header.
+// Slots have stable addresses. The name index borrows their strings until
+// empty() removes the corresponding entry, before releasing the name.
 //
 // EACH SLOT OWNS ITS PAYLOAD through a std::shared_ptr<void>, which carries the
 // payload type's destructor with it: the table never learns what a SheetData
@@ -45,6 +42,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,7 +50,11 @@ namespace rmp::detail {
 
 namespace {
 
+using TagIndex = std::unordered_map<std::string_view, int>;
+
 struct SlotData {
+    std::size_t index = 0;
+    std::unique_ptr<TagIndex> tags;
     // The WHOLE name, compared whole. It used to be a 96-byte buffer compared
     // with strncmp, so two names sharing a 95-character prefix were one cache
     // entry and the second load handed back the first texture.
@@ -69,9 +71,46 @@ struct SlotData {
 
 // unique_ptr so a slot's address is stable while the vector grows: a handle
 // IS that address.
-struct {
+struct ResourceKey {
+    std::string_view name;
+    ResourceKind kind;
+    int font_size;
+
+    bool operator==(const ResourceKey &) const = default;
+};
+
+struct ResourceKeyHash {
+    std::size_t operator()(const ResourceKey &key) const {
+        const auto name = std::hash<std::string_view>{}(key.name);
+        return (name * 31 + static_cast<unsigned>(key.kind)) * 31 +
+            static_cast<unsigned>(key.font_size);
+    }
+};
+
+ResourceKey key_of(const SlotData &slot) {
+    return { slot.name, slot.kind, slot.font_size };
+}
+
+// A global handle first assigned in main() can be destroyed after the
+// table. Its final release must not dereference a slot that has been freed.
+bool table_destroyed = false;
+
+struct ResourceTable {
     std::vector<std::unique_ptr<SlotData>> slots;
-} table;
+    std::unordered_multimap<ResourceKey, std::size_t, ResourceKeyHash> names;
+    ResourceTable() = default;
+    ResourceTable(const ResourceTable &) = delete;
+    ResourceTable &operator=(const ResourceTable &) = delete;
+    ResourceTable(ResourceTable &&) = delete;
+    ResourceTable &operator=(ResourceTable &&) = delete;
+    ~ResourceTable() { table_destroyed = true; }
+};
+
+ResourceTable &table() {
+    // A global initializer in another translation unit may load before main().
+    static ResourceTable instance;
+    return instance;
+}
 
 void unload_payload(SlotData &slot) {
     // The one place in the framework where an Unload* is called. Everywhere
@@ -114,31 +153,53 @@ void unload_payload(SlotData &slot) {
 // hands out is one of these or a fresh one, so adopt_owned() sets only what
 // it brings.
 void empty(SlotData &slot) {
+    if (slot.named) {
+        const auto [first, end] = table().names.equal_range(key_of(slot));
+        for (auto it = first; it != end; ++it) {
+            if (it->second == slot.index) {
+                table().names.erase(it);
+                break;
+            }
+        }
+    }
     unload_payload(slot);
     slot = SlotData{};
 }
 
 SlotData *find_named(ResourceKind kind, std::string_view name, int font_size) {
-    for (const auto &s : table.slots) {
-        // Named means held: empty() takes the name away with the last reference.
-        if (s->named && s->kind == kind && s->font_size == font_size && s->name == name) {
-            return s.get();
-        }
+    SlotData *found = nullptr;
+    const auto [first, end] =
+        table().names.equal_range(ResourceKey{ name, kind, font_size });
+    for (auto it = first; it != end; ++it) {
+        SlotData &slot = *table().slots[it->second];
+        if (found == nullptr || slot.index < found->index) found = &slot;
     }
-    return nullptr;
+    return found;
 }
 
-SlotData *free_slot() {
-    for (const auto &s : table.slots) {
-        if (s->refs == 0 && !s->stale) return s.get();
+std::size_t free_slot() {
+    for (std::size_t i = 0; i < table().slots.size(); ++i) {
+        if (table().slots[i]->refs == 0 && !table().slots[i]->stale) return i;
     }
-    table.slots.push_back(std::make_unique<SlotData>());
-    return table.slots.back().get();
+    table().slots.push_back(std::make_unique<SlotData>());
+    return table().slots.size() - 1;
+}
+
+// A sheet's names have stable storage in its immutable payload. Keep the
+// first index for duplicate names, just like scanning the tags in file order.
+void index_tags(SlotData &slot) {
+    if (slot.kind != ResourceKind::SHEET) return;
+    const SheetData &sheet = *static_cast<const SheetData *>(slot.payload.get());
+    slot.tags = std::make_unique<TagIndex>();
+    for (int i = 0; i < sheet.tag_count(); ++i) {
+        slot.tags->try_emplace(sheet.tag(i).name, i);
+    }
 }
 
 } // namespace
 
 Slot *acquire_named(ResourceKind kind, std::string_view name, int font_size) {
+    if (table_destroyed) return nullptr;
     if (SlotData *hit = find_named(kind, name, font_size)) {
         ++hit->refs;
         return reinterpret_cast<Slot *>(hit);
@@ -147,11 +208,14 @@ Slot *acquire_named(ResourceKind kind, std::string_view name, int font_size) {
 }
 
 Slot *adopt_owned(ResourceKind kind, std::shared_ptr<void> payload) {
-    if (payload == nullptr) return nullptr;
-    SlotData *slot = free_slot();
+    if (payload == nullptr || table_destroyed) return nullptr;
+    const std::size_t index = free_slot();
+    SlotData *slot = table().slots[index].get();
+    slot->index = index;
     slot->kind = kind;
     slot->refs = 1;
     slot->payload = std::move(payload);
+    index_tags(*slot);
     return reinterpret_cast<Slot *>(slot);
 }
 
@@ -163,39 +227,43 @@ Slot *adopt_named_owned(ResourceKind kind, std::string_view name, int font_size,
     data->named = true;
     data->font_size = font_size;
     data->name = name;
+    table().names.emplace(key_of(*data), data->index);
     return slot;
 }
 
 void retain(Slot *slot) {
-    if (slot == nullptr) return;
+    if (slot == nullptr || table_destroyed) return;
     SlotData &data = *reinterpret_cast<SlotData *>(slot);
     if (!data.stale) ++data.refs;
 }
 
 void release(Slot *slot) {
-    if (slot == nullptr) return;
+    if (slot == nullptr || table_destroyed) return;
     SlotData &data = *reinterpret_cast<SlotData *>(slot);
     if (data.stale || data.refs <= 0) return;
     if (--data.refs == 0) empty(data);
 }
 
 const void *payload(const Slot *slot) {
-    if (slot == nullptr) return nullptr;
+    if (slot == nullptr || table_destroyed) return nullptr;
     return reinterpret_cast<const SlotData *>(slot)->payload.get();
 }
 
 std::string_view name_of(const Slot &slot) {
+    if (table_destroyed) return {};
     const auto &data = reinterpret_cast<const SlotData &>(slot);
     return data.named ? std::string_view(data.name) : std::string_view{};
 }
 
 void watch_slot(Slot &slot, int watch) {
+    if (table_destroyed) return;
     auto &data = reinterpret_cast<SlotData &>(slot);
     data.watch = watch;
     data.seen = rmp::assets::detail::watch_generation(watch);
 }
 
 bool slot_watched(const Slot &slot) {
+    if (table_destroyed) return false;
     const auto &data = reinterpret_cast<const SlotData &>(slot);
     return data.watch >= 0 && data.refs > 0 && !data.stale;
 }
@@ -208,40 +276,54 @@ bool slot_changed(const Slot &slot) {
     return generation != 0 && generation != data.seen;
 }
 
+int sheet_tag_index(const Slot &slot, std::string_view name) {
+    if (table_destroyed) return -1;
+    const SlotData &data = *reinterpret_cast<const SlotData *>(&slot);
+    if (name.empty() || !data.tags) return -1;
+    const auto found = data.tags->find(name);
+    return found == data.tags->end() ? -1 : found->second;
+}
+
 bool replace_payload(Slot &slot, std::shared_ptr<void> payload) {
+    if (table_destroyed) return false;
     auto &data = reinterpret_cast<SlotData &>(slot);
     if (payload == nullptr || data.refs == 0 || data.stale) return false;
     // The old one is unloaded first, by the one function that unloads, and
     // the slot keeps its name, its count and its handles: every one of them
     // reads the new payload on its next raw().
     unload_payload(data);
+    data.tags.reset();
     data.payload = std::move(payload);
+    index_tags(data);
     if (data.watch >= 0) data.seen = rmp::assets::detail::watch_generation(data.watch);
     return true;
 }
 
 int live_count() {
+    if (table_destroyed) return 0;
     int n = 0;
-    for (const auto &s : table.slots) {
+    for (const auto &s : table().slots) {
         if (s->refs > 0) ++n;
     }
     return n;
 }
 
 int ref_count(std::string_view name) {
+    if (table_destroyed) return 0;
     int n = 0;
-    for (const auto &s : table.slots) {
+    for (const auto &s : table().slots) {
         if (s->named && s->name == name) n += s->refs;
     }
     return n;
 }
 
 void release_all() {
+    if (table_destroyed) return;
     // Called from rmp::assets::shutdown(), which the entry point runs BEFORE
     // the window closes. A texture released after CloseWindow() is a write to a
     // GL context that no longer exists. The slots stay allocated: see the note
     // at the top about handles that outlive this.
-    for (const auto &s : table.slots) {
+    for (const auto &s : table().slots) {
         if (s->refs > 0) {
             empty(*s);
             s->stale = true; // its handles are still out there

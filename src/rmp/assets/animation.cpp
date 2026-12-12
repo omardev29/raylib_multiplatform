@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,41 +65,32 @@ ase_t *load(std::span<const unsigned char> file, std::vector<SheetSlice> &slices
                                           nullptr);
 }
 
-} // namespace
-
-bool parse_sheet(const void *bytes, int size, SheetData *out) {
-    if (bytes == nullptr || size <= 0 || out == nullptr) return false;
-    std::vector<SheetSlice> slices;
-    ase_t *ase = load(
-        { static_cast<const unsigned char *>(bytes), static_cast<std::size_t>(size) },
-        slices);
-    if (ase == nullptr) return false;
-
+void read_metadata(const ase_t &document, SheetData *out) {
     *out = SheetData{};
-    out->slices = std::move(slices);
-    out->width = ase->w;
-    out->height = ase->h;
+    out->width = document.w;
+    out->height = document.h;
 
     out->frames.resize(
-        static_cast<std::size_t>(ase->frame_count > 0 ? ase->frame_count : 0));
+        static_cast<std::size_t>(document.frame_count > 0 ? document.frame_count : 0));
     for (int i = 0; i < out->frame_count(); ++i) {
         SheetFrame &frame = out->frames[static_cast<std::size_t>(i)];
         // Laid out in one row, so the source rectangle is just an offset.
         frame.source =
-            Rectangle{ static_cast<float>(i * ase->w), 0, static_cast<float>(ase->w),
-                       static_cast<float>(ase->h) };
+            Rectangle{ static_cast<float>(i * document.w), 0,
+                       static_cast<float>(document.w), static_cast<float>(document.h) };
         // Aseprite stores milliseconds per frame. A frame with a duration of 0
         // would be a division by nothing later and an animation that never
         // advances; the file should not contain one, and if it does it is
         // treated as a single tick rather than as a stall.
-        const int ms = ase->frames[i].duration_milliseconds;
+        const int ms = document.frames[i].duration_milliseconds;
         frame.seconds = (ms > 0 ? static_cast<float>(ms) : 1.0f) / 1000.0f;
     }
 
     // prepare_aseprite() has held every tag inside the frames, from <= to.
-    out->tags.resize(static_cast<std::size_t>(ase->tag_count > 0 ? ase->tag_count : 0));
+    out->tags.resize(
+        static_cast<std::size_t>(document.tag_count > 0 ? document.tag_count : 0));
     for (int i = 0; i < out->tag_count(); ++i) {
-        const ase_tag_t &tag = ase->tags[i];
+        const ase_tag_t &tag = document.tags[i];
         SheetTag &ours = out->tags[static_cast<std::size_t>(i)];
         // All of it, whatever its length; a tag the file left unnamed is "".
         ours.name = tag.name != nullptr ? tag.name : "";
@@ -110,45 +102,21 @@ bool parse_sheet(const void *bytes, int size, SheetData *out) {
         ours.reverse =
             way == ASE_ANIMATION_DIRECTION_BACKWORDS || way == PING_PONG_REVERSE;
     }
-
-    cute_aseprite_free(ase);
-    return true;
 }
 
-::Texture2D upload_sheet(const void *bytes, int size, const SheetData &sheet) {
-    ::Texture2D empty{};
-    if (bytes == nullptr || size <= 0) return empty;
-    if (sheet.frame_count() <= 0 || sheet.width <= 0 || sheet.height <= 0) return empty;
-
-    // Parsed a second time rather than kept from the first: cute_aseprite owns
-    // the pixel buffers and frees them with the ase_t, so holding them across
-    // the call would mean either leaking the whole document or copying every
-    // frame twice. Parsing a sprite sheet costs microseconds and happens once.
-    std::vector<SheetSlice> unused;
-    ase_t *ase = load(
-        { static_cast<const unsigned char *>(bytes), static_cast<std::size_t>(size) },
-        unused);
-    if (ase == nullptr) return empty;
-    // These bytes, and the sheet they were parsed into: anything else would
-    // read frames the file does not have.
-    if (ase->w != sheet.width || ase->h != sheet.height ||
-        ase->frame_count != sheet.frame_count()) {
-        cute_aseprite_free(ase);
-        return empty;
-    }
-
+::Texture2D upload(const ase_t &document, const SheetData &sheet) {
     // Inside int: prepare_aseprite() held the frames' pixels to MAX_SHEET_BYTES.
     const int total_w = sheet.width * sheet.frame_count();
     ::Image atlas = GenImageColor(total_w, sheet.height, BLANK);
     for (int i = 0; i < sheet.frame_count(); ++i) {
         ::Image one{};
-        one.data = ase->frames[i].pixels;
-        one.width = ase->w;
-        one.height = ase->h;
+        one.data = document.frames[i].pixels;
+        one.width = document.w;
+        one.height = document.h;
         one.mipmaps = 1;
         one.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
-        const Rectangle src{ 0, 0, static_cast<float>(ase->w),
-                             static_cast<float>(ase->h) };
+        const Rectangle src{ 0, 0, static_cast<float>(document.w),
+                             static_cast<float>(document.h) };
         const Rectangle dst{ static_cast<float>(i * sheet.width), 0,
                              static_cast<float>(sheet.width),
                              static_cast<float>(sheet.height) };
@@ -162,8 +130,24 @@ bool parse_sheet(const void *bytes, int size, SheetData *out) {
 
     ::Texture2D texture = LoadTextureFromImage(atlas);
     UnloadImage(atlas);
-    cute_aseprite_free(ase);
     return texture;
+}
+
+} // namespace
+
+bool parse_sheet(const void *bytes, int size, SheetData *out, bool with_texture) {
+    if (bytes == nullptr || size <= 0 || out == nullptr) return false;
+    std::vector<SheetSlice> slices;
+    const std::unique_ptr<ase_t, decltype(&cute_aseprite_free)> document(
+        load(
+            { static_cast<const unsigned char *>(bytes), static_cast<std::size_t>(size) },
+            slices),
+        &cute_aseprite_free);
+    if (!document) return false;
+    read_metadata(*document, out);
+    out->slices = std::move(slices);
+    if (with_texture) out->texture = upload(*document, *out);
+    return true;
 }
 
 int tag_index(const SheetData &sheet, std::string_view name) {
@@ -313,7 +297,8 @@ void Sprite::play(std::string_view tag, bool loop) {
         return;
     }
     const SheetData &data = sheet.raw();
-    const int found = animation::detail::tag_index(data, tag);
+    const int found =
+        data.tag_count() > 0 ? detail::sheet_tag_index(*sheet.slot(), tag) : -1;
     if (found < 0) {
         // Once per tag name. Sixty warnings a second about the same typo
         // buries whatever else the log was going to say, and the frame that
