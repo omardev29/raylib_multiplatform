@@ -1176,6 +1176,30 @@ class FindingTest(unittest.TestCase):
         self.assertEqual(what, "signed-integer-overflow in e2e::(anonymous namespace)::number < "
                                "e2e::readable_type")
 
+    def test_a_memcheck_report_is_what_it_found_and_our_top_frames(self):
+        """[dev] sanitize = ["valgrind"], each night (Omar, 2026-12-11): a leak
+        or a bad read is one issue whatever the addresses, the loss record's
+        number and the bytes; the allocator on top is not a frame of ours."""
+        log = ("==9== Memcheck, a memory error detector\n"
+               "==9== 448 bytes in 2 blocks are definitely lost in loss record 3 of 4\n"
+               "==9==    at 0x4846828: malloc (vg_replace_malloc.c:446)\n"
+               "==9==    by 0x10A: rmp::assets::detail::load_one(std::basic_string_view<char>) "
+               "(src/rmp/assets/assets.cpp:12)\n"
+               "==9==    by 0x10B: rmp::assets::texture(std::basic_string_view<char>) "
+               "(src/rmp/assets/assets.cpp:40)\n"
+               "==9==    by 0x10C: main (src/main.cpp:3)\n==9== \n")
+        sig, what = self.finding.signature("valgrind", "unit_test", log)
+        self.assertEqual(what, "definitely lost in rmp::assets::detail::load_one < "
+                               "rmp::assets::texture")
+        moved = re.sub(r"0x[0-9A-F]+", "0xBEEF", log).replace("448 bytes in 2", "64 bytes in 1") \
+            .replace("record 3 of 4", "record 9 of 12").replace("==9==", "==31==")
+        self.assertEqual(self.finding.signature("valgrind", "unit_test", moved)[0], sig)
+        read = ("==7== Invalid read of size 4\n==7==    at 0x1: rmp::Value::at(int) (v.cpp:1)\n"
+                "==7==    by 0x2: something (in /lib/x86_64-linux-gnu/libfoo.so.1)\n==7== \n")
+        self.assertEqual(self.finding.signature("valgrind", "x", read)[1],
+                         "Invalid read of size 4 in rmp::Value::at < something")
+        self.assertIn("definitely lost", self.finding.excerpt("noise\n" * 200 + log))
+
     def test_an_oracle_a_property_a_test_and_a_floor(self):
         cases = [
             ("fuzz", "x", "Executed a\nFUZZ ORACLE FAILED: a refusal says why\n==1== deadly signal",
@@ -1398,6 +1422,15 @@ def deep_workflow_problems(workflow: dict, script_text: str) -> list[str]:
         condition = " ".join(str(job.get("if", "")).split())
         if "always()" in condition and "needs.plan.result == 'success'" not in condition:
             out.append(f"job {name} runs always(), past a skipped plan")
+    # A finding reaches an issue only through the report, which downloads the
+    # finding-* artifacts of the jobs it needs, and of no other.
+    reported = jobs.get("report", {}).get("needs") or []
+    for name, job in jobs.items():
+        keeps = [str((s.get("with") or {}).get("name", "")) for s in job.get("steps") or []
+                 if "upload-artifact" in str(s.get("uses", ""))]
+        if any(n.startswith("finding-") for n in keeps) and name not in reported:
+            out.append(f"job {name} keeps a finding the report job does not need, so it "
+                       f"never becomes an issue")
     concurrency = workflow.get("concurrency") or {}
     if concurrency.get("group") != "deep" or concurrency.get("cancel-in-progress") is not False:
         out.append("the runs do not share one concurrency group that cancels nothing: two "
@@ -1452,6 +1485,8 @@ class DeepWorkflowTest(unittest.TestCase):
              "do not share one concurrency group"),
             ("  cancel-in-progress: false\n", "  cancel-in-progress: true\n",
              "do not share one concurrency group"),
+            ("hypothesis, valgrind, mutation]", "hypothesis, mutation]",
+             "job valgrind keeps a finding the report job does not need"),
         ]
         for before, after, says in cases:
             with self.subTest(says=says):

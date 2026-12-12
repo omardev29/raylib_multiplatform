@@ -745,7 +745,9 @@ TEST_SUITE("ldtk") {
                        << " read, in " << seconds << " s");
         CHECK(keyed > parsed / 2); // most nodes are fields, and they kept their keys
         CHECK(valid > parsed / 2); // most single changes leave a readable level
-#if defined(RMP_SANITIZE)
+#if defined(RMP_SANITIZE_VALGRIND)
+        CHECK(seconds < 60.0); // memcheck: 14.9 s here on 2026-12-11
+#elif defined(RMP_SANITIZE)
         CHECK(seconds < 20.0); // ASan and UBSan cost several times the time
 #else
         CHECK(seconds < 2.0);

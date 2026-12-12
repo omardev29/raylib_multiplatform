@@ -1131,7 +1131,7 @@ TEST_CASE_FIXTURE(Fixture,
                   "of a frame") {
     const double ms = fastest_pass(2000, 5) * 1000.0;
     MESSAGE("2000 objects, one behavior each: " << ms << " ms per pass");
-#if defined(RMP_SANITIZE)
+#if defined(RMP_SANITIZE) || defined(RMP_SANITIZE_VALGRIND)
     CHECK(ms < 200.0); // ASan and UBSan cost several times the time
 #else
     CHECK(ms < 20.0); // 20 ms, which is generous for a debug build

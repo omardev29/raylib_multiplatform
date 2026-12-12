@@ -13,7 +13,7 @@ CI checks is documentation that stays true.
 
 ```versions
 # key                     value
-build_image_digest        sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
+build_image_digest        sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
 # The Alpine musl-x64-run starts the musl binary on: ghcr.io/omardev29/
 # rmp-image-run-alpine, built from alpine/ in the image repository (Alpine 3.20.10
 # by digest, Xvfb, Mesa, the X libraries GLFW opens), amd64 only. Pinned here
@@ -44,11 +44,13 @@ gradle_sha256             6f74b601422d6d6fc4e1f9a1ab6522f642c2fdcbc15ae33ebd30ba
 play_services_ads         24.9.0
 # The test toolchain in the build image, for coverage, sanitizers, fuzzing and
 # mutation testing: LLVM 18 with compiler-rt (Mull 0.34.1 ships for LLVM 18.1.3,
-# which is why it is not newer), cppcheck from the same apt snapshot, and the
-# Python test tools from a hash-locked requirements file. Compared with the
+# which is why it is not newer), cppcheck and valgrind (memcheck, for
+# [dev] sanitize = ["valgrind"] and the nightly) from the same apt snapshot, and
+# the Python test tools from a hash-locked requirements file. Compared with the
 # running image's manifest.
 llvm                      18.1.3
 cppcheck                  2.13.0
+valgrind                  3.22.0
 mull                      0.34.1
 hypothesis                6.168.5
 mutmut                    3.8.0

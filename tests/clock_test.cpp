@@ -484,3 +484,153 @@ TEST_SUITE("app: the window's pace") {
         CHECK_FALSE(rmp::scenes::detail::running());
     }
 }
+
+// ---------------------------------------------------------------------------
+// The vsync watch (Omar, 2026-12-11): a game whose [window] vsync nothing
+// waits for -- WSLg, a remote desktop -- drew as fast as it could, and what
+// moved tore into bands. Seen 2026-12-11 on WSLg: a white box flashing as it
+// moved, on GLFW and RGFW, X11 and Wayland, while every frame read back was
+// drawn right.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The watch on a screen of the test's, every frame `frame` seconds long.
+struct OnScreen {
+    float frame = 0;
+    int refresh = 60;
+    std::vector<int> caps;
+
+    OnScreen() {
+        rmp::app::detail::reset_vsync_watch_for_tests();
+        rmp::app::detail::reset_pace_for_tests();
+        rmp::app::detail::set_fixed_delta(0);
+        rmp::app::detail::set_vsync_provider(
+            [this](rmp::app::detail::VsyncReading &r) {
+                r.frame = frame;
+                r.refresh = refresh;
+            },
+            [this](int fps) { caps.push_back(fps); });
+    }
+    ~OnScreen() {
+        rmp::app::detail::reset_vsync_watch_for_tests();
+        rmp::app::detail::reset_pace_for_tests();
+    }
+    OnScreen(const OnScreen &) = delete;
+    OnScreen &operator=(const OnScreen &) = delete;
+};
+
+// Frames drawn, each one handed to the watch, as draw_frame() does.
+void draw_frames(int frames, bool asked = true) {
+    for (int i = 0; i < frames; ++i) {
+        rmp::app::detail::frame_drawn();
+        rmp::app::detail::watch_vsync(asked);
+    }
+}
+
+constexpr int WATCHED_FRAMES =
+    rmp::app::detail::VSYNC_WARMUP + rmp::app::detail::VSYNC_SAMPLES;
+
+} // namespace
+
+TEST_SUITE("app: the vsync watch") {
+    TEST_CASE("frames under half a refresh are a vsync nobody waits for") {
+        const std::vector<float> fast(31, 0.002F);
+        CHECK(rmp::app::detail::vsync_cap(fast, 60) == 60);
+        CHECK(rmp::app::detail::vsync_cap(fast, 144) == 144);
+        // At the refresh, or slower: vsync is working, or the game is heavy.
+        const std::vector<float> paced(31, 1.0F / 60);
+        CHECK(rmp::app::detail::vsync_cap(paced, 60) == 0);
+        const std::vector<float> heavy(31, 0.04F);
+        CHECK(rmp::app::detail::vsync_cap(heavy, 60) == 0);
+        // A 144 Hz screen that waits: 6.9 ms is not under 3.5.
+        const std::vector<float> at_144(31, 1.0F / 144);
+        CHECK(rmp::app::detail::vsync_cap(at_144, 144) == 0);
+        // Exactly half a refresh is not under it.
+        const std::vector<float> half(31, 0.5F / 60);
+        CHECK(rmp::app::detail::vsync_cap(half, 60) == 0);
+    }
+
+    TEST_CASE("the median decides, not a few frames either way") {
+        std::vector<float> mostly_paced(31, 1.0F / 60);
+        for (int i = 0; i < 15; ++i) mostly_paced[static_cast<std::size_t>(i)] = 0.001F;
+        CHECK(rmp::app::detail::vsync_cap(mostly_paced, 60) == 0);
+        std::vector<float> mostly_fast(31, 0.001F);
+        for (int i = 0; i < 15; ++i) mostly_fast[static_cast<std::size_t>(i)] = 0.5F;
+        CHECK(rmp::app::detail::vsync_cap(mostly_fast, 60) == 60);
+    }
+
+    TEST_CASE("an unknown screen, no frames, or no number decide nothing") {
+        const std::vector<float> fast(31, 0.002F);
+        CHECK(rmp::app::detail::vsync_cap(fast, 0) == 0);
+        CHECK(rmp::app::detail::vsync_cap(fast, -60) == 0);
+        CHECK(rmp::app::detail::vsync_cap({}, 60) == 0);
+        const std::vector<float> nan(31, std::numeric_limits<float>::quiet_NaN());
+        CHECK(rmp::app::detail::vsync_cap(nan, 60) == 0);
+        const std::vector<float> negative(31, -0.01F);
+        CHECK(rmp::app::detail::vsync_cap(negative, 60) == 0);
+    }
+
+    TEST_CASE("a game nothing paces is capped at the screen's rate, once") {
+        OnScreen w;
+        w.frame = 0.0015F;
+        draw_frames(WATCHED_FRAMES - 1);
+        CHECK(w.caps.empty()); // one sample short
+        CHECK(rmp::app::detail::vsync_capped() == 0);
+        draw_frames(1);
+        REQUIRE(w.caps.size() == 1);
+        CHECK(w.caps[0] == 60);
+        CHECK(rmp::app::detail::vsync_capped() == 60);
+        draw_frames(WATCHED_FRAMES * 3); // decided: it never asks again
+        CHECK(w.caps.size() == 1);
+    }
+
+    TEST_CASE("a game the screen paces is left alone, and stays left alone") {
+        OnScreen w;
+        w.frame = 1.0F / 60;
+        draw_frames(WATCHED_FRAMES);
+        CHECK(w.caps.empty());
+        CHECK(rmp::app::detail::vsync_capped() == 0);
+        w.frame = 0.001F; // decided already: later frames change nothing
+        draw_frames(WATCHED_FRAMES);
+        CHECK(w.caps.empty());
+    }
+
+    TEST_CASE("not asked, under a fixed step, or on a screen of no known rate: no cap") {
+        {
+            OnScreen w;
+            w.frame = 0.001F;
+            draw_frames(WATCHED_FRAMES * 2, false); // [window] fps set, or the web
+            CHECK(w.caps.empty());
+        }
+        {
+            OnScreen w;
+            w.frame = 0.001F;
+            rmp::app::detail::set_fixed_delta(1.0F / 60); // the e2e driver, the smoke run
+            draw_frames(WATCHED_FRAMES * 2);
+            CHECK(w.caps.empty());
+            rmp::app::detail::set_fixed_delta(0);
+        }
+        {
+            OnScreen w;
+            w.frame = 0.001F;
+            w.refresh = 0; // PLATFORM=Memory, a screen that says nothing
+            draw_frames(WATCHED_FRAMES);
+            CHECK(w.caps.empty());
+            CHECK(rmp::app::detail::vsync_capped() == 0);
+        }
+    }
+
+    TEST_CASE("a frame timed across a skipped one starts the count again") {
+        OnScreen w;
+        w.frame = 0.001F;
+        draw_frames(WATCHED_FRAMES - 1);
+        rmp::app::detail::frame_skipped(0); // minimized: no wait under the test
+        draw_frames(1); // the first frame after it: raylib timed it across the skip
+        CHECK(w.caps.empty());
+        draw_frames(WATCHED_FRAMES - 1);
+        CHECK(w.caps.empty());
+        draw_frames(2);
+        CHECK(w.caps.size() == 1);
+    }
+}

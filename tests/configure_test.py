@@ -6315,6 +6315,47 @@ class ConfigureSanitizeTest(unittest.TestCase):
                 self.assertIn(f"Did you mean {near!r}?", message)
                 self.assertIn("address, undefined", message)
 
+    def test_valgrind_alone_or_beside_undefined_and_never_beside_address(self):
+        """valgrind (Omar, 2026-12-11) is no flag of the compiler: rmp starts the
+        Debug build under memcheck. It replaces malloc as ASan does, so the two
+        never share a process; UBSan lives beside it."""
+        for sanitize in (["valgrind"], ["valgrind", "undefined"], ["undefined", "valgrind"]):
+            for system in ("Linux", "FreeBSD"):
+                with self.subTest(sanitize=sanitize, system=system):
+                    self.assertIsNone(self.outcome(sanitize, system=system))
+        for sanitize in (["valgrind", "address"], ["address", "undefined", "valgrind"]):
+            with self.subTest(sanitize=sanitize):
+                message = self.outcome(sanitize)
+                self.assertIsNotNone(message, f"{sanitize} accepted")
+                self.assertIn('lists "valgrind" and "address"', message)
+                self.assertIn("each one replaces malloc", message)
+                self.assertIn('["valgrind", "undefined"]', message)
+        self.assertIn("Did you mean 'valgrind'?", self.outcome(["valgrnd"]))
+        self.assertIn("address, undefined, valgrind", self.outcome(["xyzzy"]))
+
+    def test_valgrind_where_it_does_not_run_is_a_warning_and_no_refusal(self):
+        """A .toml is shared by everybody on the game: a teammate on macOS or
+        Windows builds as before, told so."""
+        for system in ("Darwin", "Windows", "NetBSD"):
+            with self.subTest(system=system):
+                cfg = base_config(dev={"compiler": "clang", "linker": "auto",
+                                       "sanitize": ["valgrind"]})
+                with unittest.mock.patch.object(cfgmod.platform, "system", lambda s=system: s), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    cfgmod.validate(cfg, False)
+                said = err.getvalue() + out.getvalue()
+                self.assertIn('lists "valgrind", which runs on Linux and FreeBSD', said)
+                self.assertIn(f"not on {system}", said)
+
+    def test_print_sanitize_says_the_list_one_name_a_line(self):
+        """What tools/examples_build.sh reads to start each example under
+        valgrind."""
+        done = subprocess.run([sys.executable, str(REPO / "tools" / "configure.py"),
+                               "--print-sanitize"], cwd=REPO, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.split(), ["address", "undefined"])
+
     def test_a_comma_list_in_one_string_is_told_to_split(self):
         """What -fsanitize= spells with commas, TOML spells as two strings."""
         message = self.outcome(["address,undefined"])
@@ -6388,12 +6429,13 @@ class ConfigureSanitizeTest(unittest.TestCase):
             cfgmod.write = original
         self.assertIn("dev_sanitize.cmake", captured)
 
-    def test_the_schema_offers_the_two(self):
-        self.assertEqual(cfgmod.ALLOWED_ITEMS["dev.sanitize"](), ["address", "undefined"])
+    def test_the_schema_offers_the_three(self):
+        self.assertEqual(cfgmod.ALLOWED_ITEMS["dev.sanitize"](),
+                         ["address", "undefined", "valgrind"])
 
     def test_the_toml_comment_names_what_validate_takes_and_refuses(self):
         section = toml_section("dev")
-        self.assertIn("address | undefined, or [] for none", section)
+        self.assertIn("address | undefined | valgrind, or []\n# for none", section)
         for name in cfgmod.SANITIZE_REFUSED:
             with self.subTest(refused=name):
                 self.assertRegex(section, rf"#[^\n]*\b{re.escape(name)}\b")
@@ -13631,6 +13673,69 @@ class NightlyJobTest(unittest.TestCase):
             "tools/fuzz.sh": 'case "$1" in run) echo "Done 10 runs" ;; esac'})
         self.assertEqual(code, 0, out)
         self.assertFalse([c for c in calls if "finding.py" in c], calls)
+
+
+class NightlyValgrindTest(unittest.TestCase):
+    """`rmp ci nightly valgrind` (Omar, 2026-12-11): the unit tests and every
+    example's boot under memcheck, with [dev] sanitize = ["valgrind"] for the
+    run alone -- the framework's .toml lists address, which never shares a
+    process with valgrind -- and rmp.toml put back however the run ends."""
+
+    TOML = '[project]\nname = "demo"\n[dev]\nsanitize = ["address", "undefined"]\nstrict = false\n'
+    PYTHON = ('case "$1" in\n'
+              '  tools/configure.py) [ "$2" = --print-sanitize ] && sed -n '
+              '\'s/^sanitize = \\[\\(.*\\)\\]/\\1/p\' rmp.toml | tr -d \'" \' | tr , "\\n"; '
+              'exit 0 ;;\n'
+              '  tools/finding.py) exit 0 ;;\n'
+              'esac\n'
+              'exec ' + sys.executable + ' "$@"')
+
+    def job(self, unit="", boot="", valgrind=True):
+        stubs = {"python3": self.PYTHON, "xvfb-run": 'cp rmp.toml seen.toml\n' + unit,
+                 "tools/examples_build.sh": boot}
+        if valgrind:
+            stubs["valgrind"] = ""
+        # Isolated, so this machine's own valgrind is not found either.
+        box = CiSandbox(stubs, isolate=True)
+        try:
+            (box.root / "rmp.toml").write_text(self.TOML)
+            code, out = box.run("tools/ci/nightly.sh", "valgrind")
+            seen = box.root / "seen.toml"
+            return (code, out, box.calls(), (box.root / "rmp.toml").read_text(),
+                    seen.read_text() if seen.exists() else "")
+        finally:
+            box.close()
+
+    def test_the_run_is_memcheck_and_the_toml_comes_back(self):
+        code, out, calls, toml, seen = self.job()
+        self.assertEqual(code, 0, out)
+        self.assertIn('sanitize = ["valgrind"]', seen)
+        self.assertNotIn("address", seen)
+        self.assertEqual(toml, self.TOML)
+        self.assertIn("xvfb-run -a ./rmp test unit", calls)
+        self.assertIn("tools/examples_build.sh boot", calls)
+        self.assertFalse([c for c in calls if "finding.py record" in c], calls)
+
+    def test_a_leak_is_recorded_red_and_the_toml_still_comes_back(self):
+        leak = 'echo "==9== 7 bytes in 1 blocks are definitely lost in loss record 1 of 1"; exit 99'
+        code, out, calls, toml, _ = self.job(unit=leak)
+        self.assertEqual(code, 1, out)
+        self.assertIn("definitely lost", out)
+        self.assertIn('FAIL in "Record what memcheck found": memcheck found a leak', out)
+        record = [c for c in calls if c.startswith("python3 tools/finding.py record valgrind memcheck")]
+        self.assertEqual(len(record), 1, calls)
+        self.assertNotIn("tools/examples_build.sh boot", calls)  # the unit tests failed first
+        self.assertEqual(toml, self.TOML)
+        code, out, calls, toml, _ = self.job(boot="exit 1")
+        self.assertEqual(code, 1, out)
+        self.assertEqual(toml, self.TOML)
+
+    def test_without_valgrind_it_stops_before_touching_the_toml(self):
+        code, out, calls, toml, seen = self.job(valgrind=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no valgrind here: the build image carries it", out)
+        self.assertEqual(toml, self.TOML)
+        self.assertEqual(seen, "")
 
 
 class FirebaseJobTest(unittest.TestCase):

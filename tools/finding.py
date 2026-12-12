@@ -42,9 +42,22 @@ import sys
 from pathlib import Path
 
 LABEL = "nightly-finding"
-KINDS = ("fuzz", "property", "hypothesis", "mutation")
+KINDS = ("fuzz", "property", "hypothesis", "mutation", "valgrind")
 
 FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+in\s+(.+?)\s+(?:/|\(|[A-Za-z]:\\)")
+# valgrind's memcheck: `==9==    at 0x4846828: malloc (vg_replace_malloc.c:446)`,
+# then `by 0x...: name (file:line)` or `(in /lib/...)`, and a blank `==9== `.
+VG_FRAME = re.compile(r"^==\d+==\s+(?:at|by)\s+0x[0-9a-fA-F]+:\s+(.+?)\s+\((?:in\s+)?[^()]*\)\s*$")
+# What memcheck says it found, as the kind of the failure.
+VG_WHAT = re.compile(r"^==\d+==\s+(?:[\d,]+ (?:\(.*?\) )?bytes in [\d,]+ blocks are "
+                     r"(definitely lost|indirectly lost)|(Invalid (?:read|write) of size \d+)"
+                     r"|(Invalid free\(\))|(Mismatched free\(\))"
+                     r"|(Conditional jump or move depends on uninitialised value)"
+                     r"|(Use of uninitialised value))", re.M)
+# The allocator and the replaced functions on top of a memcheck stack.
+VG_NOT_OURS = ("malloc", "calloc", "realloc", "free", "memalign", "posix_memalign",
+               "aligned_alloc", "operator new", "operator new[]", "operator delete",
+               "operator delete[]", "strlen", "memcpy", "memmove", "memset", "strcmp")
 # Frames that are the tools', not the code under test.
 # Prefixes; main, abort and raise are matched whole -- `main_menu::draw` is ours.
 NOT_OURS = ("__asan", "__ubsan", "__sanitizer", "__interceptor", "fuzzer::", "__libc_start",
@@ -72,16 +85,17 @@ def without_parameters(name: str) -> str:
 
 def our_frames(log: str, count: int = 3) -> list[str]:
     """The first `count` stack frames of the first report that are not a
-    tool's, as bare function names."""
+    tool's, as bare function names -- a sanitizer's or valgrind's."""
     out = []
     for line in log.splitlines():
-        m = FRAME.match(line)
+        m = FRAME.match(line) or VG_FRAME.match(line)
         if not m:
-            if out and not line.strip():
+            if out and not re.sub(r"^==\d+==", "", line).strip():
                 break  # the first report's stack is over
             continue
         name = without_parameters(re.sub(r"\[abi:\w+\]", "", m.group(1)).strip())
-        if name.startswith(NOT_OURS) or name in ("main", "abort", "raise"):
+        if name.startswith(NOT_OURS) or name in ("main", "abort", "raise") or \
+                re.sub(r"\(.*$", "", name).strip() in VG_NOT_OURS:
             continue
         out.append(name)
         if len(out) == count:
@@ -102,6 +116,11 @@ def basis(kind: str, log: str) -> str:
     m = re.search(r"runtime error: (.+?)(?: in |$)", log, re.M)
     if m:
         return "runtime error in " + (" < ".join(our_frames(log)) or m.group(1)[:80])
+    m = VG_WHAT.search(log)
+    if m:
+        # From the report on: the frames of the first error, not of a line before it.
+        what = next(g for g in m.groups() if g)
+        return f"{what} in {' < '.join(our_frames(log[m.start():])) or 'no frame of ours'}"
     if kind == "property":
         # doctest prints one block per failing test case, between lines of
         # `=`: the case and what failed in it are read from the same block --
@@ -140,7 +159,9 @@ def excerpt(log: str, lines: int = 80) -> str:
     keep = [line for line in log.splitlines()
             if not re.match(r"^#\d+\s+(NEW|REDUCE|pulse|INITED)", line)]
     for i, line in enumerate(keep):
-        if re.search(r"ERROR:|runtime error|FUZZ ORACLE|Falsifiable|^FAIL|Traceback", line):
+        if re.search(r"ERROR:|runtime error|FUZZ ORACLE|Falsifiable|^FAIL|Traceback|"
+                     r"are (?:definitely|indirectly) lost|Invalid (?:read|write|free)|"
+                     r"uninitialised value", line):
             return "\n".join(keep[max(0, i - 5):i + lines])
     return "\n".join(keep[-lines:])
 

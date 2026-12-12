@@ -3925,6 +3925,13 @@ i32 RGFW_init_ptr(RGFW_info* info) {
 	_RGFW->monitors.list.head = NULL;
     RGFW_initKeycodes();
     i32 out = RGFW_initPlatform();
+    /* PATCHED (rmp): a platform that did not start
+       has no display for the cursors and the monitors below, and the next
+       RGFW_init() may try again. */
+    if (out != 0) {
+        RGFW_setInfo(NULL);
+        return out;
+    }
 
 	for (size_t i = 0; i < RGFW_mouseIconCount; i++) {
         _RGFW->standardMice[i] = RGFW_createMouseStandard((RGFW_mouseIcon)i);
@@ -8536,6 +8543,12 @@ i32 RGFW_initPlatform_X11(void) {
 
     XInitThreads(); /*!< init X11 threading */
     _RGFW->display = XOpenDisplay(0);
+    /* PATCHED (rmp): no X server, or none this
+       DISPLAY names -- every call below dereferenced the NULL. */
+    if (_RGFW->display == NULL) {
+        RGFW_debugCallback(RGFW_typeError, RGFW_errX11, "Failed to open the X display");
+        return -1;
+    }
 	_RGFW->context = XUniqueContext();
 
 	XSetWindowAttributes wa;

@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -62,8 +63,11 @@ class Recorder:
     def __call__(self, ctx, argv, cwd=None, env=None, check=True, capture=False):
         argv = [str(a) for a in argv]
         self.calls.append((argv, env))
-        for needle, (code, out) in self.answers.items():
+        for needle, answer in self.answers.items():
             if needle in " ".join(argv):
+                # An answer is (status, output), or what gives one from the
+                # environment the program was started with.
+                code, out = answer(env or {}) if callable(answer) else answer
                 return subprocess.CompletedProcess(argv, code, out, "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -252,6 +256,33 @@ class DoctorTest(unittest.TestCase):
         self.assertIn("--      ccache  -- rebuilds that compile only what changed", out)
         self.assertIn("get it: sudo apt install ccache", out)
         self.assertIn("get it: https://emscripten.org/", out)
+
+    def test_valgrind_and_rr_are_offered_where_they_run(self):
+        """valgrind, for [dev] sanitize = ["valgrind"], on Linux and FreeBSD;
+        rr, to record a run and replay it, on Linux only, and never in the
+        image (Omar, 2026-12-11). Each found is green with its version."""
+        self.a_machine_that_builds()
+        code, out, _ = self.doctor()
+        self.assertEqual(code, rmp.OK, out)
+        self.assertIn('--      valgrind  -- [dev] sanitize = ["valgrind"]', out)
+        self.assertIn("get it: sudo apt install valgrind", out)
+        self.assertIn("--      rr  -- record a run and replay it in gdb, backwards too", out)
+        self.assertIn("get it: sudo apt install rr", out)
+        self.tool("valgrind", "valgrind-3.22.0")
+        self.tool("rr", "rr version 5.8.0")
+        code, out, _ = self.doctor()
+        self.assertIn("ok      valgrind  (valgrind-3.22.0", out)
+        self.assertIn("ok      rr  (rr version 5.8.0", out)
+        for system in ("Darwin", "Windows"):
+            with self.subTest(system=system), \
+                    unittest.mock.patch.object(rmp, "system_name", lambda s=system: s):
+                code, out, _ = self.doctor()
+                self.assertNotIn("valgrind", out)
+                self.assertNotIn("  rr  ", out)
+        with unittest.mock.patch.object(rmp, "system_name", lambda: "FreeBSD"):
+            code, out, _ = self.doctor()
+            self.assertIn("valgrind", out)
+            self.assertNotIn("  rr  ", out)
 
     def test_an_old_cmake_is_missing_and_said_with_its_version(self):
         self.a_machine_that_builds()
@@ -992,20 +1023,67 @@ class SmokeStepTest(unittest.TestCase):
     BOOTED = ("INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=1\n"
               "INFO: RAY_TEST_RENDER_OK frame=5 hash=1\nINFO: RAY_TEST_DONE_FRAMES rendered=10\n"
               "INFO: RAY_TEST_REPORTS=0\n")
+    # What src/rmp/app/app.cpp says when InitWindow() opened nothing.
+    NO_SCREEN = ("WARNING: GLFW: Failed to initialize GLFW\n"
+                 "WARNING: SYSTEM: Failed to initialize platform\n"
+                 "ERROR: RAY_TEST_BOOT_FAIL no window: InitWindow() did not initialise the "
+                 "platform.\n")
 
-    def smoke(self, code, out, plain_c=False):
+    def smoke(self, code, out, plain_c=False, no_screen=(1, NO_SCREEN), system="Linux"):
         """A game on the framework -- its sources in src/rmp/, as `rmp new`
         copies them -- or, with plain_c, one that followed examples/plain_c's
-        recipe and has none."""
+        recipe and has none. Started with an empty DISPLAY and WAYLAND_DISPLAY,
+        it answers `no_screen`."""
+        def game_run(env):
+            return no_screen if env.get("DISPLAY") == "" else (code, out)
+
         with tempfile.TemporaryDirectory() as tmp:
             game = fake_project(Path(tmp) / "g")
             if not plain_c:
                 (game / "src" / "rmp").mkdir(parents=True)
             answers = {"tools/configure.py --print-name": (0, "demo\n"),
-                       str(Path("build") / "debug" / "demo"): (code, out)}
-            with windows(False), recording(answers), quiet() as printed:
-                code = rmp.main(["test", "smoke"], cwd=game)
+                       str(Path("build") / "debug" / "demo"): game_run}
+            original = rmp.system_name
+            rmp.system_name = lambda: system
+            try:
+                with windows(False), recording(answers) as rec, quiet() as printed:
+                    code = rmp.main(["test", "smoke"], cwd=game)
+            finally:
+                rmp.system_name = original
+            self.runs = [env for argv, env in rec.calls if argv[0].endswith("demo")]
             return code, printed.getvalue()
+
+    def test_with_no_screen_the_game_says_so_and_ends_with_1(self):
+        """raylib's CloseWindow() after a failed InitWindow() called OpenGL
+        through pointers nobody loaded: SIGSEGV on the way out, or ASan's SEGV
+        report in a Debug build (seen 2026-12-11 with a driver that refused).
+        The smoke starts the game a second time with no screen, and holds it to
+        the failure it should be: RAY_TEST_BOOT_FAIL and 1."""
+        code, out = self.smoke(0, self.BOOTED)
+        self.assertEqual(code, 0, out)
+        self.assertIn("with no screen to open a window on, it said so and ended with 1", out)
+        self.assertEqual(self.runs[1], {"RAY_TEST_MAX_FRAMES": "10", "DISPLAY": "",
+                                        "WAYLAND_DISPLAY": ""})
+        segv = ("==9==ERROR: AddressSanitizer: SEGV on unknown address 0xfffffffffffffff8\n"
+                "    #0 0x5 in rlUnloadRenderBatch thirdparty/raylib/src/rlgl.h:2915:5\n")
+        for answer, says in (((1, self.NO_SCREEN + segv), "a sanitizer reported the run above"),
+                             ((-11, self.NO_SCREEN), "the game ended with -11"),
+                             ((0, self.NO_SCREEN), "the game ended with 0"),
+                             ((1, "WARNING: something else\n"), "it must say RAY_TEST_BOOT_FAIL"),
+                             ((0, self.BOOTED), "the game ended with 0")):
+            with self.subTest(answer=answer):
+                code, out = self.smoke(0, self.BOOTED, no_screen=answer)
+                self.assertEqual(code, 1, out)
+                self.assertIn("with no screen to open a window on", out)
+                self.assertIn(says, out)
+
+    def test_only_linux_has_a_run_with_no_screen(self):
+        for system in ("Darwin", "Windows", "FreeBSD"):
+            with self.subTest(system=system):
+                code, out = self.smoke(0, self.BOOTED, no_screen=(-11, ""), system=system)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("no screen", out)
+                self.assertEqual(len(self.runs), 1)
 
     def test_a_mistake_the_framework_reported_fails_the_smoke(self):
         """RAY_TEST_REPORTS=<n> is how many of the game's mistakes the
@@ -1066,6 +1144,183 @@ class SmokeStepTest(unittest.TestCase):
         self.assertTrue(report.startswith("==1==ERROR: AddressSanitizer: x"))
         self.assertEqual(len(report.splitlines()), 40)
         self.assertEqual(rmp.sanitizer_report(self.BOOTED), "")
+
+class ValgrindRunTest(unittest.TestCase):
+    """[dev] sanitize = ["valgrind"] (Omar, 2026-12-11): every Debug program
+    rmp starts -- the game, the smoke run, the unit tests -- goes under
+    memcheck, and a leak or a bad read or write is its exit status, 99."""
+
+    BOOTED = SmokeStepTest.BOOTED
+    LEAK = ("==9== 448 bytes in 2 blocks are definitely lost in loss record 3 of 4\n"
+            "==9==    at 0x4846828: malloc (vgpreload_memcheck-amd64-linux.so)\n"
+            "==9==    by 0x10A: make_one (src/rmp/x.cpp:12)\n")
+
+    def smoke(self, sanitize, which="/usr/bin/valgrind", system="Linux", env=None,
+              out=None, code=0):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g")
+            (game / "src" / "rmp").mkdir(parents=True)
+            with open(game / rmp.TOML, "a") as f:
+                f.write(f"[dev]\nsanitize = {json.dumps(sanitize)}\n")
+            answers = {"tools/configure.py --print-name": (0, "demo\n"),
+                       str(Path("build") / "debug" / "demo"):
+                           lambda e: SmokeStepTest.NO_SCREEN and (1, SmokeStepTest.NO_SCREEN)
+                           if e.get("DISPLAY") == "" else (code, out or self.BOOTED)}
+            real_which = shutil.which
+            with windows(False), recording(answers) as rec, quiet() as printed, \
+                    unittest.mock.patch.object(rmp, "system_name", lambda: system), \
+                    unittest.mock.patch.object(rmp.shutil, "which",
+                                               lambda n, *a, **k: which if n == "valgrind"
+                                               else real_which(n, *a, **k)), \
+                    unittest.mock.patch.dict(os.environ, env or {}):
+                rmp.said_without_valgrind.clear()
+                status = rmp.main(["test", "smoke"], cwd=game)
+            self.games = [argv for argv, _ in rec.calls if argv[-1].endswith("demo")]
+            return status, printed.getvalue()
+
+    def test_the_game_starts_under_memcheck_when_the_toml_says_so(self):
+        status, out = self.smoke(["valgrind"])
+        self.assertEqual(status, rmp.OK, out)
+        self.assertEqual(len(self.games), 2)  # the boot, and the boot with no screen
+        for argv in self.games:
+            self.assertEqual(argv[:len(rmp.VALGRIND)], list(rmp.VALGRIND))
+            self.assertIn("--error-exitcode=99", argv)
+            self.assertIn("--errors-for-leak-kinds=definite,indirect", argv)
+        status, out = self.smoke(["address", "undefined"])
+        self.assertEqual(status, rmp.OK, out)
+        self.assertTrue(all(argv[0].endswith("demo") for argv in self.games), self.games)
+
+    def test_a_leak_memcheck_reports_fails_the_smoke(self):
+        status, out = self.smoke(["valgrind", "undefined"], out=self.BOOTED + self.LEAK, code=99)
+        self.assertEqual(status, 1, out)
+        self.assertIn("a sanitizer reported the run above (exit 99)", out)
+        self.assertIn("are definitely lost in loss record 3 of 4", out)
+        self.assertIn("make_one (src/rmp/x.cpp:12)", out)
+
+    def test_without_valgrind_it_is_said_once_and_the_game_starts_as_it_is(self):
+        status, out = self.smoke(["valgrind"], which=None)
+        self.assertEqual(status, rmp.OK, out)
+        self.assertEqual(out.count("[dev] sanitize lists valgrind, which is not installed"), 1)
+        self.assertTrue(all(argv[0].endswith("demo") for argv in self.games), self.games)
+
+    def test_without_valgrind_a_ci_run_is_refused(self):
+        status, out = self.smoke(["valgrind"], which=None,
+                                 env={"RMP_REQUIRE_SANITIZERS": "1"})
+        self.assertEqual(status, 1, out)
+        self.assertIn("RMP_REQUIRE_SANITIZERS=1 refuses a run without it", out)
+
+    def test_not_where_valgrind_does_not_run(self):
+        for system in ("Darwin", "Windows"):
+            with self.subTest(system=system):
+                status, out = self.smoke(["valgrind"], system=system)
+                self.assertEqual(status, rmp.OK, out)
+                self.assertTrue(all(argv[0].endswith("demo") for argv in self.games))
+
+    def test_the_examples_boot_under_the_same_options(self):
+        """tools/examples_build.sh says the options again, in bash: they are
+        held to tools/rmp.py's, so an example and the game meet one memcheck."""
+        text = (REPO / "tools" / "examples_build.sh").read_text()
+        found = re.search(r"UNDER=\((valgrind[^)]*)\)", text)
+        self.assertIsNotNone(found, "examples_build.sh no longer starts the examples under valgrind")
+        self.assertEqual(tuple(shlex.split(found.group(1))), rmp.VALGRIND)
+        self.assertIn('${UNDER[@]+"${UNDER[@]}"} "$exe"', text)
+        self.assertIn("--print-sanitize", text)
+
+    def test_the_unit_tests_run_under_it_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g")
+            with open(game / rmp.TOML, "a") as f:
+                f.write('[dev]\nsanitize = ["valgrind"]\n')
+            ctx = rmp.Ctx(game)
+            with windows(False), recording() as rec, quiet(), \
+                    unittest.mock.patch.object(rmp, "system_name", lambda: "Linux"), \
+                    unittest.mock.patch.object(rmp.shutil, "which",
+                                               lambda n, *a, **k: "/usr/bin/" + n):
+                rmp.run_step(ctx, ("run", [rmp.DEBUG_DIR + "/game_test", "-ts=x"]))
+                rmp.run_step(ctx, ("run", ["{python}", "tools/x.py"]))
+            built, script = rec.calls[0][0], rec.calls[1][0]
+            self.assertEqual(built[:len(rmp.VALGRIND)], list(rmp.VALGRIND))
+            self.assertTrue(built[len(rmp.VALGRIND)].endswith("game_test"))
+            self.assertEqual(built[-1], "-ts=x")
+            self.assertNotIn("valgrind", script)
+
+
+class DoctorReportTest(unittest.TestCase):
+    """`rmp doctor report` (Omar, 2026-12-11): one run of the game's debug
+    build, written to one file with what explains how it went -- for a machine
+    nobody here can reach, a classroom's WSL where the leaks and the flicker
+    were seen together."""
+
+    LOG = ("INFO: Platform backend: DESKTOP (GLFW)\n"
+           "INFO: GL: Renderer: D3D12 (Intel(R) UHD Graphics)\n"
+           "INFO: GL: Version: 4.6 (Core Profile) Mesa 25.2.8\n"
+           "INFO: RAY_TEST_BOOT_OK assets_failed=0 assets_requested=1\n"
+           "INFO: RAY_TEST_DONE_FRAMES rendered=600\n")
+    LEAK = ("==1==ERROR: LeakSanitizer: detected memory leaks\n\n"
+            "Direct leak of 448 byte(s) in 2 object(s) allocated from:\n"
+            "    #0 0x5 in calloc\n    #1 0x7 (/lib/x86_64-linux-gnu/libGLX_mesa.so.0+0x4152e)\n"
+            + "".join(f"    #{i} 0x9 in frame_{i}\n" for i in range(2, 60)))
+
+    def report(self, code=0, out=LOG, project=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_project(Path(tmp) / "g") if project else Path(tmp)
+            answers = {"tools/configure.py --print-name": (0, "demo\n"),
+                       str(Path("build") / "debug" / "demo"): (code, out)}
+            ticks = iter((100.0, 110.0))
+            env = {"GALLIUM_DRIVER": "d3d12", "WSL_DISTRO_NAME": "Ubuntu",
+                   "GH_TOKEN": "ghp_not_to_be_written", "DISPLAY": ":0"}
+            with windows(False), recording(answers) as rec, quiet() as printed, \
+                    unittest.mock.patch.dict(os.environ, env), \
+                    unittest.mock.patch.object(rmp, "monotonic", lambda: next(ticks)):
+                status = rmp.main(["doctor", "report"], cwd=game)
+            written = game / "build" / "report" / "report.txt"
+            text = written.read_text() if written.is_file() else ""
+            self.calls = rec.calls
+            return status, printed.getvalue(), text
+
+    def test_one_run_written_with_what_explains_it(self):
+        status, out, text = self.report()
+        self.assertEqual(status, rmp.OK, out)
+        self.assertIn("wrote", out)
+        for section in ("== the machine ==", "== the environment ==", "== the GL stack ==",
+                        "== the game ==", "== what a sanitizer said ==", "== the whole log =="):
+            self.assertIn(section, text)
+        self.assertIn("60.0 frames a second (600 in 10.00 s", text)
+        self.assertIn("GALLIUM_DRIVER=d3d12", text)
+        self.assertIn("WSL_DISTRO_NAME=Ubuntu", text)
+        self.assertIn("vblank_mode (not set)", text)
+        self.assertIn("GL: Renderer: D3D12", text)
+        self.assertIn("nothing: no sanitizer reported this run", text)
+        game_runs = [env for argv, env in self.calls if argv[0].endswith("demo")]
+        self.assertEqual(len(game_runs), 1)
+        self.assertEqual(game_runs[0]["RAY_TEST_MAX_FRAMES"], str(rmp.REPORT_FRAMES))
+        self.assertIn("fast_unwind_on_malloc=0", game_runs[0]["ASAN_OPTIONS"])
+
+    def test_nothing_outside_the_list_is_written(self):
+        _, _, text = self.report()
+        self.assertNotIn("GH_TOKEN", text)
+        self.assertNotIn("ghp_not_to_be_written", text)
+
+    def test_a_leak_is_written_whole_not_cut_to_forty_lines(self):
+        status, out, text = self.report(code=1, out=self.LOG + self.LEAK)
+        self.assertEqual(status, rmp.OK, out)
+        self.assertIn("a sanitizer reported", out)
+        self.assertIn("libGLX_mesa.so.0", text)
+        self.assertIn("#59 0x9 in frame_59", text)
+        self.assertIn("exit      1", text)
+
+    def test_a_game_that_drew_nothing_says_so(self):
+        _, _, text = self.report(code=1, out="WARNING: GLFW: Failed to initialize GLFW\n")
+        self.assertIn("no frame was drawn", text)
+
+    def test_outside_a_project_it_is_refused_and_other_words_are_not_known(self):
+        status, out, _ = self.report(project=False)
+        self.assertEqual(status, 1, out)
+        self.assertIn("rmp doctor report runs this project's game", out)
+        code, out, err = call(["doctor", "reprot"])
+        self.assertNotEqual(code, rmp.OK, out)
+        self.assertIn("unexpected: reprot", out + err)
+
 
 class RetireOldBuildTest(unittest.TestCase):
     """build/ was the debug and the release build at once before each had a

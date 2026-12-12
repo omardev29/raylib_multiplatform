@@ -96,7 +96,7 @@ TEST_SUITE("sanitizers") {
 #endif
         CHECK(cmake_undefined);
 #endif
-#if !defined(RMP_SANITIZE)
+#if !defined(RMP_SANITIZE) && !defined(RMP_SANITIZE_VALGRIND)
         if (required()) {
             FAIL_CHECK(
                 "this unit_test has no sanitizer, and RMP_REQUIRE_SANITIZERS=1 says "

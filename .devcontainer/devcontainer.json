@@ -7,7 +7,7 @@
 // image, so `./rmp run`, `./rmp test` and `./rmp build windows` work at once.
 {
   "name": "rmp",
-  "image": "ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62",
+  "image": "ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706",
   "features": {
     "ghcr.io/devcontainers/features/desktop-lite:1": {
       "password": "vscode",

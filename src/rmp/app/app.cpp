@@ -556,6 +556,16 @@ void start(std::unique_ptr<rmp::Scene> first) {
     rmp::scenes::detail::start(std::move(first));
 }
 
+// [window] vsync with no [window] fps, on a desktop: what the vsync watch
+// looks after. The web, iOS and Android pace the frame themselves, and DRM's
+// page flip is the refresh.
+#if defined(PLATFORM_WEB) || defined(__EMSCRIPTEN__) || defined(PLATFORM_IOS) || \
+    defined(PLATFORM_ANDROID) || defined(__ANDROID__) || defined(PLATFORM_DRM)
+constexpr bool VSYNC_WATCHED = false;
+#else
+constexpr bool VSYNC_WATCHED = RMP_WINDOW_VSYNC != 0 && RMP_WINDOW_FPS == 0;
+#endif
+
 // How long a frame sleeps while the window is minimized (the world still
 // moves, at 30 steps a second), and while it is paused (it only shows).
 constexpr double MINIMIZED_FRAME = 1.0 / 30;
@@ -586,6 +596,8 @@ void draw_frame() {
     EndDrawing();
     rmp::ui::detail::end_frame();
     frame_drawn();
+    // 7. Is the vsync asked for being waited for? See internal.h.
+    watch_vsync(VSYNC_WATCHED);
 }
 
 // One turn of the loop, and the order is the contract. It is documented in

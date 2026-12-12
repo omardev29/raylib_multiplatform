@@ -1047,7 +1047,9 @@ TEST_SUITE("save: format") {
         CHECK_FALSE(v.contains("gone"));
         CHECK(again.starts_with(R"({"k0":-1,"k1":1,)"));
         CHECK(again.ends_with(R"("k99999":99999})"));
-#if defined(RMP_SANITIZE)
+#if defined(RMP_SANITIZE_VALGRIND)
+        CHECK(seconds < 60.0); // memcheck: 17.0 s here on 2026-12-11
+#elif defined(RMP_SANITIZE)
         CHECK(seconds < 20.0); // ASan and UBSan cost several times the time
 #else
         CHECK(seconds < 3.0);
@@ -1093,7 +1095,9 @@ TEST_SUITE("save: format") {
                 .count();
         MESSAGE(KEYS << " keys built, written, read and walked twice in " << seconds
                      << " s");
-#if defined(RMP_SANITIZE)
+#if defined(RMP_SANITIZE_VALGRIND)
+        CHECK(seconds < 60.0); // memcheck: 17.9 s here on 2026-12-11
+#elif defined(RMP_SANITIZE)
         CHECK(seconds < 20.0); // ASan and UBSan cost several times the time
 #else
         CHECK(seconds < 3.0);

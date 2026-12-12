@@ -73,6 +73,7 @@ DEBUG_DRM_DIR = "build/debug-drm"
 RELEASE_DRM_DIR = "build/release-drm"
 EXAMPLES_DIR = "build/examples"
 EXAMPLES_DRM_DIR = "build/examples-drm"
+REPORT_DIR = "build/report"
 
 # Every folder anything here writes under build/, and what writes it. The
 # layout gate in tests/rmp_test.py fails on a workflow, a tool or a page that
@@ -95,6 +96,7 @@ BUILD_DIRS = {
     "windows-clang-cl": "the windows-clang-cl preset: rmp build windows clang-cl",
     "package": "rmp package: what a release ships, zipped, made on this machine",
     "deploy": "rmp deploy VERSION --local or --ssh: a release made here, its SHA256SUMS beside it",
+    "report": "rmp doctor report: one run of the game and what this machine said about it",
     "memory-release": "tools/shipped_check.sh: a release, started from another folder",
     "test-locales": "tools/test_locales.sh: the locales the unit tests read",
     "ksh": "the OpenBSD job: what `ksh ./rmp help` printed in the VM",
@@ -780,15 +782,51 @@ def refuse_sudo_for_a_window(ctx: Ctx) -> None:
                     "builds for DRM/KMS.")
 
 
+# [dev] sanitize = ["valgrind"] (Omar, 2026-12-11): what goes before every
+# Debug program rmp starts. A definite or indirect leak and every bad read or
+# write is the program's exit status, 99; what a system library keeps until
+# the process ends is not a leak (CLAUDE.md, "No memory is lost").
+VALGRIND = ("valgrind", "--leak-check=full", "--show-leak-kinds=definite,indirect",
+            "--errors-for-leak-kinds=definite,indirect", "--error-exitcode=99",
+            "--num-callers=40")
+VALGRIND_SYSTEMS = ("Linux", "FreeBSD")
+said_without_valgrind: set[Path] = set()
+
+
+def under_valgrind(ctx: Ctx) -> list[str]:
+    """valgrind and its options when the project's [dev] sanitize lists it and
+    this machine can run it; nothing otherwise. Missing, it is said once and
+    the program starts without it -- unless RMP_REQUIRE_SANITIZERS=1, where a
+    run without it is refused, as CMake refuses a build without the others."""
+    sanitize = read_toml_quietly(ctx.root).get("dev", {}).get("sanitize", [])
+    if not isinstance(sanitize, list) or "valgrind" not in sanitize:
+        return []
+    if system_name() not in VALGRIND_SYSTEMS:
+        return []
+    if shutil.which("valgrind"):
+        return list(VALGRIND)
+    if os.environ.get("RMP_REQUIRE_SANITIZERS") == "1":
+        raise Refused("[dev] sanitize lists valgrind, and valgrind is not installed here; "
+                      "RMP_REQUIRE_SANITIZERS=1 refuses a run without it. `rmp doctor` says "
+                      "how to get it")
+    if ctx.root not in said_without_valgrind:
+        said_without_valgrind.add(ctx.root)
+        print("  warning  [dev] sanitize lists valgrind, which is not installed here: the "
+              "program starts without it (rmp doctor says how to get it)")
+    return []
+
+
 def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool = False):
     """Start a game the debug build made, and hand back how it ended. On a
     Linux console, ask first whether it can reach the screen and the keyboard
     -- refused, with what to do, when it cannot -- and put the terminal back
-    afterwards, whatever the game did to it."""
+    afterwards, whatever the game did to it. Under valgrind when [dev]
+    sanitize says so."""
     if sudo:
         refuse_sudo_for_a_window(ctx)
+    under = under_valgrind(ctx)
     if not ctx.session().drm:
-        return ctx.run([exe], env=env, check=False, capture=capture)
+        return ctx.run([*under, exe], env=env, check=False, capture=capture)
     found = device_access(DEV)
     if sudo:
         # Root opens every node, which is what sudo is for; it does not make a
@@ -803,6 +841,8 @@ def start_game(ctx: Ctx, exe: Path, env=None, capture: bool = False, sudo: bool 
     for note in found.notes:
         print(f"  note     {note}")
     argv = sudo_argv(exe) if sudo else [str(exe)]
+    # After sudo, before the game: valgrind cannot start a set-uid sudo.
+    argv = [*argv[:-1], *under, argv[-1]]
     terminal = TerminalState.save(GAME_STDIN)
     try:
         return ctx.run(argv, env=env, check=False, capture=capture)
@@ -834,10 +874,14 @@ def run_step(ctx: Ctx, step) -> None:
     if kind == "run":
         argv = [ctx.python if a == "{python}" else ctx.bash() if a == "bash" else a
                 for a in step[1]]
-        # A program the debug build made: .exe on Windows, and the one in
-        # build/debug-drm on a Linux console.
+        # A program the debug build made -- .exe on Windows, and the one in
+        # build/debug-drm on a Linux console -- under valgrind when [dev]
+        # sanitize says so.
+        built = isinstance(argv[0], str) and argv[0].startswith(DEBUG_DIR + "/")
         argv = [str(ctx.exe(ctx.build_dir() + a[len(DEBUG_DIR):]))
                 if isinstance(a, str) and a.startswith(DEBUG_DIR + "/") else a for a in argv]
+        if built:
+            argv = [*under_valgrind(ctx), *argv]
         env = step[2] if len(step) > 2 else None
         ctx.run(argv, env=env)
     elif kind == "configure":
@@ -884,6 +928,7 @@ def run_step(ctx: Ctx, step) -> None:
                           "above, said once each) -- or the run printed no RAY_TEST_REPORTS "
                           "line at all")
         print("  ok    booted and rendered, and the framework reported no mistake in it")
+        boot_without_a_screen(ctx)
     elif kind == "fmt-check":
         fmt(ctx, check=True)
     elif kind == "render":
@@ -892,7 +937,43 @@ def run_step(ctx: Ctx, step) -> None:
         raise AssertionError(f"unknown step {kind!r}")
 
 
-SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:")
+SANITIZER_MARKS = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:",
+                   # valgrind's memcheck, under [dev] sanitize = ["valgrind"]
+                   "are definitely lost in loss record", "are indirectly lost in loss record",
+                   "Invalid read of size", "Invalid write of size", "Invalid free()",
+                   "Mismatched free()", "depends on uninitialised value",
+                   "Use of uninitialised value")
+
+# What a game says when no window could open (src/rmp/app/app.cpp).
+BOOT_FAIL = "RAY_TEST_BOOT_FAIL"
+
+
+def boot_without_a_screen(ctx: Ctx) -> None:
+    """A desktop Linux game started where no window can open -- no X server,
+    no Wayland compositor -- says so and ends with 1. raylib's CloseWindow()
+    after a failed InitWindow() called OpenGL through function pointers nobody
+    had loaded, and the game died of SIGSEGV on its way out instead
+    (thirdparty/raylib/PATCHES.md) -- as it did on any machine whose window
+    could not open: no OpenGL 3.3, a driver that refused. Linux's desktop only:
+    nowhere else can a run be given no screen, and a console's game is DRM's."""
+    if system_name() != "Linux" or ctx.session().drm:
+        return
+    # Empty, not unset: GLFW and RGFW read both, and a name that is there and
+    # names nothing is what a machine with neither server gives them.
+    got = ctx.run([*under_valgrind(ctx), ctx.exe(f"{ctx.build_dir()}/{ctx.name()}")],
+                  env={"RAY_TEST_MAX_FRAMES": "10", "DISPLAY": "", "WAYLAND_DISPLAY": ""},
+                  check=False, capture=True)
+    out = got.stdout or ""
+    report = sanitizer_report(out)
+    if report:
+        sys.stdout.write(report)
+        raise Refused(f"with no screen to open a window on, a sanitizer reported the run "
+                      f"above (exit {got.returncode})")
+    if got.returncode != 1 or BOOT_FAIL not in out:
+        sys.stdout.write(out[-4000:])
+        raise Refused(f"with no screen to open a window on, the game ended with "
+                      f"{got.returncode}: it must say {BOOT_FAIL} and end with 1")
+    print("  ok    and with no screen to open a window on, it said so and ended with 1")
 
 
 def sanitizer_report(out: str) -> str:
@@ -3151,6 +3232,11 @@ PACKAGES = {
     "clang-format": {"dnf": "clang-tools-extra", "pacman": "clang", "zypper": "clang-tools",
                      "pkg": "llvm", "winget": "LLVM.LLVM"},
     "rsync": {"winget": None},
+    # Linux and the BSDs that port it; never macOS's or Windows's.
+    "valgrind": {"brew": None, "pkg_add": None, "pkgin": None, "winget": None},
+    # x86-64 and arm64 Linux only, and packaged by these four (Omar, 2026-12-11).
+    "rr": {"pacman": None, "apk": None, "brew": None, "pkg": None, "pkg_add": None,
+           "pkgin": None, "winget": None},
     "emsdk": dict.fromkeys(INSTALLERS),
     "android": dict.fromkeys(INSTALLERS),
     "xwin": dict.fromkeys(INSTALLERS),
@@ -3171,6 +3257,9 @@ LINKS = {
     "xwin": "https://github.com/Jake-Shadle/xwin (rmp build windows clang-cl offers to fetch it)",
     "gh": "https://cli.github.com",
     "wine": "https://www.winehq.org/download",
+    "valgrind": "https://valgrind.org/downloads/",
+    "rr": "https://rr-project.org (Linux on the machine itself: WSL2 and most virtual "
+          "machines do not give it the processor's performance counters)",
 }
 
 
@@ -3353,6 +3442,11 @@ def doctor_findings(system: str, session: Session, protocols: list[str]):
         tool("Wine", ("wine64", "wine"), "wine", "rmp run windows: the .exe started here")
     tool("UPX", ("upx",), "upx", "releases packed as CI packs them")
     tool("GitHub CLI", ("gh",), "gh", "rmp push and rmp deploy to GitHub")
+    if system in ("Linux", "FreeBSD"):
+        tool("valgrind", ("valgrind",), "valgrind",
+             "[dev] sanitize = [\"valgrind\"]: every leak and bad read, without ASan")
+    if system == "Linux":
+        tool("rr", ("rr",), "rr", "record a run and replay it in gdb, backwards too")
     tool("clangd", ("clangd",), "clangd", "completion and diagnostics in the editor")
     tool("clang-format", ("clang-format",), "clang-format", "rmp fmt")
     if not windows:
@@ -3374,7 +3468,136 @@ def colours_on(stream) -> bool:
     return os.environ.get("TERM") != "dumb"
 
 
+# rmp doctor report (Omar, 2026-12-11): what a run on a machine nobody here can
+# reach -- a classroom's WSL, a player's laptop -- needs to say, in one file to
+# paste or attach. The variables are named one by one: the environment can hold
+# a token, and nothing outside this list is written.
+REPORT_FRAMES = 600
+REPORT_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
+              "XDG_RUNTIME_DIR", "WSL_DISTRO_NAME", "WSL_INTEROP", "WSLENV", "PULSE_SERVER",
+              "GALLIUM_DRIVER", "MESA_LOADER_DRIVER_OVERRIDE", "MESA_D3D12_DEFAULT_ADAPTER_NAME",
+              "LIBGL_ALWAYS_SOFTWARE", "LIBGL_ALWAYS_INDIRECT", "LIBGL_DRI3_DISABLE",
+              "__GLX_VENDOR_LIBRARY_NAME", "__EGL_VENDOR_LIBRARY_FILENAMES", "vblank_mode",
+              "__GL_SYNC_TO_VBLANK", "RMP_DRM", "ASAN_OPTIONS", "LSAN_OPTIONS")
+# The packages of the GL stack, where dpkg says them.
+REPORT_PACKAGES = ("libglx-mesa0", "libgl1-mesa-dri", "libegl-mesa0", "mesa-libGL",
+                   "libglvnd0", "libx11-6", "libwayland-client0", "xwayland")
+monotonic = time.monotonic
+
+
+def report_section(title: str, body: str) -> str:
+    return f"== {title} ==\n{body.rstrip()}\n\n"
+
+
+def first_line_of(path: str) -> str:
+    try:
+        return Path(path).read_text(errors="replace").splitlines()[0]
+    except (OSError, IndexError):
+        return "(none)"
+
+
+def os_release() -> str:
+    try:
+        for line in Path("/etc/os-release").read_text(errors="replace").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip('"')
+    except OSError:
+        pass
+    return "(no /etc/os-release)"
+
+
+def command_output(argv: list[str]) -> str:
+    """What a tool printed, or why there is nothing: for the report, which
+    says what it could not find rather than leaving it out."""
+    if not shutil.which(argv[0]):
+        return f"({argv[0]} is not installed)"
+    try:
+        got = subprocess.run(argv, capture_output=True, text=True, timeout=30,
+                             stdin=subprocess.DEVNULL, errors="replace")
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"({argv[0]} did not answer: {e})"
+    return (got.stdout + got.stderr).strip() or f"({argv[0]} printed nothing)"
+
+
+def doctor_report(ctx: Ctx) -> int:
+    """`rmp doctor report`: the game's debug build, run REPORT_FRAMES frames
+    with the sanitizers' stacks whole, and everything about the machine that
+    explains how it went, in build/report/report.txt."""
+    run_step(ctx, ("configure", []))
+    name = ctx.name()
+    run_step(ctx, ("build", name))
+    exe = ctx.exe(f"{ctx.build_dir()}/{name}")
+    env = {"RAY_TEST_MAX_FRAMES": str(REPORT_FRAMES),
+           # The whole stack of every allocation a leak report names, not the
+           # two frames the fast unwinder gets through a library built without
+           # frame pointers -- the first question asked of a leak in Mesa.
+           "ASAN_OPTIONS": "fast_unwind_on_malloc=0:malloc_context_size=64"}
+    print(f"  run      {name}, {REPORT_FRAMES} frames, its log and its sanitizers' whole stacks")
+    start = monotonic()
+    got = start_game(ctx, exe, env=env, capture=True)
+    seconds = max(monotonic() - start, 1e-6)
+    out = got.stdout or ""
+    frames = re.search(r"RAY_TEST_DONE_FRAMES rendered=(\d+)", out)
+    drawn = int(frames.group(1)) if frames else 0
+    rate = (f"{drawn / seconds:.1f} frames a second ({drawn} in {seconds:.2f} s, the start "
+            "included)") if drawn else "no frame was drawn"
+    toml = read_toml_quietly(ctx.root)
+    window, dev = toml.get("window", {}), toml.get("dev", {})
+    lines = [f"Made by `rmp doctor report` on {time.strftime('%Y-%m-%d %H:%M:%S %Z')}.",
+             "Paste it, or attach the file, where you were asked for it.\n"]
+    text = "\n".join(lines) + "\n"
+    text += report_section("the machine", "\n".join((
+        f"system    {platform.platform()}",
+        f"kernel    {first_line_of('/proc/version')}",
+        f"os        {os_release()}",
+        f"python    {platform.python_version()}",
+        f"session   {'DRM/KMS' if ctx.session().drm else 'desktop'}")))
+    text += report_section("the environment", "\n".join(
+        f"{key}={os.environ[key]}" if key in os.environ else f"{key} (not set)"
+        for key in REPORT_ENV))
+    text += report_section("the GL stack", command_output(["glxinfo", "-B"]).replace(
+        "(glxinfo is not installed)", "(glxinfo is not installed: mesa-utils has it)"))
+    if shutil.which("dpkg-query"):
+        text += report_section("its packages", command_output(
+            ["dpkg-query", "-W", "-f=${Package}:${Architecture} ${Version}\n",
+             *REPORT_PACKAGES]))
+    text += report_section("the game", "\n".join((
+        f"name      {name}",
+        f"vsync     {window.get('vsync', True)}  fps {window.get('fps', 0)}",
+        f"sanitize  {dev.get('sanitize', [])}",
+        f"exit      {got.returncode}",
+        f"speed     {rate}")))
+    report = sanitizer_report(out)
+    text += report_section("what a sanitizer said",
+                           out[out.index(report.splitlines()[0]):] if report
+                           else "nothing: no sanitizer reported this run")
+    text += report_section("the whole log", out)
+    folder = ctx.root / REPORT_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "report.txt").write_text(text)
+    print(f"  ok       {rate}; exit {got.returncode}"
+          + ("; a sanitizer reported" if report else ""))
+    print(f"  wrote    {folder / 'report.txt'}")
+    return OK
+
+
+def read_toml_quietly(root: Path) -> dict:
+    """The project's rmp.toml, or {} when it cannot be read: the report says
+    what it can."""
+    try:
+        import tomllib
+        with open(root / TOML, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def cmd_doctor(ctx, args):
+    if args == ["report"]:
+        if ctx is None:
+            raise Refused("rmp doctor report runs this project's game: run it inside a "
+                          "project, a game made with rmp new or the framework itself")
+        return doctor_report(ctx)
     no_args(args)
     system = system_name()
     terminal = terminal_name() if system == "Linux" else None
@@ -3617,16 +3840,20 @@ COMMANDS = {
          ("rmp new my_game", "a new game gets the updated framework")],
         cmd_update, needs_project=False),
     "doctor": Command(
-        "doctor", "what this machine has to build with rmp, and what it lacks",
+        "doctor [report]", "what this machine has to build with rmp, and what it lacks",
         "Check this machine for what a build needs -- Python, git, CMake, Ninja, a C++ "
         "compiler and, on a Linux desktop, the display headers -- and for what some "
         "commands or a faster build need: the build image's podman or docker, ccache, "
         "a faster linker, emsdk for the web, the Android SDK, NDK and JDK, MinGW-w64 "
         "and Wine for Windows, UPX, gh, clangd. What is here is green, with its "
         "version; what is missing says what it is for and the command that installs "
-        "it here. It installs nothing, and fails only when a build cannot run.",
+        "it here. It installs nothing, and fails only when a build cannot run. "
+        "`rmp doctor report` runs the game's debug build and writes one file -- the "
+        "machine, its GL stack and display variables, the frames a second, the log "
+        "and any sanitizer's report with its whole stack -- to send to whoever asked.",
         [("rmp doctor", "what is here, what is not, and how to get it"),
-         ("NO_COLOR=1 rmp doctor", "the same, without colours")],
+         ("NO_COLOR=1 rmp doctor", "the same, without colours"),
+         ("rmp doctor report", "one run of the game, in build/report/report.txt")],
         cmd_doctor, needs_project=False),
     "help": Command(
         "help [command]", "this list, or one command in detail",

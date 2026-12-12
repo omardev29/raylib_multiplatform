@@ -4,7 +4,8 @@
 #
 #   every night  every fuzz target fuzzed for ten minutes, from the committed
 #                corpus; the properties at a random seed (printed) and 5000
-#                cases; Hypothesis at its `nightly` profile.
+#                cases; Hypothesis at its `nightly` profile; the unit tests
+#                and every example's boot under valgrind's memcheck.
 #   every Sunday every mutation module, one job each: Mull over the C++,
 #                mutmut over the Python, against tests/mutation/floors/.
 #
@@ -28,12 +29,12 @@ name: Deep
 
 on:
   schedule:
-    - cron: '0 3 * * *'     # nightly: fuzz and properties
+    - cron: '0 3 * * *'     # nightly: fuzz, properties and valgrind
     - cron: '30 4 * * 0'    # weekly, Sundays: mutation
   workflow_dispatch:
     inputs:
       mode:
-        description: 'nightly (fuzz, properties) or weekly (mutation)'
+        description: 'nightly (fuzz, properties, valgrind) or weekly (mutation)'
         type: choice
         options: [nightly, weekly]
         default: nightly
@@ -103,7 +104,7 @@ jobs:
     # `env`, and tools/versions_check.sh fails if any workflow's digest is not
     # the one in thirdparty/FROZEN_VERSIONS.md.
     container:
-      image: ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
     defaults:
       run:
         shell: bash
@@ -158,7 +159,7 @@ jobs:
     # `env`, and tools/versions_check.sh fails if any workflow's digest is not
     # the one in thirdparty/FROZEN_VERSIONS.md.
     container:
-      image: ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
     defaults:
       run:
         shell: bash
@@ -192,7 +193,7 @@ jobs:
       contents: read
       packages: read
     container:
-      image: ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
     defaults:
       run:
         shell: bash
@@ -207,6 +208,37 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: finding-hypothesis
+          path: build/findings/
+          if-no-files-found: ignore
+
+  # Every definite and indirect leak, and every invalid read or write, in a
+  # build with no sanitizer: memcheck sees what ASan's build cannot be (Omar,
+  # 2026-12-11). An hour's ceiling: the unit tests take about 2.5 minutes
+  # under it and the examples' boots under one, after a build of its own.
+  valgrind:
+    needs: plan
+    if: needs.plan.outputs.mode == 'nightly'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: rmp ci nightly valgrind
+        run: ./rmp ci nightly valgrind
+
+      - name: Keep the finding
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: finding-valgrind
           path: build/findings/
           if-no-files-found: ignore
 
@@ -227,7 +259,7 @@ jobs:
     # `env`, and tools/versions_check.sh fails if any workflow's digest is not
     # the one in thirdparty/FROZEN_VERSIONS.md.
     container:
-      image: ghcr.io/omardev29/rmp-image-build@sha256:ca212ceddad8120d65d0f9b427e8fe88c327d146478d41d66daf4884e1446f62
+      image: ghcr.io/omardev29/rmp-image-build@sha256:4c05cec094826da3ecf3915e0fb1a7e46e6a13892c2cd3e61889d58f214d2706
     defaults:
       run:
         shell: bash
@@ -264,7 +296,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    needs: [plan, fuzz, properties, hypothesis, mutation]
+    needs: [plan, fuzz, properties, hypothesis, valgrind, mutation]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

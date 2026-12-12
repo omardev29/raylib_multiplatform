@@ -273,10 +273,11 @@ if [ -r "$IMAGE_MANIFEST" ]; then
     fi
 
     # The test toolchain: LLVM (coverage, the sanitizer and libFuzzer
-    # runtimes), cppcheck, Mull, and the Python test tools. On both
+    # runtimes), cppcheck, valgrind, Mull, and the Python test tools. On both
     # architectures.
     check "image llvm"                llvm                "$(m llvm)"
     check "image cppcheck"            cppcheck            "$(m cppcheck)"
+    check "image valgrind"            valgrind            "$(m valgrind)"
     check "image mull"                mull                "$(m mull)"
     check "image hypothesis"          hypothesis          "$(m hypothesis)"
     check "image mutmut"              mutmut              "$(m mutmut)"

@@ -53,8 +53,9 @@ angle                       ios/ANGLE-LICENSE.txt                               
 # What raylib bundles under src/external/. Statically linked into every binary
 # that uses the module they back. Three are modified, each named in raylib's
 # PATCHES.md, and their rows say yes: rlsw (a texel clamp of our own), RGFW
-# (minigamepad.h's ABS_PROFILE) and tinyobj_loader_c (upstream's face fix from
-# after 6.2); the rest are recorded as raylib ships them. pep.h is linked
+# (minigamepad.h's ABS_PROFILE and its mapping table's bounds, and a missing X
+# display said instead of dereferenced) and tinyobj_loader_c (upstream's face
+# fix from after 6.2); the rest are recorded as raylib ships them. pep.h is linked
 # nowhere: SUPPORT_FILEFORMAT_PEP is 0 in raylib's config.h.
 glfw                        thirdparty/raylib/src/external/glfw                     zlib                     -              no        desktop   file
 RGFW                        thirdparty/raylib/src/external/RGFW                     zlib                     -              yes       desktop   header
@@ -123,7 +124,7 @@ every change is commented at its site:
 
 | Component | Mark |
 |---|---|
-| raylib 6.2 | [`thirdparty/raylib/PATCHES.md`](thirdparty/raylib/PATCHES.md) -- the web backend without GLFW selectable from CMake, Xrandr for RGFW, Android's EGL asking for the ES version raylib was compiled for, the DRM backend's card probe, Escape on its terminal and no flow control, a texel clamp in the software renderer, and, from raylib_cmake_template, raylib's own fixes from after 6.2 and the gaps its security audit left; no signature changed |
+| raylib 6.2 | [`thirdparty/raylib/PATCHES.md`](thirdparty/raylib/PATCHES.md) -- the web backend without GLFW selectable from CMake, Xrandr for RGFW, Android's EGL asking for the ES version raylib was compiled for, the DRM backend's card probe, Escape on its terminal and no flow control, a texel clamp in the software renderer, `CloseWindow()` after a failed `InitWindow()`, RGFW with no X display and minigamepad's mapping bounds, and, from raylib_cmake_template, raylib's own fixes from after 6.2 and the gaps its security audit left; no signature changed |
 | Clay 0.14 | [`thirdparty/clay/PATCHES.md`](thirdparty/clay/PATCHES.md) -- the C++ version guard, and the sizing loops stop when a pass moves nothing |
 | cute_tiled | [`thirdparty/cute_tiled/PATCHES.md`](thirdparty/cute_tiled/PATCHES.md) -- unknown JSON keys are skipped instead of failing the load, and any bytes are read without a crash, a leak or undefined behaviour |
 | raylib-cpp 6.0.3 | [`thirdparty/raylib-cpp/PATCHES.md`](thirdparty/raylib-cpp/PATCHES.md) -- a partial copy, the math headers only |

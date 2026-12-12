@@ -35,6 +35,9 @@ orientation = "landscape"
 # Wait for the screen's refresh before showing each frame: no tearing, and no
 # frames drawn that nobody sees. Without it a desktop game runs as fast as the
 # GPU allows. The web paces the frame itself, so there it changes nothing.
+# Some desktops never wait -- WSLg, a remote desktop, a driver set not to -- and
+# with fps = 0 a desktop game that sees its frames come at more than twice the
+# screen's rate caps itself at that rate, and says so once in the log.
 vsync = true
 # A cap in frames per second; 0 is no cap. With vsync on, the screen already
 # paces the game and this is rarely needed. Ignored on the web and on iOS, where
@@ -435,7 +438,8 @@ compiler = "clang"
 c_compiler = "same"
 linker   = "auto"    # auto | mold | lld | default
 strict   = false     # true: a framework warning aborts a DEBUG build
-# What a Debug build is instrumented with: address | undefined, or [] for none.
+# What a Debug build is instrumented with: address | undefined | valgrind, or []
+# for none.
 # The framework lists both and `rmp new` writes [] for a game: turn them on
 # when you want the game's mistakes found where they happen instead of where
 # they crash. A compiler without the runtime builds without, and says so.
@@ -477,6 +481,12 @@ sanitize = ["address", "undefined"]
 #   undefined  UndefinedBehaviorSanitizer: a signed overflow, a shift past the
 #              width, a float cast to an int it does not fit, a misaligned or
 #              null access. Cheap.
+#   valgrind   valgrind's memcheck around every Debug program rmp starts --
+#              rmp run, rmp test, every example: every leak, read or write
+#              past a block and use of memory nobody set, without
+#              instrumenting anything. Far slower than address, and never
+#              with it (both replace malloc); beside undefined it is fine. Linux and FreeBSD; elsewhere the build starts without
+#              it and says so, and so does a machine without valgrind.
 #
 # Debug only, on the desktop: release, web, Android and iOS never read it. MSVC
 # has address and not undefined, MinGW's GCC has neither, OpenBSD has no

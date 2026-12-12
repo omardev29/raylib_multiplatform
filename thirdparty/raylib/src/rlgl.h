@@ -2359,6 +2359,12 @@ void rlglInit(int width, int height)
 // Vertex Buffer Object deinitialization (memory free)
 void rlglClose(void)
 {
+    // PATCHED (rmp): nothing to close when
+    // rlglInit() never ran -- InitWindow() failed: no display, no OpenGL 3.3,
+    // a driver that refused. CloseWindow() after it called OpenGL through
+    // function pointers nobody had loaded, and died of SIGSEGV.
+    if (!isGpuReady) return;
+
 #if defined(GRAPHICS_API_OPENGL_33) || defined(GRAPHICS_API_OPENGL_ES2)
     rlUnloadRenderBatch(RLGL.defaultBatch);
 

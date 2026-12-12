@@ -594,6 +594,17 @@ here so that nobody "fixes" one back.
   pause_unfocused` (off by default) stops the scenes, the clock and the sound
   while the window has no focus, keeps the last picture, gives the top scene
   `_suspend()`/`_resume()`, and the first step back is 0.
+- **A desktop whose vsync nothing waits for gets a cap, said once** (Omar,
+  2026-12-11). `[window] vsync` with `fps = 0` trusted the driver to wait for
+  the refresh; WSLg, a remote desktop and a driver set never to wait do not,
+  and a game there drew hundreds of frames for each the screen showed -- a
+  moving box flashed and tore into bands, while every frame read back was
+  drawn right. After 30 frames the clock (`watch_vsync()`,
+  `src/rmp/app/clock.cpp`) takes the median of 31 drawn in a row; under half a
+  refresh, the game is capped at the screen's rate (`SetTargetFPS`) and a
+  WARNING says so -- a condition of the machine, so a `TraceLog`, never
+  `RMP_REPORT_ONCE`. Never under a fixed step, on the web, the phones or DRM,
+  or on a screen whose rate nobody reports.
 - **Every text the framework draws is an `rmp::Text`, and a literal translates
   itself** (Omar, 2026-11-01). `rmp/text.h`: the literal's words are its key in
   `resources/lang.tsv` (a column per language) and `resources/lang/<code>.tsv`
@@ -1038,9 +1049,10 @@ here so that nobody "fixes" one back.
   already, and clang's own driver takes `/utf-8` for a file -- and
   `src/rmp/app/app.cpp` refuses to compile where a literal is not UTF-8
   (`MsvcUtf8Test`).
-  LSan suppressions (`cmake/sanitizer_hooks.c`) name only system `lib*.so`
-  files seen leaking in a real run -- never our code -- and today there are
-  none. Every target built from our sources gets `rmp_apply_warnings`
+  LSan suppressions (`cmake/sanitizer_hooks.c`) name only a library of the
+  OpenGL implementation or of a GPU's driver seen leaking in a real run (the
+  entry below) -- never our code, never another dependency's -- and today
+  there are none. Every target built from our sources gets `rmp_apply_warnings`
   (`-Wall -Wextra`; `WarningsOnOurCodeTest` finds one that does not), every
   vendored include is `SYSTEM`, and the framework's own checks build with
   `RMP_WERROR`. clang-tidy reads our `.c` too. Release flags are adopted only
@@ -1053,7 +1065,45 @@ here so that nobody "fixes" one back.
   `-DRMP_RELEASE_PIE=OFF` only to measure.
   `binary_check.py elf` reads RELRO, BIND_NOW and the NX stack off every Linux
   binary before UPX.
-- **Ownership is RAII, everywhere, public headers included.** No owning raw
+- **No memory is lost, whoever lost it** (Omar, 2026-12-11). Every definite
+  or indirect leak in a game's process is fixed: in our code, in raylib, GLFW,
+  RGFW, miniaudio, in any library raylib brings or the process loads. The one
+  exception is a leak inside the OpenGL implementation or a GPU's driver (Mesa,
+  NVIDIA's, AMD's, Apple's): that one is suppressed by the library's file name
+  in `cmake/sanitizer_hooks.c`, with the run that showed it -- its full stack,
+  so that no frame of ours is between the call and the driver -- named in the
+  comment. Memory a system library keeps until the process ends ("still
+  reachable": PulseAudio's client library, which miniaudio loads, keeps its
+  caches to the end) is not a leak. LeakSanitizer holds every Debug run to it;
+  valgrind 3.22 over the unit tests and every example, headless and through
+  GLFW and Mesa, found none of ours on 2026-12-11.
+- **`[dev] sanitize = ["valgrind"]` puts every Debug program rmp starts under
+  memcheck** (Omar, 2026-12-11). It is no flag of the compiler: CMake leaves
+  the build as it is and defines `RMP_SANITIZE_VALGRIND` -- never
+  `RMP_SANITIZE`, which says a sanitizer's runtime is linked, and
+  `src/rmp/app/console.cpp` calls it. `rmp run`, the programs of `rmp test`,
+  the smoke's two boots, `rmp doctor report` and `tools/examples_build.sh`'s
+  boots start under `valgrind --leak-check=full
+  --errors-for-leak-kinds=definite,indirect --error-exitcode=99` (`VALGRIND` in
+  `tools/rmp.py`; `ValgrindRunTest` holds the script's copy to it), and the
+  smoke reads memcheck's reports as it reads ASan's. Never beside "address",
+  which replaces malloc too (`configure.py` refuses it); beside "undefined" it
+  is fine. Linux and FreeBSD: elsewhere `configure.py` warns and the programs
+  start without it, and a machine without valgrind is told once -- except
+  under `RMP_REQUIRE_SANITIZERS=1`, which refuses. Each night `rmp ci nightly
+  valgrind` (`tools/ci/nightly.sh`) runs the unit tests and every example's
+  boot under it, with the .toml put back however the run ends; the build
+  image carries valgrind and `libc6-dbg`, whose symbols valgrind needs to
+  start at all, and what memcheck finds is a finding of kind `valgrind`
+  (`tools/finding.py`). rr is listed by `rmp doctor` and is not in the image
+  (Omar, 2026-12-11): it needs the processor's counters, which GitHub's
+  runners and WSL2 do not give. `rmp doctor report` runs the game's debug
+  build 600 frames with every allocation's whole stack and writes
+  `build/report/report.txt` -- the machine, its display and GL variables (a
+  fixed list, `REPORT_ENV`: the environment can hold a token), glxinfo, the GL
+  packages, the frames a second, the log and any sanitizer's report whole --
+  for a run on a machine nobody here can reach.
+- **Ownership is RAII, everywhere, public headers included.**- **Ownership is RAII, everywhere, public headers included.** No owning raw
   pointer, no bare `new`/`delete`/`malloc`/`free` under `include/rmp/` or
   `src/rmp/`; `tools/ownership_check.sh` is the ratchet and its exception list
   only shrinks. **No raw pointer and no C string in a declaration a game can
@@ -1562,6 +1612,18 @@ Each of these was a real bug, found by reproducing rather than by reading.
   error is dropped just before the call (`thirdparty/raylib/PATCHES.md`),
   `musl-x64-run` starts the archive a second time beside that node, and
   `StaleGlfwErrorTest` holds both.
+- **A window that never opened was closed anyway** (Omar, 2026-12-11: patched
+  in our copy). raylib's `CloseWindow()` after a failed `InitWindow()` -- no
+  display, no OpenGL 3.3, a driver that refused -- unloaded the default batch
+  through OpenGL function pointers nobody had loaded, and the game died of
+  SIGSEGV instead of ending with `RAY_TEST_BOOT_FAIL` and 1. RGFW was worse:
+  with no X display it dereferenced the NULL inside `InitWindow()`, and its
+  minigamepad split its mapping table at eight axes where it has six, so
+  UBSan stopped every sanitized RGFW boot. Found asking Mesa for a driver it
+  did not have (`GALLIUM_DRIVER=d3d12`); `rmp test smoke` starts the game a
+  second time with an empty `DISPLAY` and `WAYLAND_DISPLAY` and holds it to
+  `RAY_TEST_BOOT_FAIL` and 1 (`SmokeStepTest`, `thirdparty/raylib/PATCHES.md`).
+  The framework's tree builds GLFW only, so RGFW's half was seen by hand.
 - **A console's word for itself lies twice.** logind sets
   `XDG_SESSION_TYPE=tty` for an SSH login too, and `startx` keeps the console's
   `tty` inside the X session it starts -- so a display, then SSH, are asked
