@@ -1099,7 +1099,7 @@ here so that nobody "fixes" one back.
   (Omar, 2026-12-11): it needs the processor's counters, which GitHub's
   runners and WSL2 do not give. `rmp run rr` records the run with it into
   `build/rr/` (Omar, 2026-12-12), debug unless `release` is said too, for
-  `rr replay build/rr/latest-trace` -- there is no `rmp replay`; it is the
+  `rr replay build/rr/latest-trace` -- rmp has no replay command of its own; it is the
   developer's tool, never CI's, so `RunRrTest` stands in for it, and under
   rr the leak check is off: LeakSanitizer stops the process with ptrace,
   which rr holds. `rmp run release` plays the release. `rmp doctor report` runs the game's debug
