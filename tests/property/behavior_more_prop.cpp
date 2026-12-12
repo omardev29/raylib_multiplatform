@@ -378,9 +378,11 @@ TEST_SUITE("property: behaviors, second part") {
                     was_inside = touch && inside;
                     frame(world, 1.0f / 60);
                     RC_ASSERT(said == expected);
+                    // What the pass that just ended saw: published when it
+                    // ended, for whatever reads it next (issue #89).
                     const auto area = zone.get<b::Area>();
-                    RC_ASSERT(area->overlapping().size() == (settled_touch ? 1U : 0U));
-                    RC_ASSERT(area->contains(mover) == settled_touch);
+                    RC_ASSERT(area->overlapping().size() == (touched ? 1U : 0U));
+                    RC_ASSERT(area->contains(mover) == touched);
                 }
             });
     }
